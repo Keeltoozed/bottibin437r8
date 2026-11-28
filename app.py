@@ -215,7 +215,7 @@ with st.sidebar:
         config.FIXED_MARGIN_PCT = 0.035
         config.MAX_RISK_PER_TRADE_PCT = 0.038
         config.MAX_CONCURRENT_POSITIONS = 15
-        config.DAILY_LOSS_LIMIT = 99
+        config.DAILY_LOSS_LIMIT = 3  # Circuit Breaker: защита капитала не отключаем при смене режима риск-профиля
     elif "Safe 15-Slot" in strategy_mode:
         default_lev = 50
         config.FULL_HOLD_MODE = True
@@ -223,7 +223,7 @@ with st.sidebar:
         config.FIXED_MARGIN_PCT = 0.025
         config.MAX_RISK_PER_TRADE_PCT = 0.028
         config.MAX_CONCURRENT_POSITIONS = 15
-        config.DAILY_LOSS_LIMIT = 99
+        config.DAILY_LOSS_LIMIT = 3  # Circuit Breaker: защита капитала не отключаем при смене режима риск-профиля
     else:
         default_lev = 50
         config.FULL_HOLD_MODE = True
@@ -231,7 +231,7 @@ with st.sidebar:
         config.FIXED_MARGIN_PCT = 0.035
         config.MAX_RISK_PER_TRADE_PCT = 0.038
         config.MAX_CONCURRENT_POSITIONS = 15
-        config.DAILY_LOSS_LIMIT = 99
+        config.DAILY_LOSS_LIMIT = 3  # Circuit Breaker: защита капитала не отключаем при смене режима риск-профиля
 
     lev_options = [10, 15, 20, 25, 35, 50, 75]
     if getattr(st.session_state, "_prev_mode", None) != strategy_mode:

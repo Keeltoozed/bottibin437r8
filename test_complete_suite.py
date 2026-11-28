@@ -200,18 +200,18 @@ async def run_suite():
     assert portfolio.daily_losses_count == 0, "Околонулевой скретч по Time-Stop не должен тратить дневной лимит стопов!"
     print(f"  ✓ Time-Stop закрыл вялую сделку (${portfolio.trade_history[-1]['realized_pnl']:+.2f}) без срабатывания аварийного лимита стопов.")
 
-    # 5. ТЕСТ РЕЖИМА НЕПРЕРЫВНОЙ ТОРГОВЛИ БЕЗ ЗАМОРОЗОК (CIRCUIT BREAKER = FALSE)
-    print("\n[ТЕСТ 5/8] Проверка непрерывной торговли без заморозок (Circuit Breaker отключен)...")
+    # 5. ТЕСТ CIRCUIT BREAKER НА РЕАЛЬНЫХ СТОП-ЛОССАХ
+    print("\n[ТЕСТ 5/8] Проверка защиты капитала при 2 реальных стоп-лоссах подряд...")
     portfolio.consecutive_losses = 0
     portfolio.pause_until = 0.0
-    portfolio.open_position(" LOSS1USDT", "LONG", 1.0, 4.0, 0.988, 1.018, 1.036, "SL1", 15)
+    portfolio.open_position(" LOSS1USDT", "LONG", 1.0, 4.0, 0.988, 1.018, 1.036, "SL1", 12)
     portfolio.close_position(" LOSS1USDT", 0.988, "🛑 Structural Stop", partial_pct=1.0)
     assert portfolio.consecutive_losses == 1 and portfolio.pause_until == 0.0
 
-    portfolio.open_position("LOSS2USDT", "LONG", 1.0, 4.0, 0.988, 1.018, 1.036, "SL2", 15)
+    portfolio.open_position("LOSS2USDT", "LONG", 1.0, 4.0, 0.988, 1.018, 1.036, "SL2", 12)
     portfolio.close_position("LOSS2USDT", 0.988, "🛑 Structural Stop", partial_pct=1.0)
-    assert portfolio.pause_until == 0.0, "При отключенном Circuit Breaker бот НЕ должен уходить в заморозку!"
-    print("  ✓ Бот успешно торгует непрерывно: после 2 стопов заморозка НЕ активируется (пауза 0 сек)!")
+    assert portfolio.consecutive_losses == 2 and portfolio.pause_until > time.time()
+    print(f"  ✓ После 2 реальных стопов активирована пауза охлаждения на {int(portfolio.pause_until - time.time())} сек!")
 
     # 6. ТЕСТ СОГЛАСОВАННОСТИ GROQ ENGINE С RSI 78 НА ПРОБОЕ
     print("\n[ТЕСТ 6/8] Проверка одобрения пробоя с RSI=79 и Marubozu-свечой (нижний фитиль 0%)...")

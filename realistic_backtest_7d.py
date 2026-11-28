@@ -549,10 +549,10 @@ def simulate_strategy(
                         continue
                     if cl > d["h12"][k] and pct_5m >= 0.42 and clv_l >= 0.68 and uw <= 0.28 and cl > d["ema9"][k] >= d["ema21"][k] * 0.998 and not btc_dump:
                         sl = min(max((ep - min(lo, d["l"][k - 1]) * 0.999) / ep, 1.2 * atr_p, 0.0055), 0.0135)
-                        cands.append((rvol * abs(pct_5m), sym, "LONG", ep, sl, tp1_r, 2.21))
+                        cands.append((rvol * abs(pct_5m), sym, "LONG", ep, sl, tp1_r, 2.21, 99.0, False, "CHURN"))
                     elif cl < d["l12"][k] and pct_5m <= -0.42 and clv_s >= 0.68 and lw <= 0.28 and cl < d["ema9"][k] <= d["ema21"][k] * 1.002 and not btc_pump:
                         sl = min(max((max(hi, d["h"][k - 1]) * 1.001 - ep) / ep, 1.2 * atr_p, 0.0055), 0.0135)
-                        cands.append((rvol * abs(pct_5m), sym, "SHORT", ep, sl, tp1_r, 2.21))
+                        cands.append((rvol * abs(pct_5m), sym, "SHORT", ep, sl, tp1_r, 2.21, 99.0, False, "CHURN"))
                 else:
                     dt_hr = datetime.datetime.utcfromtimestamp(ts_sec).hour
                     is_night = big_runner_mode and (dt_hr >= 21 or dt_hr < 1)

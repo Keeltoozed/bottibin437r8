@@ -174,6 +174,21 @@ class ExitManager:
                         mfe_r = mfe_dist / risk_dist
                         cur_r = (cur_price - entry) / risk_dist
 
+                        # 0. FIRST-BAR DEAD-WEIGHT EXIT: если за первые 15 мин цена сразу упала >1%
+                        #    И ни разу не была в плюсе (MFE<0.1R) — выходим, не ждём полного стопа.
+                        #    LISTA #2/-0.37%, #4/-0.66% → НЕ закрываем. LISTA #6/-1.99% → ЗАКРЫВАЕМ.
+                        _fb_min   = float(getattr(config, "FIRST_BAR_EXIT_MINUTES", 15)) * 60
+                        _fb_thr   = float(getattr(config, "FIRST_BAR_EXIT_ADVERSE_PCT", 1.0)) / 100.0
+                        if (not pos.get("tp1_hit") and not pos.get("breakeven_set") and
+                                elapsed_sec <= _fb_min and mfe_r < 0.10 and
+                                (entry - cur_price) / max(entry, 1e-9) >= _fb_thr):
+                            portfolio.close_position(
+                                sym, cur_price,
+                                reason=f"⚡ First-Bar Exit (цена -{(entry-cur_price)/entry*100:.1f}% без отскока)",
+                                partial_pct=1.0
+                            )
+                            continue
+
                         # 1. СТОП-ЛОСС / БЕЗРИСКОВЫЙ ЗАМОК / ШИРОКИЙ BIG-RUNNER ТРЕЙЛ
                         if cur_price <= wick_sl:
                             if pos.get("tp1_hit") and mfe_r >= trail_r_val:
@@ -249,6 +264,22 @@ class ExitManager:
                                 )
                                 continue
 
+                        # Stagnation Exit (24 бара = 2ч): если за 2 часа MFE < 0.35R и позиция в минусе —
+                        # зависший тухляк режется сразу, не ждем полного стопа (-100%...-200%!)
+                        stag_bars = int(getattr(config, "STAGNATION_BARS", 0))
+                        stag_min_mfe_r = float(getattr(config, "STAGNATION_MIN_MFE_R", 0.35))
+                        stag_sec = stag_bars * 5 * 60  # 24 бара × 5m = 7200 сек
+                        if (stag_bars > 0 and
+                                not pos.get("tp1_hit") and not pos.get("breakeven_set", False) and
+                                elapsed_sec >= stag_sec and mfe_r < stag_min_mfe_r and
+                                cur_price < entry):
+                            portfolio.close_position(
+                                sym, cur_price,
+                                reason=f"⏱️ Stagnation {stag_bars}b (MFE {mfe_r:.2f}R < {stag_min_mfe_r}R за {int(elapsed_sec//60)}м)",
+                                partial_pct=1.0
+                            )
+                            continue
+
                         # Жесткий TTL (по умолчанию 24ч): закрывает зависшую без TP1/Shield сделку и освобождает слот для свежей ракеты!
                         if ttl_sec > 0 and not pos["tp1_hit"] and not pos.get("breakeven_set", False) and elapsed_sec >= ttl_sec:
                             portfolio.close_position(
@@ -267,6 +298,19 @@ class ExitManager:
                         mfe_pct = mfe_dist / max(entry, 1e-9)
                         mfe_r = mfe_dist / risk_dist
                         cur_r = (entry - cur_price) / risk_dist
+
+                        # 0. FIRST-BAR DEAD-WEIGHT EXIT для SHORT: цена сразу выросла >1%, MFE≈0
+                        _fb_min_s  = float(getattr(config, "FIRST_BAR_EXIT_MINUTES", 15)) * 60
+                        _fb_thr_s  = float(getattr(config, "FIRST_BAR_EXIT_ADVERSE_PCT", 1.0)) / 100.0
+                        if (not pos.get("tp1_hit") and not pos.get("breakeven_set") and
+                                elapsed_sec <= _fb_min_s and mfe_r < 0.10 and
+                                (cur_price - entry) / max(entry, 1e-9) >= _fb_thr_s):
+                            portfolio.close_position(
+                                sym, cur_price,
+                                reason=f"⚡ First-Bar Exit SHORT (цена +{(cur_price-entry)/entry*100:.1f}% без отскока)",
+                                partial_pct=1.0
+                            )
+                            continue
 
                         # 1. СТОП-ЛОСС / БЕЗРИСКОВЫЙ ЗАМОК / ШИРОКИЙ BIG-RUNNER ТРЕЙЛ
                         if cur_price >= wick_sl:
@@ -342,6 +386,21 @@ class ExitManager:
                                     partial_pct=1.0
                                 )
                                 continue
+
+                        # Stagnation Exit (24 бара = 2ч) для SHORT: тухляк в плюс не пошел, режем
+                        stag_bars_s = int(getattr(config, "STAGNATION_BARS", 0))
+                        stag_min_mfe_r_s = float(getattr(config, "STAGNATION_MIN_MFE_R", 0.35))
+                        stag_sec_s = stag_bars_s * 5 * 60
+                        if (stag_bars_s > 0 and
+                                not pos.get("tp1_hit") and not pos.get("breakeven_set", False) and
+                                elapsed_sec >= stag_sec_s and mfe_r < stag_min_mfe_r_s and
+                                cur_price > entry):
+                            portfolio.close_position(
+                                sym, cur_price,
+                                reason=f"⏱️ Stagnation {stag_bars_s}b SHORT (MFE {mfe_r:.2f}R < {stag_min_mfe_r_s}R за {int(elapsed_sec//60)}м)",
+                                partial_pct=1.0
+                            )
+                            continue
 
                         if ttl_sec > 0 and not pos["tp1_hit"] and not pos.get("breakeven_set", False) and elapsed_sec >= ttl_sec:
                             portfolio.close_position(

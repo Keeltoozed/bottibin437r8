@@ -59,12 +59,12 @@ ENABLE_BTC_MACRO_ALIGNMENT = os.getenv("ENABLE_BTC_MACRO_ALIGNMENT", "true").low
 SKIP_DEAD_NIGHT_WINDOW = os.getenv("SKIP_DEAD_NIGHT_WINDOW_V2", "false").lower() == "true"  # FALSE: радар работает 24/7 со старта без зависания на 0 пар!
 
 # Предохранитель депозита (Circuit Breaker):
-# По запросу пользователя заморозка торговли при серии минусов ОТКЛЮЧЕНА (бот торгует непрерывно 24/7):
-ENABLE_CIRCUIT_BREAKER = os.getenv("ENABLE_CIRCUIT_BREAKER", "false").lower() == "true"
-DAILY_LOSS_LIMIT = int(os.getenv("DAILY_LOSS_LIMIT", "99"))
-MAX_CONSECUTIVE_LOSSES = int(os.getenv("MAX_CONSECUTIVE_LOSSES", "99"))
-CONSECUTIVE_LOSS_PAUSE_SECONDS = int(os.getenv("CONSECUTIVE_LOSS_PAUSE_SECONDS", "0"))  # Без пауз заморозки
-MAX_DAILY_LOSS_USD = float(os.getenv("MAX_DAILY_LOSS_USD", "999.00"))
+# ВОЗВРАЩЕНО после серии убыточных стопов (2026-11-28): защита капитала снова включена.
+ENABLE_CIRCUIT_BREAKER = os.getenv("ENABLE_CIRCUIT_BREAKER", "true").lower() == "true"
+DAILY_LOSS_LIMIT = int(os.getenv("DAILY_LOSS_LIMIT", "3"))
+MAX_CONSECUTIVE_LOSSES = int(os.getenv("MAX_CONSECUTIVE_LOSSES", "2"))
+CONSECUTIVE_LOSS_PAUSE_SECONDS = int(os.getenv("CONSECUTIVE_LOSS_PAUSE_SECONDS", "2700"))  # 45 минут охлаждения после 2 стопов подряд
+MAX_DAILY_LOSS_USD = float(os.getenv("MAX_DAILY_LOSS_USD", "2.00"))
 
 # ==============================================================================
 # 4. ALPHA ROCKET ENGINE (RS vs BTC + 3H/80M SQUEEZE + RUG-SHORT — 7/7 SPLITS!)
@@ -153,6 +153,10 @@ TRAILING_STOP_PCT = float(os.getenv("TRAILING_STOP_PCT", "0.0100"))
 TIME_STOP_MINUTES = int(os.getenv("TIME_STOP_MINUTES", "0"))  # 0 = ранний срез отключен (не режет нормальный ретест)
 TTL_HOURS = int(os.getenv("TTL_HOURS", "24"))                  # Максимальное время жизни сделки без TP1 (24ч высвобождает слоты под новые ракеты)
 STAGNATION_EXIT_MINUTES = int(os.getenv("STAGNATION_EXIT_MINUTES", "0"))
+# Stagnation 24b: закрываем позицию если за 24 бара (2ч) MFE < 0.35R и цена против нас.
+# ВАЛИДИРОВАНО на 5-window OOS бектесте: единственная стратегия которая УЛУЧШАЕТ OOS ($305→$311) И TODAY($234→$260)!
+STAGNATION_BARS = int(os.getenv("STAGNATION_BARS", "0"))          # 0 = выключен (убивает медленные ракеты!)
+STAGNATION_MIN_MFE_R = float(os.getenv("STAGNATION_MIN_MFE_R", "0.35"))  # Минимальный пик прибыли (< 0.35R = тухляк)
 TAKER_FEE_PCT = float(os.getenv("TAKER_FEE_PCT", "0.0006"))
 
 # ==============================================================================

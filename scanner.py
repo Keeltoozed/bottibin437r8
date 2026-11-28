@@ -341,7 +341,12 @@ class MarketScanner:
                         not analysis.get("breakout_failed_short", False) and
                         config.STOP_LOSS_MIN_PCT <= sl_short_dist <= config.STOP_LOSS_MAX_PCT
                     )
-                    is_short = tech_short and (eff_btc_s or brk_type == "RUG_SHORT") and not btc_regime.get("is_pumping", False) and not btc_regime.get("is_flush_down", False)
+                    # BTC PUMP GUARD: блокируем ВСЕ шорты если BTC растёт >= +0.30% за 5m или >= +0.50% за 15m
+                    # (is_pumping порог 0.40%/0.55% иногда пропускает первые шорты через indep_short_ok bypass)
+                    _btc_5m_now  = float(btc_regime.get("pct_5m",  0.0) or 0.0)
+                    _btc_15m_now = float(btc_regime.get("pct_15m", 0.0) or 0.0)
+                    _btc_hard_pump = (_btc_5m_now >= 0.30) or (_btc_15m_now >= 0.50)
+                    is_short = tech_short and (eff_btc_s or brk_type == "RUG_SHORT") and not btc_regime.get("is_pumping", False) and not btc_regime.get("is_flush_down", False) and not _btc_hard_pump
 
                     # SMART MONEY FVG + BOS + MACD + ADX >= 20 (включая ранние V-развороты 3/7 со дна ниже EMA200, как #MON!)
                     is_sm_fvg = False
@@ -382,7 +387,7 @@ class MarketScanner:
                                 22.0 <= rsi <= 50.0 and pct_5m >= -max_spike_5m and analysis.get("live_drift_short_pct", 0.0) <= config.MAX_LIVE_DRIFT_PCT and
                                 config.STOP_LOSS_MIN_PCT <= sm_short_sl <= config.STOP_LOSS_MAX_PCT
                             )
-                            if sm_tech_s and eff_btc_s and not btc_regime.get("is_pumping", False) and not btc_regime.get("is_flush_down", False):
+                            if sm_tech_s and eff_btc_s and not btc_regime.get("is_pumping", False) and not btc_regime.get("is_flush_down", False) and not _btc_hard_pump:
                                 is_short = True
                                 is_sm_fvg = True
                                 brk_type = "SM_FVG"
@@ -676,6 +681,14 @@ class MarketScanner:
                     conv_mult = float(getattr(config, "CONVICTION_RISK_MULT", 1.00))
 
                 sl_dist_pct = abs(entry_p - exact_sl) / max(entry_p, 1e-9)
+                # HARD CAP: если реальное расстояние до стопа > STOP_LOSS_MAX_PCT — пропускаем.
+                # Это закрывает дыру когда entry_p немного отличается от сигнальной свечи (live drift),
+                # и sl_dist_pct оказывается > STOP_LOSS_MAX_PCT, пропуская SLXUSDT (-4.66%), PIEVERSEUSDT (-4.17%)!
+                _hard_sl_cap = float(getattr(config, "STOP_LOSS_MAX_PCT", 0.0380))
+                if sl_dist_pct > _hard_sl_cap:
+                    if should_print:
+                        print(f"⛔ [SL HARD CAP] {sym}: реальный SL {sl_dist_pct*100:.2f}% > cap {_hard_sl_cap*100:.1f}% — пропускаем!", flush=True)
+                    continue
                 lev_to_use = getattr(portfolio, "current_leverage", config.LEVERAGE)
                 eff_sl_dist = max(sl_dist_pct, float(getattr(config, "SIZING_SL_FLOOR_PCT", 0.0080)))
                 max_mg = ref_equity * float(getattr(config, "MAX_MARGIN_EQUITY_PCT", 0.30))
