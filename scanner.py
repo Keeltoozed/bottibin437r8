@@ -347,12 +347,7 @@ class MarketScanner:
                         not analysis.get("breakout_failed_short", False) and
                         config.STOP_LOSS_MIN_PCT <= sl_short_dist <= config.STOP_LOSS_MAX_PCT
                     )
-                    # BTC PUMP GUARD: блокируем ВСЕ шорты если BTC растёт >= +0.30% за 5m или >= +0.50% за 15m
-                    # (is_pumping порог 0.40%/0.55% иногда пропускает первые шорты через indep_short_ok bypass)
-                    _btc_5m_now  = float(btc_regime.get("pct_5m",  0.0) or 0.0)
-                    _btc_15m_now = float(btc_regime.get("pct_15m", 0.0) or 0.0)
-                    _btc_hard_pump = (_btc_5m_now >= 0.30) or (_btc_15m_now >= 0.50)
-                    is_short = tech_short and (eff_btc_s or brk_type == "RUG_SHORT") and not btc_regime.get("is_pumping", False) and not btc_regime.get("is_flush_down", False) and not _btc_hard_pump
+                    is_short = tech_short and (eff_btc_s or brk_type == "RUG_SHORT") and not btc_regime.get("is_pumping", False) and not btc_regime.get("is_flush_down", False)
 
                     # SMART MONEY FVG + BOS + MACD + ADX >= 20 (включая ранние V-развороты 3/7 со дна ниже EMA200, как #MON!)
                     is_sm_fvg = False
@@ -393,7 +388,7 @@ class MarketScanner:
                                 22.0 <= rsi <= 50.0 and pct_5m >= -max_spike_5m and analysis.get("live_drift_short_pct", 0.0) <= config.MAX_LIVE_DRIFT_PCT and
                                 config.STOP_LOSS_MIN_PCT <= sm_short_sl <= config.STOP_LOSS_MAX_PCT
                             )
-                            if sm_tech_s and eff_btc_s and not btc_regime.get("is_pumping", False) and not btc_regime.get("is_flush_down", False) and not _btc_hard_pump:
+                            if sm_tech_s and eff_btc_s and not btc_regime.get("is_pumping", False) and not btc_regime.get("is_flush_down", False):
                                 is_short = True
                                 is_sm_fvg = True
                                 brk_type = "SM_FVG"

@@ -202,8 +202,8 @@ with st.sidebar:
     strategy_mode = st.radio(
         "Профиль риск-менеджмента (15 слотов Cross Margin):",
         [
-            "🚀 15-Slot Rocket Hunter 50x (15 слотов, 100% до конца, маржа 3.5%, риск ≤3.8%)",
-            "💰 Partial-Split 15-Slot 50x (15 слотов, 35% TP1 + 25% TP2 + 40% Trail, маржа 3.5%)",
+            "🚀 15-Slot Rocket Hunter 50x (15 слотов, 100% до конца, маржа 4.2%, риск ≤4.2%)",
+            "💰 Partial-Split 15-Slot 50x (15 слотов, 35% TP1 + 25% TP2 + 40% Trail, маржа 4.2%)",
             "🔥 Safe 15-Slot Rocket 50x (15 слотов, маржа 2.5%, риск ≤2.8% — мягкая просадка)"
         ],
         index=0
@@ -212,10 +212,9 @@ with st.sidebar:
         default_lev = 50
         config.FULL_HOLD_MODE = False
         config.SIZING_MODE = "equal_margin"
-        config.FIXED_MARGIN_PCT = 0.035
-        config.MAX_RISK_PER_TRADE_PCT = 0.038
+        config.FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_15", "0.042"))
+        config.MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT", "0.042"))
         config.MAX_CONCURRENT_POSITIONS = 15
-        config.DAILY_LOSS_LIMIT = 3  # Circuit Breaker: защита капитала не отключаем при смене режима риск-профиля
     elif "Safe 15-Slot" in strategy_mode:
         default_lev = 50
         config.FULL_HOLD_MODE = True
@@ -223,15 +222,13 @@ with st.sidebar:
         config.FIXED_MARGIN_PCT = 0.025
         config.MAX_RISK_PER_TRADE_PCT = 0.028
         config.MAX_CONCURRENT_POSITIONS = 15
-        config.DAILY_LOSS_LIMIT = 3  # Circuit Breaker: защита капитала не отключаем при смене режима риск-профиля
     else:
         default_lev = 50
         config.FULL_HOLD_MODE = True
         config.SIZING_MODE = "equal_margin"
-        config.FIXED_MARGIN_PCT = 0.035
-        config.MAX_RISK_PER_TRADE_PCT = 0.038
+        config.FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_15", "0.042"))
+        config.MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT", "0.042"))
         config.MAX_CONCURRENT_POSITIONS = 15
-        config.DAILY_LOSS_LIMIT = 3  # Circuit Breaker: защита капитала не отключаем при смене режима риск-профиля
 
     lev_options = [10, 15, 20, 25, 35, 50, 75]
     if getattr(st.session_state, "_prev_mode", None) != strategy_mode:
@@ -262,7 +259,10 @@ with st.sidebar:
     st.text(f"Фильтр входа: Anti-Spike ≤ {getattr(config, 'MAX_ENTRY_5M_SPIKE_PCT', 3.50):.1f}% + Alpha RS + FVG/EMA200 + RVOL ≥ {config.MIN_5M_VOLUME_SURGE_RATIO:.2f}x")
     st.text(f"Anti-Rug Выход: Динамический TP1/TP2 + Parabolic Trail")
     st.text(f"Защита просадки: Half-Kelly при DD ≥ {int(config.DD_GUARD_THRESHOLD*100)}%")
-    st.text(f"Лимит стопов: Макс {config.DAILY_LOSS_LIMIT} в день ({portfolio.daily_losses_count}/{config.DAILY_LOSS_LIMIT})")
+    if int(getattr(config, "DAILY_LOSS_LIMIT", 0) or 0) > 0:
+        st.text(f"Лимит стопов: Макс {config.DAILY_LOSS_LIMIT} в день ({portfolio.daily_losses_count}/{config.DAILY_LOSS_LIMIT})")
+    else:
+        st.text(f"Лимит стопов: Отключён (стопов за день: {portfolio.daily_losses_count})")
     _full_mkt = max(getattr(binance_client, "last_full_market_count", 0), getattr(portfolio, "last_universe_count", 0), config.SCAN_TICKERS_LIMIT)
     st.text(f"Радар рынка: 🚀 {_full_mkt} пар → {config.SCAN_TICKERS_LIMIT} в разборе")
     st.text(f"Модель Groq: {config.GROQ_PRIMARY_MODEL}")

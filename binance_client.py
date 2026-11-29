@@ -1124,8 +1124,9 @@ class BinanceClient:
         is_struct_long = (sig_cl > donchian_high) and (surge_ratio >= min_rvol)
         is_struct_short = (sig_cl < donchian_low) and (surge_ratio >= min_rvol)
 
-        is_squeeze_long = (not is_struct_long) and (sq_range_pct <= sq_max_rng) and (sig_cl > sq_high) and (surge_ratio >= max(min_rvol, sq_min_rvol))
-        is_squeeze_short = (not is_struct_short) and (sq_range_pct <= sq_max_rng) and (sig_cl < sq_low) and (surge_ratio >= max(min_rvol, sq_min_rvol))
+        _enable_sq = bool(getattr(config, "ENABLE_SQUEEZE_ENTRY", False))
+        is_squeeze_long = _enable_sq and (not is_struct_long) and (sq_range_pct <= sq_max_rng) and (sig_cl > sq_high) and (surge_ratio >= max(min_rvol, sq_min_rvol))
+        is_squeeze_short = _enable_sq and (not is_struct_short) and (sq_range_pct <= sq_max_rng) and (sig_cl < sq_low) and (surge_ratio >= max(min_rvol, sq_min_rvol))
 
         # Детектор слива после пампа (Rug-Hunter Short — опирается строго на 6-часовой памп >= +15%)
         is_rug_short = False

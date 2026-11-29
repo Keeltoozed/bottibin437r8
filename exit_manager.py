@@ -174,12 +174,10 @@ class ExitManager:
                         mfe_r = mfe_dist / risk_dist
                         cur_r = (cur_price - entry) / risk_dist
 
-                        # 0. FIRST-BAR DEAD-WEIGHT EXIT: если за первые 15 мин цена сразу упала >1%
-                        #    И ни разу не была в плюсе (MFE<0.1R) — выходим, не ждём полного стопа.
-                        #    LISTA #2/-0.37%, #4/-0.66% → НЕ закрываем. LISTA #6/-1.99% → ЗАКРЫВАЕМ.
-                        _fb_min   = float(getattr(config, "FIRST_BAR_EXIT_MINUTES", 15)) * 60
+                        # 0. FIRST-BAR DEAD-WEIGHT EXIT (отключен при FIRST_BAR_EXIT_MINUTES <= 0):
+                        _fb_min   = float(getattr(config, "FIRST_BAR_EXIT_MINUTES", 0)) * 60
                         _fb_thr   = float(getattr(config, "FIRST_BAR_EXIT_ADVERSE_PCT", 1.0)) / 100.0
-                        if (not pos.get("tp1_hit") and not pos.get("breakeven_set") and
+                        if (_fb_min > 0 and not pos.get("tp1_hit") and not pos.get("breakeven_set") and
                                 elapsed_sec <= _fb_min and mfe_r < 0.10 and
                                 (entry - cur_price) / max(entry, 1e-9) >= _fb_thr):
                             portfolio.close_position(
@@ -299,10 +297,10 @@ class ExitManager:
                         mfe_r = mfe_dist / risk_dist
                         cur_r = (entry - cur_price) / risk_dist
 
-                        # 0. FIRST-BAR DEAD-WEIGHT EXIT для SHORT: цена сразу выросла >1%, MFE≈0
-                        _fb_min_s  = float(getattr(config, "FIRST_BAR_EXIT_MINUTES", 15)) * 60
+                        # 0. FIRST-BAR DEAD-WEIGHT EXIT для SHORT (отключен при FIRST_BAR_EXIT_MINUTES <= 0):
+                        _fb_min_s  = float(getattr(config, "FIRST_BAR_EXIT_MINUTES", 0)) * 60
                         _fb_thr_s  = float(getattr(config, "FIRST_BAR_EXIT_ADVERSE_PCT", 1.0)) / 100.0
-                        if (not pos.get("tp1_hit") and not pos.get("breakeven_set") and
+                        if (_fb_min_s > 0 and not pos.get("tp1_hit") and not pos.get("breakeven_set") and
                                 elapsed_sec <= _fb_min_s and mfe_r < 0.10 and
                                 (cur_price - entry) / max(entry, 1e-9) >= _fb_thr_s):
                             portfolio.close_position(

@@ -110,17 +110,19 @@ class PortfolioTracker:
             print(f"⚠️ Ошибка чтения portfolio.json: {e}", flush=True)
 
     def is_daily_limit_reached(self) -> bool:
-        """Проверяет дневной лимит убыточных сделок (Circuit Breaker)."""
+        """Проверяет дневной лимит убыточных сделок (Circuit Breaker). Если DAILY_LOSS_LIMIT <= 0 — отключен."""
         if not getattr(config, "ENABLE_CIRCUIT_BREAKER", False):
             return False
         if getattr(self, "circuit_breaker_override", False):
+            return False
+        limit = int(getattr(config, "DAILY_LOSS_LIMIT", 0) or 0)
+        if limit <= 0:
             return False
         today_utc = time.strftime('%Y-%m-%d', time.gmtime())
         if self.daily_loss_day != today_utc:
             self.daily_loss_day = today_utc
             self.daily_losses_count = 0
             self.save()
-        limit = getattr(config, "DAILY_LOSS_LIMIT", 999)
         return self.daily_losses_count >= limit
 
     def add_evaluation(self, eval_data: Dict[str, Any]):
@@ -419,9 +421,10 @@ class PortfolioTracker:
             # но не блокирует монету на весь день, если позже начнется новая волна.
             q_mins = int(getattr(config, "LOSS_SYMBOL_QUARANTINE_MINUTES", 120))
             self.symbol_lockouts[symbol] = time.time() + (q_mins * 60)
+            _d_lim = int(getattr(config, "DAILY_LOSS_LIMIT", 0) or 0)
+            _d_lim_str = f"Дневных стопов: {self.daily_losses_count}/{_d_lim}" if _d_lim > 0 else f"Стоп #{self.daily_losses_count} за день (дневной лимит выкл)"
             print(
-                f"🔒 [КАРАНТИН] {symbol} после полного стопа ${total_realized:+.2f}. "
-                f"(Дневных стопов: {self.daily_losses_count}/{getattr(config, 'DAILY_LOSS_LIMIT', 3)})",
+                f"🔒 [КАРАНТИН] {symbol} после полного стопа ${total_realized:+.2f}. ({_d_lim_str})",
                 flush=True
             )
 
@@ -604,7 +607,7 @@ class PortfolioTracker:
             "losses": total_trades - wins,
             "win_rate": win_rate,
             "daily_loss": daily_loss,
-            "circuit_breaker": (daily_loss >= config.MAX_DAILY_LOSS_USD) or self.is_daily_limit_reached(),
+            "circuit_breaker": ((float(getattr(config, "MAX_DAILY_LOSS_USD", 0.0) or 0.0) > 0.0) and (daily_loss >= config.MAX_DAILY_LOSS_USD)) or self.is_daily_limit_reached(),
             "is_paused": self.is_paused
         }
 
