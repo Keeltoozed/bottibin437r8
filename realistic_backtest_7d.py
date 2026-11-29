@@ -669,6 +669,20 @@ def simulate_strategy(
                                 sl_cap_tg = min(_sl_cap, max_sl_tg)
                                 bos_l_tg = cl > d["h36"][k] or cl > d["h16"][k] or d["fvg_b"][k] or mtf_l
                                 bos_s_tg = cl < d["l36"][k] or cl < d["l16"][k] or d["fvg_s"][k] or mtf_s
+                                tp_mult = 1.0
+                                if bool(kwargs.get("smart_money_tg_adaptive_tp", True)):
+                                    ml_tg = 0.5
+                                    if use_ml_hybrid and "ml_l" in d:
+                                        ml_tg = float(d["ml_l"][k])
+                                    sc_tg = 0.0
+                                    sc_tg += min(1.0, max(0.0, (atr_p - 0.003) / 0.009)) * 0.25
+                                    sc_tg += min(1.0, max(0.0, (adx - 18.0) / 14.0)) * 0.25
+                                    sc_tg += min(1.0, max(0.0, (rvol - 1.0) / 1.5)) * 0.20
+                                    sc_tg += min(1.0, max(0.0, (ml_tg - 0.45) / 0.15)) * 0.20
+                                    sc_tg += 0.10 if (d["fvg_b"][k] or d["fvg_s"][k]) else 0.0
+                                    tp_mult = round(0.85 + 0.35 * min(1.0, max(0.0, sc_tg)), 3)
+                                t1_tg = round(1.0 * tp_mult, 2)
+                                t2_tg = round(1.6 * tp_mult, 2)
                                 sm_tg_long = (
                                     macd_b and rvol >= min_rvol_tg and eff_btc_l and
                                     ((not require_anti_wall_tg) or wall_ok_l) and
@@ -688,9 +702,9 @@ def simulate_strategy(
                                     min_rsi_short_tg <= rsi <= max_rsi_short_tg and sl_s_tg <= sl_cap_tg
                                 )
                             if sm_tg_long:
-                                picked = (rvol * (1.0 + float(d["fvg_b"][k])), "LONG", ep, sl_l_tg, 1.46 if d["fvg_b"][k] else 1.35, 2.25, 99.0, True, "SMART_TG")
+                                picked = (rvol * (1.0 + float(d["fvg_b"][k])), "LONG", ep, sl_l_tg, t1_tg, t2_tg, 99.0, True, "SMART_TG")
                             elif sm_tg_short:
-                                picked = (rvol * (1.0 + float(d["fvg_s"][k])), "SHORT", ep, sl_s_tg, 1.46 if d["fvg_s"][k] else 1.35, 2.25, 99.0, True, "SMART_TG")
+                                picked = (rvol * (1.0 + float(d["fvg_s"][k])), "SHORT", ep, sl_s_tg, t1_tg, t2_tg, 99.0, True, "SMART_TG")
 
                     if picked:
                         if use_ml_hybrid and not smart_money_tg_mode:

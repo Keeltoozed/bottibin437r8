@@ -149,7 +149,8 @@ class PortfolioTracker:
         leverage: int = config.LEVERAGE,
         atr_pct: float = 0.006,
         risk_usd: float = 0.50,
-        exit_plan: Optional[Dict[str, Any]] = None
+        exit_plan: Optional[Dict[str, Any]] = None,
+        tp3: Optional[float] = None
     ) -> bool:
         """Открывает новую позицию с параметрами структурного стопа и ATR для Chandelier-трейлинга."""
         if symbol in self.open_positions:
@@ -186,6 +187,7 @@ class PortfolioTracker:
             "atr_pct": atr_pct,
             "tp1": tp1,
             "tp2": tp2,
+            "tp3": tp3,
             "exit_plan": exit_plan or {
                 "profile": "STANDARD_3H",
                 "tp1_r": float(getattr(config, "TARGET_1_R", 1.50)),

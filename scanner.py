@@ -54,7 +54,52 @@ class MarketScanner:
         top_thr = float(getattr(config, "ML_TOP_ROCKET_PROB", 0.495))
         med_be = float(getattr(config, "ML_MEDIUM_BE_TRIGGER_R", 0.92))
         eff_early_be = 99.0 if (ml_val is None or float(ml_val) >= top_thr) else med_be
+        coin_be = float(ctx.get("smart_coin_be_r", 99.0) or 99.0)
+        if coin_be < 90.0:
+            eff_early_be = coin_be
 
+        if brk_type == "SMART_MONEY_TG":
+            # Как в SMART MONEY 1 BOT: TP1≈1R, TP2≈1.6R, TP3≈2.6R, сейф на 50% пути к TP1,
+            # но цель подстраивается под конкретную монету (ATR/ADX/RVOL/ML/FVG).
+            base1 = float(getattr(config, "SMART_MONEY_TG_TP1_R", 1.0))
+            base2 = float(getattr(config, "SMART_MONEY_TG_TP2_R", 1.6))
+            base3 = float(getattr(config, "SMART_MONEY_TG_TP3_R", 2.6))
+            mult_min = float(getattr(config, "SMART_MONEY_TG_TP_MULT_MIN", 0.85))
+            mult_max = float(getattr(config, "SMART_MONEY_TG_TP_MULT_MAX", 1.20))
+            mult = 1.0
+            if getattr(config, "SMART_MONEY_TG_ADAPTIVE_TP", True):
+                rvol = float(ctx.get("volume_surge_ratio", 1.0) or 1.0)
+                ml = ctx.get("ml_prob")
+                ml_val = float(ml) if ml is not None else 0.5
+                score = 0.0
+                score += min(1.0, max(0.0, (atr_pct - 0.003) / 0.009)) * 0.25
+                score += min(1.0, max(0.0, (adx14 - 18.0) / 14.0)) * 0.25
+                score += min(1.0, max(0.0, (rvol - 1.0) / 1.5)) * 0.20
+                score += min(1.0, max(0.0, (ml_val - 0.45) / 0.15)) * 0.20
+                score += 0.10 if has_fvg else 0.0
+                mtf_ok = bool(ctx.get("is_mtf_long_ok" if side == "LONG" else "is_mtf_short_ok", False))
+                htf_ok = bool(ctx.get("above_ema200", False)) if side == "LONG" else not bool(ctx.get("above_ema200", False))
+                score += 0.05 if (mtf_ok and htf_ok) else 0.0
+                if brk_type in ("SM_FVG", "SQUEEZE_80M", "STRUCT_3H"):
+                    score += 0.10
+                if brk_type == "RUG_SHORT":
+                    score -= 0.15
+                score = min(1.0, max(0.0, score))
+                mult = round(mult_min + (mult_max - mult_min) * score, 3)
+
+            tp1_r = round(base1 * mult, 3)
+            tp2_r = round(base2 * mult, 3)
+            tp3_r = round(base3 * mult, 3)
+            safe_r = round(float(getattr(config, "SMART_MONEY_TG_SAFE_R", 0.5)) * tp1_r, 3)
+            return {
+                "profile": "SMART_MONEY_TG_TP123",
+                "tp1_r": tp1_r, "tp1_share": float(getattr(config, "SMART_MONEY_TG_TP1_SHARE", 0.25)), "tp1_lock_r": 0.25,
+                "tp2_r": tp2_r, "tp2_share": float(getattr(config, "SMART_MONEY_TG_TP2_SHARE", 0.25)), "tp2_lock_r": 1.00,
+                "tp3_r": tp3_r, "tp3_share": float(getattr(config, "SMART_MONEY_TG_TP3_SHARE", 0.25)), "tp3_lock_r": 1.55,
+                "trail_r": tp3_r,
+                "early_be_r": safe_r,
+                "tp_mult": mult,
+            }
         if brk_type == "TREND_PULLBACK":
             return {
                 "profile": "TREND_PULLBACK",
@@ -189,6 +234,12 @@ class MarketScanner:
                 sl_short_dist = analysis.get("short_sl_dist", 0.01)
                 dist_l_pct = analysis.get("dist_to_breakout_long_pct", 1.0)
                 dist_s_pct = analysis.get("dist_to_breakout_short_pct", 1.0)
+
+                # Индивидуальный exit-щит на монету (не меняет sizing/margin/leverage).
+                if getattr(config, "SMART_MONEY_TG_ADAPTIVE", True):
+                    _a = max(0.0015, min(float(atr_pct or 0.004), 0.03))
+                    analysis["smart_coin_be_r"] = min(0.65, max(0.35, 0.55 - (_a - 0.004) * 20))
+                    analysis["smart_coin_tp1_r"] = min(1.46, max(1.00, 1.35 - (_a - 0.004) * 20))
 
                 min_req_impulse = max(config.MIN_5M_PRICE_IMPULSE_PCT, atr_pct * 100.0 * 0.85)
                 max_spike_5m = float(getattr(config, "MAX_ENTRY_5M_SPIKE_PCT", 3.50))
@@ -367,6 +418,35 @@ class MarketScanner:
                         smart_require_anti_wall = bool(getattr(config, "SMART_MONEY_TG_REQUIRE_ANTI_WALL", True))
                         smart_require_vol = bool(getattr(config, "SMART_MONEY_TG_REQUIRE_VOL", True))
                         smart_sl_cap = min(float(config.STOP_LOSS_MAX_PCT), smart_max_sl)
+                        fast_rev_guard = bool(getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_GUARD", True))
+                        fast_rev_r = float(getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_R", 0.35))
+                        rev_lim_l = min(0.006, max(0.0015, sl_long_dist * fast_rev_r))
+                        rev_lim_s = min(0.006, max(0.0015, sl_short_dist * fast_rev_r))
+                        drift_l = float(analysis.get("live_drift_long_pct", 0.0) or 0.0)
+                        drift_s = float(analysis.get("live_drift_short_pct", 0.0) or 0.0)
+                        # Индивидуальные параметры на монету по ATR: спокойные монеты строже,
+                        # волатильные — с более широким фитилем и ранним локом профита.
+                        adaptive = bool(getattr(config, "SMART_MONEY_TG_ADAPTIVE", True))
+                        if adaptive:
+                            a = max(0.0015, min(float(atr_pct or 0.004), 0.03))
+                            smart_wick_lim = min(0.30, max(0.18, 0.20 + (a - 0.003) * 10))
+                            smart_clv_min = min(0.70, max(0.55, 0.60 - (a - 0.004) * 8))
+                            smart_spike_lim = min(3.5, max(1.8, 2.2 + (a - 0.004) * 50))
+                            smart_alpha_min = min(0.45, max(0.15, 0.30 - (a - 0.004) * 20))
+                            smart_be_r = min(0.65, max(0.35, 0.55 - (a - 0.004) * 20))
+                            smart_tp1_r = min(1.46, max(1.00, 1.35 - (a - 0.004) * 20))
+                        else:
+                            smart_wick_lim = float(getattr(config, "WICK_EXHAUSTION_MAX", 0.26))
+                            smart_clv_min = float(getattr(config, "MIN_CLOSE_STRENGTH", 0.66))
+                            smart_spike_lim = float(max_spike_5m)
+                            smart_alpha_min = float(getattr(config, "MIN_ALPHA_5M_PCT", 0.30))
+                            smart_be_r = float(getattr(config, "ML_MEDIUM_BE_TRIGGER_R", 99.0))
+                            smart_tp1_r = float(getattr(config, "TARGET_1_R", 1.35))
+                        analysis["smart_coin_be_r"] = smart_be_r
+                        analysis["smart_coin_tp1_r"] = smart_tp1_r
+                        analysis["smart_coin_wick_lim"] = smart_wick_lim
+                        analysis["smart_coin_clv_min"] = smart_clv_min
+                        analysis["smart_coin_alpha_min"] = smart_alpha_min
                         sm_tg_long = (
                             bool(analysis.get("macd_bull", False)) and
                             adx_rk_val >= smart_min_adx and
@@ -379,10 +459,14 @@ class MarketScanner:
                             ((not smart_require_anti_wall) or anti_wall_long) and
                             ((not smart_require_vol) or vol_floor_ok) and atr_pct >= min_atr_pct and
                             not analysis.get("breakout_failed_long", False) and
-                            abs(pct_5m) <= max_spike_5m and
+                            abs(pct_5m) <= smart_spike_lim and
+                            upper_wick <= smart_wick_lim and
+                            clv_long >= smart_clv_min and
+                            alpha_5m >= smart_alpha_min and
                             ema21_ext <= smart_max_ema_ext and
                             config.MIN_RSI_LONG <= rsi <= config.MAX_RSI_LONG and
                             analysis.get("live_drift_long_pct", 0.0) <= config.MAX_LIVE_DRIFT_PCT and
+                            ((not fast_rev_guard) or drift_l > -rev_lim_l) and
                             config.STOP_LOSS_MIN_PCT <= sl_long_dist <= smart_sl_cap
                         )
                         sm_tg_short = (
@@ -398,10 +482,14 @@ class MarketScanner:
                             ((not smart_require_anti_wall) or anti_wall_short) and
                             ((not smart_require_vol) or vol_floor_ok) and atr_pct >= min_atr_pct and
                             not analysis.get("breakout_failed_short", False) and
-                            abs(pct_5m) <= max_spike_5m and
+                            abs(pct_5m) <= smart_spike_lim and
+                            lower_wick <= smart_wick_lim and
+                            clv_short >= smart_clv_min and
+                            alpha_5m <= -smart_alpha_min and
                             ema21_ext <= smart_max_ema_ext and
                             config.MIN_RSI_SHORT <= rsi <= config.MAX_RSI_SHORT and
                             analysis.get("live_drift_short_pct", 0.0) <= config.MAX_LIVE_DRIFT_PCT and
+                            ((not fast_rev_guard) or drift_s > -rev_lim_s) and
                             config.STOP_LOSS_MIN_PCT <= sl_short_dist <= smart_sl_cap
                         )
                         if sm_tg_long and eff_btc_l and not btc_regime.get("is_dumping", False) and not btc_regime.get("is_spike_up", False):
@@ -683,26 +771,50 @@ class MarketScanner:
 
             approved, groq_eval = await groq_engine.evaluate_setup(ctx)
             if not approved and getattr(config, "ENTER_ALL_QUANT_SIGNALS", True):
-                approved = True
-                expected_dec = "BUY" if cand_side == "LONG" else "SHORT"
-                groq_eval["decision"] = expected_dec
-                groq_eval["confidence"] = max(float(groq_eval.get("confidence", 0.0) or 0.0), 0.72)
                 raw_rsn = str(groq_eval.get("reason") or "").strip()
-                groq_eval["reason"] = f"[Auto-Enter All Signals] {raw_rsn}" if raw_rsn else "Авто-вход по формуле Smart Money / Rocket (все сигналы в работе)"
+                low_rsn = raw_rsn.lower()
+                hard_fail = False
+                if ctx.get("breakout_type") == "SMART_MONEY_TG":
+                    a5 = abs(float(ctx.get("alpha_5m", 0.0) or 0.0))
+                    min_a = float(ctx.get("smart_coin_alpha_min", 0.30) or 0.30)
+                    rvol = float(ctx.get("volume_surge_ratio", 0.0) or 0.0)
+                    min_r = float(getattr(config, "SMART_MONEY_TG_MIN_RVOL", 1.0))
+                    min_c = float(ctx.get("smart_coin_clv_min", 0.55) or 0.55)
+                    clv_key = "close_strength_long" if cand_side == "LONG" else "close_strength_short"
+                    clv = float(ctx.get(clv_key, 1.0) or 1.0)
+                    wick_key = "upper_wick_pct" if cand_side == "LONG" else "lower_wick_pct"
+                    wick = float(ctx.get(wick_key, 0.0) or 0.0)
+                    max_w = float(ctx.get("smart_coin_wick_lim", 0.26) or 0.26)
+                    hard_fail = (a5 < min_a or rvol < min_r or clv < min_c or wick > max_w)
+                # Groq явно назвал ловушку/фитиль/слабый alpha/RVOL — авто-вход не перекрываем.
+                hard_reason = any(k in low_rsn for k in (
+                    "ловушк", "фитиль", "альфа", "alpha", "rvol", "clv", "объем", "объём", "volume", "отклоня", "пропускаем"
+                ))
+                if not hard_fail and not hard_reason:
+                    approved = True
+                    expected_dec = "BUY" if cand_side == "LONG" else "SHORT"
+                    groq_eval["decision"] = expected_dec
+                    groq_eval["confidence"] = max(float(groq_eval.get("confidence", 0.0) or 0.0), 0.72)
+                    groq_eval["reason"] = f"[Auto-Enter All Signals] {raw_rsn}" if raw_rsn else "Авто-вход по формуле Smart Money / Rocket (все сигналы в работе)"
+                else:
+                    groq_eval["reason"] = f"[Auto-Enter BLOCKED: hard technical fail] {raw_rsn}"
 
             entry_p = ctx["current_price"]
             sl_dist_pct_dyn = ctx.get("sl_pct_distance", 0.01) if cand_side == "LONG" else ctx.get("short_sl_dist", 0.01)
             exit_plan = self.compute_dynamic_exit_plan(ctx, cand_side, float(sl_dist_pct_dyn or 0.01))
+            tp3_r = float(exit_plan.get("tp3_r", exit_plan.get("trail_r", 2.6)))
             if cand_side == "LONG":
                 exact_sl = ctx.get("wick_stop_loss", config.round_price(entry_p * 0.990))
                 risk_per_coin = max(entry_p - exact_sl, entry_p * config.STOP_LOSS_MIN_PCT)
                 tp1_target = config.round_price(entry_p + exit_plan["tp1_r"] * risk_per_coin)
                 tp2_target = config.round_price(entry_p + exit_plan["tp2_r"] * risk_per_coin)
+                tp3_target = config.round_price(entry_p + tp3_r * risk_per_coin)
             else:
                 exact_sl = ctx.get("short_wick_stop_loss", config.round_price(entry_p * 1.010))
                 risk_per_coin = max(exact_sl - entry_p, entry_p * config.STOP_LOSS_MIN_PCT)
                 tp1_target = config.round_price(entry_p - exit_plan["tp1_r"] * risk_per_coin)
                 tp2_target = config.round_price(entry_p - exit_plan["tp2_r"] * risk_per_coin)
+                tp3_target = config.round_price(entry_p - tp3_r * risk_per_coin)
 
             eval_entry = {
                 "symbol": sym,
@@ -810,6 +922,7 @@ class MarketScanner:
                         wick_sl=exact_sl,
                         tp1=tp1_target,
                         tp2=tp2_target,
+                        tp3=tp3_target,
                         groq_reason=f"Rocket [{brk_type} | {exit_plan['profile']}] (Score: {ctx.get('score', 1.0)}, RVOL: {ctx['volume_surge_ratio']}x) | {eval_entry['reason']}",
                         leverage=lev_to_use,
                         atr_pct=ctx.get("atr14_pct", 0.006),
@@ -818,12 +931,19 @@ class MarketScanner:
                     )
                     if opened:
                         self.cooldowns[sym] = now
-                        trail_left = int(round((1.0 - exit_plan["tp1_share"] - exit_plan["tp2_share"]) * 100))
+                        tp3_share = float(exit_plan.get("tp3_share", 0.0) or 0.0)
+                        trail_left = int(round((1.0 - exit_plan["tp1_share"] - exit_plan["tp2_share"] - tp3_share) * 100))
                         if exit_plan["tp1_share"] <= 0.001:
                             sh_info = f"Shield(+@{exit_plan['early_be_r']:.2f}R) | " if float(exit_plan.get("early_be_r", 99.0)) < 90.0 else ""
-                            tp_info = f"{sh_info}Lock1(БУ+@{exit_plan['tp1_r']}R): {config.round_price(tp1_target)} | Lock2(+{exit_plan['tp2_lock_r']}R@{exit_plan['tp2_r']}R): {config.round_price(tp2_target)} | 100% Full-Hold Trail"
+                            tp_info = f"{sh_info}Lock1(БУ+@{exit_plan['tp1_r']}R): {config.round_price(tp1_target)} | Lock2(+{exit_plan['tp2_lock_r']}R@{exit_plan['tp2_r']}R): {config.round_price(tp2_target)}"
+                            if tp3_share > 0.001:
+                                tp_info += f" | TP3({int(tp3_share*100)}%@{tp3_r}R): {config.round_price(tp3_target)}"
+                            tp_info += f" | {trail_left}% Trail"
                         else:
-                            tp_info = f"TP1({int(exit_plan['tp1_share']*100)}%@{exit_plan['tp1_r']}R): {config.round_price(tp1_target)} | TP2({int(exit_plan['tp2_share']*100)}%@{exit_plan['tp2_r']}R): {config.round_price(tp2_target)} | {trail_left}% Trail"
+                            tp_info = f"TP1({int(exit_plan['tp1_share']*100)}%@{exit_plan['tp1_r']}R): {config.round_price(tp1_target)} | TP2({int(exit_plan['tp2_share']*100)}%@{exit_plan['tp2_r']}R): {config.round_price(tp2_target)}"
+                            if tp3_share > 0.001:
+                                tp_info += f" | TP3({int(tp3_share*100)}%@{tp3_r}R): {config.round_price(tp3_target)}"
+                            tp_info += f" | {trail_left}% Trail"
                         print(
                             f"🟢 [ROCKET OPEN] {cand_side} {sym} [{brk_type} | {exit_plan['profile']} | ML {ctx.get('ml_prob', 0.5)*100:.1f}%] по {config.round_price(entry_p)} | "
                             f"Маржа: ${actual_margin:.2f} ({lev_to_use}x, Риск 1R: ${risk_usd:.2f}) | "

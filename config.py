@@ -127,6 +127,7 @@ MIN_MARGIN_EQUITY_PCT = float(os.getenv("MIN_MARGIN_EQUITY_PCT", "0.04"))
 MAX_MARGIN_EQUITY_PCT = float(os.getenv("MAX_MARGIN_EQUITY_PCT", "0.30"))
 ENABLE_SM_FVG_ENTRY = os.getenv("ENABLE_SM_FVG_ENTRY", "true").lower() == "true"  # Входы Smart Money (16b BOS + FVG + EMA200 + ADX>=20)
 SMART_MONEY_TG_MODE = os.getenv("SMART_MONEY_TG_MODE", "true").lower() == "true"  # backtest_optimizer выбрал baseline, но включено для большего числа входов
+SMART_MONEY_TG_ADAPTIVE = os.getenv("SMART_MONEY_TG_ADAPTIVE", "true").lower() == "true"  # индивидуальные пороги на монету по ATR (wick/CLV/spike/BE/TP1)
 SMART_MONEY_TG_MIN_ADX = float(os.getenv("SMART_MONEY_TG_MIN_ADX", "20.0"))
 SMART_MONEY_TG_MIN_RVOL = float(os.getenv("SMART_MONEY_TG_MIN_RVOL", "1.0"))
 SMART_MONEY_TG_MAX_EMA_EXT = float(os.getenv("SMART_MONEY_TG_MAX_EMA_EXT", "0.032"))
@@ -135,6 +136,25 @@ SMART_MONEY_TG_REQUIRE_BOS = os.getenv("SMART_MONEY_TG_REQUIRE_BOS", "false").lo
 SMART_MONEY_TG_REQUIRE_MACRO = os.getenv("SMART_MONEY_TG_REQUIRE_MACRO", "true").lower() == "true"
 SMART_MONEY_TG_REQUIRE_ANTI_WALL = os.getenv("SMART_MONEY_TG_REQUIRE_ANTI_WALL", "true").lower() == "true"
 SMART_MONEY_TG_REQUIRE_VOL = os.getenv("SMART_MONEY_TG_REQUIRE_VOL", "true").lower() == "true"
+
+# SMART MONEY 1 BOT стиль: TP1≈1R, TP2≈1.6R, TP3≈2.6R, сейф на 50% пути к TP1.
+# Умножители подстраиваются под АTR/ADX/RVOL/ML/FVG каждой монеты.
+SMART_MONEY_TG_ADAPTIVE_TP = os.getenv("SMART_MONEY_TG_ADAPTIVE_TP", "true").lower() == "true"
+SMART_MONEY_TG_TP1_R = float(os.getenv("SMART_MONEY_TG_TP1_R", "1.0"))
+SMART_MONEY_TG_TP2_R = float(os.getenv("SMART_MONEY_TG_TP2_R", "1.6"))
+SMART_MONEY_TG_TP3_R = float(os.getenv("SMART_MONEY_TG_TP3_R", "2.6"))
+SMART_MONEY_TG_TP_MULT_MIN = float(os.getenv("SMART_MONEY_TG_TP_MULT_MIN", "0.85"))
+SMART_MONEY_TG_TP_MULT_MAX = float(os.getenv("SMART_MONEY_TG_TP_MULT_MAX", "1.20"))
+SMART_MONEY_TG_TP1_SHARE = float(os.getenv("SMART_MONEY_TG_TP1_SHARE", "0.25"))
+SMART_MONEY_TG_TP2_SHARE = float(os.getenv("SMART_MONEY_TG_TP2_SHARE", "0.25"))
+SMART_MONEY_TG_TP3_SHARE = float(os.getenv("SMART_MONEY_TG_TP3_SHARE", "0.25"))
+SMART_MONEY_TG_SAFE_R = float(os.getenv("SMART_MONEY_TG_SAFE_R", "0.5"))
+
+# Защита от быстрого разворота: не входить, если ценаalready ушла против сигнала.
+SMART_MONEY_TG_FAST_REVERSAL_GUARD = os.getenv("SMART_MONEY_TG_FAST_REVERSAL_GUARD", "true").lower() == "true"
+SMART_MONEY_TG_FAST_REVERSAL_R = float(os.getenv("SMART_MONEY_TG_FAST_REVERSAL_R", "0.35"))  # доля стопа
+SMART_MONEY_TG_FAST_REVERSAL_EXIT_MINUTES = int(os.getenv("SMART_MONEY_TG_FAST_REVERSAL_EXIT_MINUTES", "10"))
+SMART_MONEY_TG_FAST_REVERSAL_EXIT_R = float(os.getenv("SMART_MONEY_TG_FAST_REVERSAL_EXIT_R", "0.60"))
 FVG_EMA200_SCORE_BOOST = float(os.getenv("FVG_EMA200_SCORE_BOOST", "1.25"))       # Приоритет ракетам с FVG + трендом EMA200
 ADX_TREND_SCORE_BOOST = float(os.getenv("ADX_TREND_SCORE_BOOST", "1.15"))         # Приоритет трендовым пробоям (ADX >= 20)
 WICK_BUFFER_PCT = float(os.getenv("WICK_BUFFER_PCT", "0.0015"))
@@ -172,6 +192,16 @@ STAGNATION_EXIT_MINUTES = int(os.getenv("STAGNATION_EXIT_MINUTES", "0"))
 STAGNATION_BARS = int(os.getenv("STAGNATION_BARS", "0"))          # 0 = выключен (убивает медленные ракеты!)
 STAGNATION_MIN_MFE_R = float(os.getenv("STAGNATION_MIN_MFE_R", "0.35"))  # Минимальный пик прибыли (< 0.35R = тухляк)
 TAKER_FEE_PCT = float(os.getenv("TAKER_FEE_PCT", "0.0006"))
+
+# Динамическая фиксация прибыли по ROI (не по 1.46R цены — при 50x это недостижимо).
+DYNAMIC_PROFIT_ENABLED = os.getenv("DYNAMIC_PROFIT_ENABLED", "true").lower() == "true"
+DYNAMIC_PROFIT_LOCK_PCT = float(os.getenv("DYNAMIC_PROFIT_LOCK_PCT", "8.0"))           # ROI%, после которого стоп в БУ+
+DYNAMIC_PROFIT_PARTIAL1_PCT = float(os.getenv("DYNAMIC_PROFIT_PARTIAL1_PCT", "14.0"))  # ROI%, первая частичная фиксация
+DYNAMIC_PROFIT_PARTIAL1_SHARE = float(os.getenv("DYNAMIC_PROFIT_PARTIAL1_SHARE", "0.50"))
+DYNAMIC_PROFIT_PARTIAL2_PCT = float(os.getenv("DYNAMIC_PROFIT_PARTIAL2_PCT", "28.0"))  # ROI%, вторая частичная фиксация
+DYNAMIC_PROFIT_PARTIAL2_SHARE = float(os.getenv("DYNAMIC_PROFIT_PARTIAL2_SHARE", "0.30"))
+DYNAMIC_TRAIL_ACTIVATE_PCT = float(os.getenv("DYNAMIC_TRAIL_ACTIVATE_PCT", "12.0"))    # ROI%, с которого включается трейл по отдаче пика
+DYNAMIC_TRAIL_GIVEBACK = float(os.getenv("DYNAMIC_TRAIL_GIVEBACK", "0.25"))            # закрыть, если от пика отдано 25% профита
 
 # ==============================================================================
 # 6. 500-COIN FULL-MARKET RADAR + SMART PRE-FILTER (ВСЕ КРИПТО-ПЕРПЫ + НОВЫЕ ЛИСТИНГИ!)

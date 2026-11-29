@@ -139,28 +139,37 @@ class ExitManager:
                     wick_sl = pos["wick_sl"]
                     tp1 = pos["tp1"]
                     tp2 = pos["tp2"]
+                    tp3 = pos.get("tp3")
                     side = pos.get("side", "LONG")
+                    lev = float(pos.get("leverage", 1) or 1)
                     atr_pct = float(pos.get("atr_pct", 0.006))
                     risk_dist = max(float(pos.get("risk_dist", abs(entry - pos.get("original_sl", wick_sl)))), entry * 0.005)
                     elapsed_sec = now - float(pos.get("opened_at", now))
 
                     # Индивидуальный динамический профиль выхода конкретно под эту сделку
                     ep = pos.get("exit_plan") or {}
+                    is_tg_profile = str(ep.get("profile", "")).startswith("SMART_MONEY_TG")
                     tp1_r_val = float(ep.get("tp1_r", getattr(config, "TARGET_1_R", 1.72)))
                     tp1_share = float(ep.get("tp1_share", tp1_part))
                     tp1_lock = float(ep.get("tp1_lock_r", post_tp1_lock_r))
                     tp2_r_val = float(ep.get("tp2_r", 1.65))
                     tp2_share = float(ep.get("tp2_share", 0.0))
                     tp2_lock = float(ep.get("tp2_lock_r", 0.95))
+                    tp3_r_val = float(ep.get("tp3_r", ep.get("trail_r", 2.6)))
+                    tp3_share = float(ep.get("tp3_share", 0.0) or 0.0)
+                    tp3_lock = float(ep.get("tp3_lock_r", tp2_lock + 0.3))
                     trail_r_val = float(ep.get("trail_r", 2.50))
                     eff_early_be_r = min(early_be_r, float(ep.get("early_be_r", 99.0)))
                     fee_plus_dist = max(entry * 0.0026, 0.15 * risk_dist)
+                    if tp3 is None and tp3_share > 0.001:
+                        tp3 = config.round_price(entry + tp3_r_val * risk_dist if side == "LONG" else entry - tp3_r_val * risk_dist)
 
                     if should_log:
                         print(
                             f"📊 [RUNNER TRACKER] {sym} ({side} {pos['leverage']}x | {ep.get('profile', 'STD')}): {config.round_price(cur_price)} (Вход: {config.round_price(entry)}) | "
                             f"PnL: {pos['pnl_pct']:+.2f}% (${pos['unrealized_pnl']:+.2f}) | "
-                            f"SL: {config.round_price(wick_sl)} | TP1: {config.round_price(tp1)} | TP2: {config.round_price(tp2)}",
+                            f"SL: {config.round_price(wick_sl)} | TP1: {config.round_price(tp1)} | TP2: {config.round_price(tp2)}"
+                            + (f" | TP3: {config.round_price(tp3)}" if tp3 is not None else ""),
                             flush=True
                         )
 
@@ -169,10 +178,73 @@ class ExitManager:
                     # ==========================================================
                     if side == "LONG":
                         highest = max(pos.get("highest_price", cur_price), cur_price)
+                        pos["highest_price"] = highest
                         mfe_dist = max(0.0, highest - entry)
                         mfe_pct = mfe_dist / max(entry, 1e-9)
                         mfe_r = mfe_dist / risk_dist
                         cur_r = (cur_price - entry) / risk_dist
+
+                        # Динамическая фиксация по ROI: пик профита и отдача от пика.
+                        peak_pnl = float(pos.get("peak_pnl_pct", 0.0) or 0.0)
+                        peak_pnl = max(peak_pnl, mfe_pct * lev * 100.0 - 0.06)
+                        pos["peak_pnl_pct"] = round(peak_pnl, 4)
+                        if getattr(config, "DYNAMIC_PROFIT_ENABLED", True) and not is_tg_profile:
+                            lock_pct = float(getattr(config, "DYNAMIC_PROFIT_LOCK_PCT", 10.0))
+                            p1_pct = float(getattr(config, "DYNAMIC_PROFIT_PARTIAL1_PCT", 22.0))
+                            p2_pct = float(getattr(config, "DYNAMIC_PROFIT_PARTIAL2_PCT", 40.0))
+                            p1_share = float(getattr(config, "DYNAMIC_PROFIT_PARTIAL1_SHARE", 0.35))
+                            p2_share = float(getattr(config, "DYNAMIC_PROFIT_PARTIAL2_SHARE", 0.35))
+                            trail_act = float(getattr(config, "DYNAMIC_TRAIL_ACTIVATE_PCT", 15.0))
+                            giveback = float(getattr(config, "DYNAMIC_TRAIL_GIVEBACK", 0.35))
+
+                            if (not pos.get("dynamic_shield_done", False)) and peak_pnl >= lock_pct:
+                                be_price = config.round_price(entry + max(entry * 0.0012, 0.05 * risk_dist))
+                                if be_price > pos["wick_sl"]:
+                                    pos["wick_sl"] = be_price
+                                    pos["dynamic_shield_done"] = True
+                                    pos["breakeven_set"] = True
+                                    pos.setdefault("partial_notes", []).append("DynamicShield(БУ+)")
+                                    portfolio.save()
+                                    print(f"🛡️ [DYNAMIC SHIELD] {sym}: пик {peak_pnl:+.1f}% ≥ {lock_pct:.1f}% | SL в БУ+ {pos['wick_sl']}", flush=True)
+
+                            current_pnl = float(pos.get("pnl_pct", 0.0) or 0.0)
+                            if (not pos.get("dynamic_tp1_done", False)) and peak_pnl >= p1_pct and current_pnl >= max(5.0, p1_pct * 0.4) and p1_share > 0.001:
+                                pos["dynamic_tp1_done"] = True
+                                portfolio.close_position(
+                                    sym, cur_price,
+                                    reason=f"💰 Dynamic TP1 ({p1_pct:.0f}% пик): {int(p1_share*100)}% в кэш",
+                                    partial_pct=p1_share
+                                )
+                                continue
+
+                            if (not pos.get("dynamic_tp2_done", False)) and peak_pnl >= p2_pct and current_pnl >= max(10.0, p2_pct * 0.4) and p2_share > 0.001:
+                                pos["dynamic_tp2_done"] = True
+                                portfolio.close_position(
+                                    sym, cur_price,
+                                    reason=f"💰 Dynamic TP2 ({p2_pct:.0f}% пик): {int(p2_share*100)}% в кэш",
+                                    partial_pct=p2_share
+                                )
+                                continue
+
+                            if (peak_pnl >= trail_act and pos.get("dynamic_shield_done", False) and
+                                    current_pnl >= 0.0 and current_pnl <= peak_pnl * (1.0 - giveback)):
+                                portfolio.close_position(
+                                    sym, cur_price,
+                                    reason=f"🚀 Dynamic Profit Trail (пик {peak_pnl:+.1f}% → {pos['pnl_pct']:+.1f}%)",
+                                    partial_pct=1.0
+                                )
+                                continue
+
+                        # SMART MONEY: быстрый разворот сразу после входа — режем раньше полного стопа.
+                        if (is_tg_profile and getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_GUARD", True) and
+                                elapsed_sec <= int(getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_EXIT_MINUTES", 10)) * 60 and
+                                (entry - cur_price) / risk_dist >= float(getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_EXIT_R", 0.60))):
+                            portfolio.close_position(
+                                sym, cur_price,
+                                reason=f"⚡ Smart-Money Fast Reversal ({(entry-cur_price)/risk_dist:.2f}R против входа)",
+                                partial_pct=1.0
+                            )
+                            continue
 
                         # 0. FIRST-BAR DEAD-WEIGHT EXIT (отключен при FIRST_BAR_EXIT_MINUTES <= 0):
                         _fb_min   = float(getattr(config, "FIRST_BAR_EXIT_MINUTES", 0)) * 60
@@ -245,7 +317,21 @@ class ExitManager:
                             portfolio.save()
                             print(f"🔒 [STEP-LOCK 2] {sym}: пробит {tp2_r_val:.2f}R ({pos['pnl_pct']:+.1f}%) | 100% объема в ракете, SL поднят до {pos['wick_sl']}!", flush=True)
 
-                        # Stage 3 (Trail): Широкий Big-Runner Ratchet (включается только от +3.1R!)
+                        # Stage 3 (TP3): третья цель по Smart Money (например +2.6R), забираем ещё часть в кэш.
+                        if tp3 is not None and tp3_share > 0.001 and pos.get("tp2_hit", False) and not pos.get("tp3_hit", False) and (
+                                cur_price >= tp3 or (tp3_share <= 0.001 and highest >= tp3)):
+                            pos["tp3_hit"] = True
+                            pos["wick_sl"] = config.round_price(max(pos["wick_sl"], entry + tp3_lock * risk_dist))
+                            rem_frac = min(0.95, tp3_share / max(1.0 - tp1_share - tp2_share, 0.05))
+                            tp3_label = int(round(tp3_share * 100))
+                            portfolio.close_position(
+                                sym, cur_price,
+                                reason=f"🎯 TP3 {tp3_r_val:.2f}R (+{pos['pnl_pct']:.1f}%): еще {tp3_label}% в кэш",
+                                partial_pct=rem_frac
+                            )
+                            continue
+
+                        # Stage 4 (Trail): Широкий Big-Runner Ratchet после TP3
                         if pos["tp1_hit"]:
                             trail_sl = self._compute_big_runner_trail("LONG", highest, entry, risk_dist, atr_pct, mfe_r, pos["wick_sl"], trail_start_r=trail_r_val)
                             trailing_sl_price = config.round_price(trail_sl)
@@ -292,10 +378,72 @@ class ExitManager:
                     # ==========================================================
                     else:
                         lowest = min(pos.get("lowest_price", cur_price), cur_price)
+                        pos["lowest_price"] = lowest
                         mfe_dist = max(0.0, entry - lowest)
                         mfe_pct = mfe_dist / max(entry, 1e-9)
                         mfe_r = mfe_dist / risk_dist
                         cur_r = (entry - cur_price) / risk_dist
+
+                        peak_pnl = float(pos.get("peak_pnl_pct", 0.0) or 0.0)
+                        peak_pnl = max(peak_pnl, mfe_pct * lev * 100.0 - 0.06)
+                        pos["peak_pnl_pct"] = round(peak_pnl, 4)
+                        if getattr(config, "DYNAMIC_PROFIT_ENABLED", True) and not is_tg_profile:
+                            lock_pct = float(getattr(config, "DYNAMIC_PROFIT_LOCK_PCT", 10.0))
+                            p1_pct = float(getattr(config, "DYNAMIC_PROFIT_PARTIAL1_PCT", 22.0))
+                            p2_pct = float(getattr(config, "DYNAMIC_PROFIT_PARTIAL2_PCT", 40.0))
+                            p1_share = float(getattr(config, "DYNAMIC_PROFIT_PARTIAL1_SHARE", 0.35))
+                            p2_share = float(getattr(config, "DYNAMIC_PROFIT_PARTIAL2_SHARE", 0.35))
+                            trail_act = float(getattr(config, "DYNAMIC_TRAIL_ACTIVATE_PCT", 15.0))
+                            giveback = float(getattr(config, "DYNAMIC_TRAIL_GIVEBACK", 0.35))
+
+                            if (not pos.get("dynamic_shield_done", False)) and peak_pnl >= lock_pct:
+                                be_price = config.round_price(entry - max(entry * 0.0012, 0.05 * risk_dist))
+                                if be_price < pos["wick_sl"]:
+                                    pos["wick_sl"] = be_price
+                                    pos["dynamic_shield_done"] = True
+                                    pos["breakeven_set"] = True
+                                    pos.setdefault("partial_notes", []).append("DynamicShield(БУ+)")
+                                    portfolio.save()
+                                    print(f"🛡️ [DYNAMIC SHIELD] {sym}: пик {peak_pnl:+.1f}% ≥ {lock_pct:.1f}% | SL в БУ+ {pos['wick_sl']}", flush=True)
+
+                            current_pnl = float(pos.get("pnl_pct", 0.0) or 0.0)
+                            if (not pos.get("dynamic_tp1_done", False)) and peak_pnl >= p1_pct and current_pnl >= max(5.0, p1_pct * 0.4) and p1_share > 0.001:
+                                pos["dynamic_tp1_done"] = True
+                                portfolio.close_position(
+                                    sym, cur_price,
+                                    reason=f"💰 Dynamic TP1 ({p1_pct:.0f}% пик): {int(p1_share*100)}% в кэш",
+                                    partial_pct=p1_share
+                                )
+                                continue
+
+                            if (not pos.get("dynamic_tp2_done", False)) and peak_pnl >= p2_pct and current_pnl >= max(10.0, p2_pct * 0.4) and p2_share > 0.001:
+                                pos["dynamic_tp2_done"] = True
+                                portfolio.close_position(
+                                    sym, cur_price,
+                                    reason=f"💰 Dynamic TP2 ({p2_pct:.0f}% пик): {int(p2_share*100)}% в кэш",
+                                    partial_pct=p2_share
+                                )
+                                continue
+
+                            if (peak_pnl >= trail_act and pos.get("dynamic_shield_done", False) and
+                                    current_pnl >= 0.0 and current_pnl <= peak_pnl * (1.0 - giveback)):
+                                portfolio.close_position(
+                                    sym, cur_price,
+                                    reason=f"🚀 Dynamic Profit Trail (пик {peak_pnl:+.1f}% → {pos['pnl_pct']:+.1f}%)",
+                                    partial_pct=1.0
+                                )
+                                continue
+
+                        # SMART MONEY: быстрый разворот сразу после входа — режем раньше полного стопа.
+                        if (is_tg_profile and getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_GUARD", True) and
+                                elapsed_sec <= int(getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_EXIT_MINUTES", 10)) * 60 and
+                                (cur_price - entry) / risk_dist >= float(getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_EXIT_R", 0.60))):
+                            portfolio.close_position(
+                                sym, cur_price,
+                                reason=f"⚡ Smart-Money Fast Reversal ({(cur_price-entry)/risk_dist:.2f}R против входа)",
+                                partial_pct=1.0
+                            )
+                            continue
 
                         # 0. FIRST-BAR DEAD-WEIGHT EXIT для SHORT (отключен при FIRST_BAR_EXIT_MINUTES <= 0):
                         _fb_min_s  = float(getattr(config, "FIRST_BAR_EXIT_MINUTES", 0)) * 60
@@ -368,7 +516,21 @@ class ExitManager:
                             portfolio.save()
                             print(f"🔒 [STEP-LOCK 2] {sym}: пробит {tp2_r_val:.2f}R ({pos['pnl_pct']:+.1f}%) | 100% объема в ракете, SL поднят до {pos['wick_sl']}!", flush=True)
 
-                        # Stage 3 (Trail): Широкий Big-Runner Ratchet для шорт-ранера (от +3.1R!)
+                        # Stage 3 (TP3): третья цель по Smart Money, забираем ещё часть в кэш.
+                        if tp3 is not None and tp3_share > 0.001 and pos.get("tp2_hit", False) and not pos.get("tp3_hit", False) and (
+                                cur_price <= tp3 or (tp3_share <= 0.001 and lowest <= tp3)):
+                            pos["tp3_hit"] = True
+                            pos["wick_sl"] = config.round_price(min(pos["wick_sl"], entry - tp3_lock * risk_dist))
+                            rem_frac = min(0.95, tp3_share / max(1.0 - tp1_share - tp2_share, 0.05))
+                            tp3_label = int(round(tp3_share * 100))
+                            portfolio.close_position(
+                                sym, cur_price,
+                                reason=f"🎯 TP3 {tp3_r_val:.2f}R (+{pos['pnl_pct']:.1f}%): еще {tp3_label}% в кэш",
+                                partial_pct=rem_frac
+                            )
+                            continue
+
+                        # Stage 4 (Trail): Широкий Big-Runner Ratchet после TP3
                         if pos["tp1_hit"]:
                             trail_sl = self._compute_big_runner_trail("SHORT", lowest, entry, risk_dist, atr_pct, mfe_r, pos["wick_sl"], trail_start_r=trail_r_val)
                             trailing_sl_price = config.round_price(trail_sl)
