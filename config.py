@@ -51,7 +51,7 @@ DD_GUARD_RISK_MULT = float(os.getenv("DD_GUARD_RISK_MULT", "0.75"))
 TRADE_AMOUNT_USDT = float(os.getenv("TRADE_AMOUNT_USDT", "10.0"))
 # ВАЖНО: бэктест показал, что 6 слотов устойчивее 15 (все 4 окна в плюс, DD 54% против 87%).
 # Используем НОВУЮ переменную, чтобы старый MAX_POSITIONS из Render Dashboard не переопределил значение.
-MAX_CONCURRENT_POSITIONS = max(3, min(int(os.getenv("SMART_MAX_SLOTS", "6")), 20))
+MAX_CONCURRENT_POSITIONS = max(1, min(int(os.getenv("SMART_MAX_SLOTS", "10")), 20))
 MAX_SAME_SIDE_POSITIONS = int(os.getenv("SMART_MAX_SAME_SIDE", "6")) # Ограничиваем одновременно LONG или SHORT до 6 позиций
 LEVERAGE = int(os.getenv("LEVERAGE", "50"))
 ENABLE_SHORT = os.getenv("ENABLE_SHORT", "true").lower() == "true"
@@ -118,10 +118,10 @@ NIGHT_MIN_CLOSE_STRENGTH = float(os.getenv("NIGHT_MIN_CLOSE_STRENGTH", "0.72")) 
 LOSS_SYMBOL_QUARANTINE_MINUTES = int(os.getenv("LOSS_SYMBOL_QUARANTINE_MINUTES", "120"))  # 2ч карантина монеты после полного стопа
 
 # Волатильно-адаптивные индивидуальные границы стопа под каждую монету (мин 1.10%, макс 5.00% на 15m, а долларовый риск жестко ограничен MAX_RISK_PER_TRADE_PCT <= 2.8%!):
-STOP_LOSS_MIN_PCT = float(os.getenv("STOP_LOSS_MIN_PCT", "0.0110"))  # 1.10% мин стоп для спокойных пар
+STOP_LOSS_MIN_PCT = float(os.getenv("STOP_LOSS_MIN_PCT", "0.0250"))  # 2.5% — как в SMART MONEY 1 BOT (реальные движения, не микро-скальпинг)
 STOP_LOSS_MAX_PCT = float(os.getenv("STOP_LOSS_MAX_PCT_V2", "0.0380"))  # Макс 3.80% ЧЕСТНЫЙ незажатый стоп (11W/3L дней и $615 на 14д, монеты с фитилем >3.80% отсекаются!)
 MAX_ALLOWED_SL_PCT = STOP_LOSS_MAX_PCT
-SL_ATR_MULT = float(os.getenv("SL_ATR_MULT_V2", "1.75"))             # Структурный стоп 1.75 * ATR14 за свинг/фитиль
+SL_ATR_MULT = float(os.getenv("SL_ATR_MULT_V2", "2.8"))             # 2.8 * ATR14 — широкий структурный стоп под нормальные движения
 SIZING_SL_FLOOR_PCT = float(os.getenv("SIZING_SL_FLOOR_PCT", "0.0110"))
 MIN_MARGIN_USDT = float(os.getenv("MIN_MARGIN_USDT", "0.50"))
 MIN_MARGIN_EQUITY_PCT = float(os.getenv("MIN_MARGIN_EQUITY_PCT", "0.04"))
@@ -138,6 +138,17 @@ SMART_MONEY_TG_REQUIRE_MACRO = os.getenv("SMART_MONEY_TG_REQUIRE_MACRO", "true")
 SMART_MONEY_TG_REQUIRE_ANTI_WALL = os.getenv("SMART_MONEY_TG_REQUIRE_ANTI_WALL", "true").lower() == "true"
 SMART_MONEY_TG_REQUIRE_VOL = os.getenv("SMART_MONEY_TG_REQUIRE_VOL", "true").lower() == "true"
 
+# Жёсткие фильтры входа, найденные перебором на 5 рыночных режимах (2025–2026).
+# Без них бот совершал ~900 сделок/нед и был в минус на 4 из 5 режимов.
+SMART_MONEY_TG_STRICT_ENTRY = os.getenv("SMART_MONEY_TG_STRICT_ENTRY", "true").lower() == "true"
+SMART_MONEY_TG_MIN_ALPHA = float(os.getenv("SMART_MONEY_TG_MIN_ALPHA", "0.0"))
+SMART_MONEY_TG_MIN_CLV = float(os.getenv("SMART_MONEY_TG_MIN_CLV", "0.0"))
+SMART_MONEY_TG_MAX_WICK = float(os.getenv("SMART_MONEY_TG_MAX_WICK", "1.0"))
+SMART_MONEY_TG_MIN_IMPULSE = float(os.getenv("SMART_MONEY_TG_MIN_IMPULSE", "0.0"))
+SMART_MONEY_TG_REQUIRE_EMA_ALIGN = os.getenv("SMART_MONEY_TG_REQUIRE_EMA_ALIGN", "false").lower() == "true"
+SMART_MONEY_TG_MIN_ADX2 = float(os.getenv("SMART_MONEY_TG_MIN_ADX2", "20.0"))
+SMART_MONEY_TG_STRICT_DIRECTION = os.getenv("SMART_MONEY_TG_STRICT_DIRECTION", "false").lower() == "true"
+
 # SMART MONEY 1 BOT стиль: TP1≈1R, TP2≈1.6R, TP3≈2.6R, сейф на 50% пути к TP1.
 # Умножители подстраиваются под АTR/ADX/RVOL/ML/FVG каждой монеты.
 SMART_MONEY_TG_ADAPTIVE_TP = os.getenv("SMART_MONEY_TG_ADAPTIVE_TP", "true").lower() == "true"
@@ -152,7 +163,7 @@ SMART_MONEY_TG_TP3_SHARE = float(os.getenv("SMART_MONEY_TG_TP3_SHARE", "0.25"))
 SMART_MONEY_TG_SAFE_R = float(os.getenv("SMART_MONEY_TG_SAFE_R", "0.5"))
 # Множитель R, на который переносим SL после срабатывания сейфа (0.5R пути к TP1).
 # Ограничивается достигнутым MFE минус буфер, чтобы SL не оказался выше рынка.
-SMART_MONEY_TG_SAFE_LOCK_R = float(os.getenv("SMART_MONEY_TG_SAFE_LOCK_R", "1.15"))
+SMART_MONEY_TG_SAFE_LOCK_R = float(os.getenv("SMART_MONEY_TG_SAFE_LOCK_R", "1.5"))
 
 # Защита от быстрого разворота: не входить, если ценаalready ушла против сигнала.
 SMART_MONEY_TG_FAST_REVERSAL_GUARD = os.getenv("SMART_MONEY_TG_FAST_REVERSAL_GUARD", "true").lower() == "true"

@@ -245,6 +245,12 @@ def simulate_strategy(
     btc_ema63_align: bool = True,
     cap_risk_pct: float = 0.038,
     use_ml_hybrid: bool = False,
+    start_ts: Optional[int] = None,
+    end_ts: Optional[int] = None,
+    tg_safe_lock_r: float = 0.35,
+    tg_tp1_share: float = 0.25,
+    tg_tp2_share: float = 0.25,
+    tg_tp3_share: float = 0.25,
     **kwargs
 ) -> Dict[str, Any]:
     pre = precomputed if precomputed is not None else precompute_indicators(all_data)
@@ -253,6 +259,10 @@ def simulate_strategy(
     smart_money_tg_mode = bool(kwargs.get("smart_money_tg_mode", getattr(config, "SMART_MONEY_TG_MODE", False)))
     ind = pre["ind"]
     ts_list = pre["ts"][180:]
+    if start_ts is not None:
+        ts_list = [t for t in ts_list if t >= int(start_ts)]
+    if end_ts is not None:
+        ts_list = [t for t in ts_list if t <= int(end_ts)]
 
     cash = initial_balance
     peak_eq = initial_balance
@@ -354,8 +364,42 @@ def simulate_strategy(
 
                 eff_tp1_r = pos.get("tp1_r", tp1_r)
                 eff_tp2_r = pos.get("tp2_r", 2.21)
+                eff_tp3_r = pos.get("tp3_r", 0.0)
+                pos_tp1_share = float(pos.get("tp1_share", tp1_share))
+                pos_tp2_share = float(pos.get("tp2_share", 0.0))
+                pos_tp3_share = float(pos.get("tp3_share", 0.0))
+                is_tg_pos = pos.get("kind") == "SMART_TG"
+
+                # Smart Money "сейф": после безопасного R переносим стоп в реальный плюс,
+                # а не в околонулевой БУ, иначе сделка закрывается за копейки.
+                if is_tg_pos and not pos.get("be_hit", False) and mfe_r >= float(pos.get("be_r", 99.0)):
+                    pos["be_hit"] = True
+                    # Сейф не может быть выше уже достигнутой цены — иначе SL оказывается
+                    # ВЫШЕ рынка и закрывается на следующем баре с «фантомной» прибылью.
+                    safe_r_actual = min(tg_safe_lock_r, max(0.05, mfe_r - 0.05))
+                    safe_lock = config.round_price(entry + max(entry * 0.0012, safe_r_actual * rd))
+                    pos["sl"] = max(pos["sl"], safe_lock)
+
+                # BAD TRADE EXIT как в SMART MONEY: быстрый слив в первые N баров режем раньше полного стопа.
+                bad_bars = int(kwargs.get("tg_bad_trade_bars", 0))
+                bad_r = float(kwargs.get("tg_bad_trade_r", 0.60))
+                if bad_bars > 0 and not pos["tp1_hit"] and pos["bars"] <= bad_bars:
+                    _adv = (entry - cl) / rd if side == "LONG" else (cl - entry) / rd
+                    if _adv >= bad_r:
+                        fee = pos["mg"] * lev * stop_cost
+                        total_comm += fee
+                        pnl = pos["mg"] * ((cl - entry) / entry) * lev - fee if side == "LONG" else pos["mg"] * ((entry - cl) / entry) * lev - fee
+                        cash = max(0.0, cash + pos["mg"] + pnl)
+                        pos["realized"] += pnl
+                        trades_pnl.append(pos["realized"]); trades_r.append(pos["realized"] / pos["risk_usd"])
+                        daily_map[d_str]["trades"] += 1
+                        daily_map[d_str]["wins" if pos["realized"] > 0 else "losses"] += 1
+                        lockouts[sym] = idx + 12
+                        del open_pos[sym]
+                        continue
+
                 if not pos["tp1_hit"] and h >= entry + eff_tp1_r * rd:
-                    if tp1_share >= 0.99:
+                    if pos_tp1_share >= 0.99:
                         fee = pos["mg"] * lev * cost
                         total_comm += fee
                         pnl = pos["mg"] * ((entry + eff_tp1_r * rd - entry) / entry) * lev - fee
@@ -368,25 +412,50 @@ def simulate_strategy(
                         continue
                     else:
                         pos["tp1_hit"] = True
-                        cm = pos["init_mg"] * tp1_share
+                        cm = pos["init_mg"] * pos_tp1_share
                         fee = cm * lev * cost
                         total_comm += fee
                         pnl = cm * ((eff_tp1_r * rd) / entry) * lev - fee
                         cash += cm + pnl
                         pos["realized"] += pnl
                         pos["mg"] -= cm
-                        pos["sl"] = max(pos["sl"], entry + 0.35 * rd)
+                        pos["sl"] = max(pos["sl"], entry + max(0.35 * rd, 0.5 * eff_tp1_r * rd))
+
+                if pos["tp1_hit"] and pos_tp2_share > 0.001 and not pos.get("tp2_hit", False) and h >= entry + eff_tp2_r * rd:
+                    pos["tp2_hit"] = True
+                    cm = pos["init_mg"] * pos_tp2_share
+                    fee = cm * lev * cost
+                    total_comm += fee
+                    pnl = cm * ((eff_tp2_r * rd) / entry) * lev - fee
+                    cash += cm + pnl
+                    pos["realized"] += pnl
+                    pos["mg"] -= cm
+                    pos["sl"] = max(pos["sl"], entry + 1.20 * rd)
+
+                if pos.get("tp2_hit", False) and pos_tp3_share > 0.001 and not pos.get("tp3_hit", False) and h >= entry + eff_tp3_r * rd:
+                    pos["tp3_hit"] = True
+                    cm = pos["init_mg"] * pos_tp3_share
+                    fee = cm * lev * cost
+                    total_comm += fee
+                    pnl = cm * ((eff_tp3_r * rd) / entry) * lev - fee
+                    cash += cm + pnl
+                    pos["realized"] += pnl
+                    pos["mg"] -= cm
+                    pos["sl"] = max(pos["sl"], entry + 1.80 * rd)
 
                 if pos["tp1_hit"]:
-                    if big_runner_mode and tp1_share <= 0.001 and mfe_r >= eff_tp2_r:
+                    if big_runner_mode and pos_tp1_share <= 0.001 and mfe_r >= eff_tp2_r:
                         pos["sl"] = max(pos["sl"], entry + 1.32 * rd)
                     if big_runner_mode:
-                        if mfe_r >= 6.6:
-                            trail_p = pos["hi"] - max(1.60 * atr_p * pos["hi"], 0.80 * rd)
-                        elif mfe_r >= 4.5:
-                            trail_p = pos["hi"] - max(1.85 * atr_p * pos["hi"], 1.00 * rd)
-                        elif mfe_r >= 2.8:
-                            trail_p = max(entry + 1.15 * rd, pos["hi"] - max(2.05 * atr_p * pos["hi"], 1.18 * rd))
+                        wide = bool(kwargs.get("trail_wide", False))
+                        t3 = (float(kwargs.get("trail_activate_r", eff_tp3_r)) if wide else eff_tp3_r) if is_tg_pos else 2.8
+                        gb = float(kwargs.get("trail_giveback_r", 1.18)) if wide else 1.18
+                        if mfe_r >= (10.0 if wide else 6.6):
+                            trail_p = pos["hi"] - max(1.60 * atr_p * pos["hi"], (0.80 if wide else 0.80) * rd)
+                        elif mfe_r >= (7.0 if wide else 4.5):
+                            trail_p = pos["hi"] - max(1.85 * atr_p * pos["hi"], (1.00 if wide else 1.00) * rd)
+                        elif mfe_r >= t3:
+                            trail_p = max(entry + 1.15 * rd, pos["hi"] - max(2.05 * atr_p * pos["hi"], gb * rd))
                         else:
                             trail_p = pos["sl"]
                     else:
@@ -456,8 +525,37 @@ def simulate_strategy(
 
                 eff_tp1_r = pos.get("tp1_r", tp1_r)
                 eff_tp2_r = pos.get("tp2_r", 2.21)
+                eff_tp3_r = pos.get("tp3_r", 0.0)
+                pos_tp1_share = float(pos.get("tp1_share", tp1_share))
+                pos_tp2_share = float(pos.get("tp2_share", 0.0))
+                pos_tp3_share = float(pos.get("tp3_share", 0.0))
+                is_tg_pos = pos.get("kind") == "SMART_TG"
+
+                if is_tg_pos and not pos.get("be_hit", False) and mfe_r >= float(pos.get("be_r", 99.0)):
+                    pos["be_hit"] = True
+                    safe_r_actual = min(tg_safe_lock_r, max(0.05, mfe_r - 0.05))
+                    safe_lock = config.round_price(entry - max(entry * 0.0012, safe_r_actual * rd))
+                    pos["sl"] = min(pos["sl"], safe_lock)
+
+                bad_bars_s = int(kwargs.get("tg_bad_trade_bars", 0))
+                bad_r_s = float(kwargs.get("tg_bad_trade_r", 0.60))
+                if bad_bars_s > 0 and not pos["tp1_hit"] and pos["bars"] <= bad_bars_s:
+                    _adv_s = (cl - entry) / rd if side == "SHORT" else (entry - cl) / rd
+                    if _adv_s >= bad_r_s:
+                        fee = pos["mg"] * lev * stop_cost
+                        total_comm += fee
+                        pnl = pos["mg"] * ((entry - cl) / entry) * lev - fee if side == "SHORT" else pos["mg"] * ((cl - entry) / entry) * lev - fee
+                        cash = max(0.0, cash + pos["mg"] + pnl)
+                        pos["realized"] += pnl
+                        trades_pnl.append(pos["realized"]); trades_r.append(pos["realized"] / pos["risk_usd"])
+                        daily_map[d_str]["trades"] += 1
+                        daily_map[d_str]["wins" if pos["realized"] > 0 else "losses"] += 1
+                        lockouts[sym] = idx + 12
+                        del open_pos[sym]
+                        continue
+
                 if not pos["tp1_hit"] and l <= entry - eff_tp1_r * rd:
-                    if tp1_share >= 0.99:
+                    if pos_tp1_share >= 0.99:
                         fee = pos["mg"] * lev * cost
                         total_comm += fee
                         pnl = pos["mg"] * ((eff_tp1_r * rd) / entry) * lev - fee
@@ -470,25 +568,49 @@ def simulate_strategy(
                         continue
                     else:
                         pos["tp1_hit"] = True
-                        cm = pos["init_mg"] * tp1_share
+                        cm = pos["init_mg"] * pos_tp1_share
                         fee = cm * lev * cost
                         total_comm += fee
                         pnl = cm * ((eff_tp1_r * rd) / entry) * lev - fee
                         cash += cm + pnl
                         pos["realized"] += pnl
                         pos["mg"] -= cm
-                        pos["sl"] = min(pos["sl"], entry - 0.35 * rd)
+                        pos["sl"] = min(pos["sl"], entry - max(0.35 * rd, 0.5 * eff_tp1_r * rd))
+
+                if pos["tp1_hit"] and pos_tp2_share > 0.001 and not pos.get("tp2_hit", False) and l <= entry - eff_tp2_r * rd:
+                    pos["tp2_hit"] = True
+                    cm = pos["init_mg"] * pos_tp2_share
+                    fee = cm * lev * cost
+                    pnl = cm * ((eff_tp2_r * rd) / entry) * lev - fee
+                    cash += cm + pnl
+                    pos["realized"] += pnl
+                    pos["mg"] -= cm
+                    pos["sl"] = min(pos["sl"], entry - 1.20 * rd)
+
+                if pos.get("tp2_hit", False) and pos_tp3_share > 0.001 and not pos.get("tp3_hit", False) and l <= entry - eff_tp3_r * rd:
+                    pos["tp3_hit"] = True
+                    cm = pos["init_mg"] * pos_tp3_share
+                    fee = cm * lev * cost
+                    total_comm += fee
+                    pnl = cm * ((eff_tp3_r * rd) / entry) * lev - fee
+                    cash += cm + pnl
+                    pos["realized"] += pnl
+                    pos["mg"] -= cm
+                    pos["sl"] = min(pos["sl"], entry - 1.80 * rd)
 
                 if pos["tp1_hit"]:
-                    if big_runner_mode and tp1_share <= 0.001 and mfe_r >= eff_tp2_r:
+                    if big_runner_mode and pos_tp1_share <= 0.001 and mfe_r >= eff_tp2_r:
                         pos["sl"] = min(pos["sl"], entry - 1.32 * rd)
                     if big_runner_mode:
-                        if mfe_r >= 6.6:
+                        wide_s = bool(kwargs.get("trail_wide", False))
+                        t3_s = (float(kwargs.get("trail_activate_r", eff_tp3_r)) if wide_s else eff_tp3_r) if is_tg_pos else 2.8
+                        gb_s = float(kwargs.get("trail_giveback_r", 1.18)) if wide_s else 1.18
+                        if mfe_r >= (10.0 if wide_s else 6.6):
                             trail_p = pos["lo"] + max(1.60 * atr_p * pos["lo"], 0.80 * rd)
-                        elif mfe_r >= 4.5:
+                        elif mfe_r >= (7.0 if wide_s else 4.5):
                             trail_p = pos["lo"] + max(1.85 * atr_p * pos["lo"], 1.00 * rd)
-                        elif mfe_r >= 2.8:
-                            trail_p = min(entry - 1.15 * rd, pos["lo"] + max(2.05 * atr_p * pos["lo"], 1.18 * rd))
+                        elif mfe_r >= t3_s:
+                            trail_p = min(entry - 1.15 * rd, pos["lo"] + max(2.05 * atr_p * pos["lo"], gb_s * rd))
                         else:
                             trail_p = pos["sl"]
                     else:
@@ -587,9 +709,9 @@ def simulate_strategy(
                     wall_ok_l = not (big_runner_mode and rng12h >= 0.14 and pos12h >= 0.55 and 0.0 < (h12h - cl) / max(cl, 1e-9) <= mw)
                     wall_ok_s = not (big_runner_mode and rng12h >= 0.14 and pos12h <= 0.45 and 0.0 < (cl - l12h) / max(cl, 1e-9) <= mw)
 
-                    _sl_floor = 0.0110 if big_runner_mode else 0.0080
-                    _sl_atr_m = 1.75 if big_runner_mode else 1.55
-                    _sl_cap = 0.0380 if big_runner_mode else 0.0360
+                    _sl_floor = float(kwargs.get("sl_floor_pct", 0.0110 if big_runner_mode else 0.0080))
+                    _sl_atr_m = float(kwargs.get("sl_atr_mult", 1.75 if big_runner_mode else 1.55))
+                    _sl_cap = float(kwargs.get("sl_cap_pct", 0.0380 if big_runner_mode else 0.0360))
                     picked = None
 
                     if rvol >= req_rvol and d["ext"][k] <= 0.048 and d["ext"][k - 3] <= 0.028:
@@ -655,6 +777,15 @@ def simulate_strategy(
                         require_macro_tg = bool(kwargs.get("smart_money_tg_require_macro", True))
                         require_anti_wall_tg = bool(kwargs.get("smart_money_tg_require_anti_wall", True))
                         require_vol_tg = bool(kwargs.get("smart_money_tg_require_vol", True))
+                        # Новые фильтры качества входа (по умолчанию выключены).
+                        min_alpha_tg = float(kwargs.get("smart_money_tg_min_alpha", 0.0))
+                        min_clv_tg = float(kwargs.get("smart_money_tg_min_clv", 0.0))
+                        max_wick_tg = float(kwargs.get("smart_money_tg_max_wick", 1.0))
+                        min_imp_tg = float(kwargs.get("smart_money_tg_min_impulse", 0.0))
+                        require_ema_tg = bool(kwargs.get("smart_money_tg_require_ema_align", False))
+                        min_adx_tg2 = float(kwargs.get("smart_money_tg_min_adx2", min_adx_tg))
+                        strict_dir_tg = bool(kwargs.get("smart_money_tg_strict_direction", False))
+                        btc_ema200_tg = bool(kwargs.get("smart_money_tg_btc_ema200", False))
                         if adx >= min_adx_tg:
                             vol_ok_tg = (not require_vol_tg) or (
                                 d["vol_ma20"][k] >= 2500.0 and d["v3_surge"][k] >= min_v3_tg and
@@ -681,30 +812,46 @@ def simulate_strategy(
                                     sc_tg += min(1.0, max(0.0, (ml_tg - 0.45) / 0.15)) * 0.20
                                     sc_tg += 0.10 if (d["fvg_b"][k] or d["fvg_s"][k]) else 0.0
                                     tp_mult = round(0.85 + 0.35 * min(1.0, max(0.0, sc_tg)), 3)
-                                t1_tg = round(1.0 * tp_mult, 2)
-                                t2_tg = round(1.6 * tp_mult, 2)
+                                t1_tg = round(float(kwargs.get("smart_money_tg_tp1_r", 1.0)) * tp_mult, 2)
+                                t2_tg = round(float(kwargs.get("smart_money_tg_tp2_r", 1.6)) * tp_mult, 2)
+                                t3_tg = round(float(kwargs.get("smart_money_tg_tp3_r", 2.6)) * tp_mult, 2)
+                                safe_tg = round(float(kwargs.get("smart_money_tg_safe_r", 0.5)) * t1_tg, 2)
+                                ema_align_l = cl > ema9 >= ema21 * 0.998
+                                ema_align_s = cl < ema9 <= ema21 * 1.002
+                                btc_vs200_l = (not btc_ema200_tg) or (btc_d is not None and "c" in btc_d and btc_d["c"][k] >= btc_d["ema200"][k])
+                                btc_vs200_s = (not btc_ema200_tg) or (btc_d is not None and "c" in btc_d and btc_d["c"][k] <= btc_d["ema200"][k])
+                                dir_ok_l = ((not strict_dir_tg) or btc_bull_m) and btc_vs200_l
+                                dir_ok_s = ((not strict_dir_tg) or btc_bear_m) and btc_vs200_s
                                 sm_tg_long = (
-                                    macd_b and rvol >= min_rvol_tg and eff_btc_l and
+                                    macd_b and rvol >= min_rvol_tg and eff_btc_l and dir_ok_l and
                                     ((not require_anti_wall_tg) or wall_ok_l) and
                                     ((not require_bos_tg) or bos_l_tg) and
                                     ((not require_macro_tg) or cl >= ema50 * 0.996) and
                                     not btc_dump and not btc_spike and vol_ok_tg and
                                     d["ext"][k] <= max_ema_ext_tg and d["ext"][k - 3] <= 0.028 and d["ret_3h"][k] <= 0.20 and
-                                    min_rsi_long_tg <= rsi <= max_rsi_long_tg and sl_l_tg <= sl_cap_tg
+                                    min_rsi_long_tg <= rsi <= max_rsi_long_tg and sl_l_tg <= sl_cap_tg and
+                                    adx >= min_adx_tg2 and
+                                    ((not require_ema_tg) or ema_align_l) and
+                                    alpha_5m >= min_alpha_tg and pct_5m >= min_imp_tg and
+                                    clv_l >= min_clv_tg and uw <= max_wick_tg
                                 )
                                 sm_tg_short = (
-                                    macd_s and rvol >= min_rvol_tg and eff_btc_s and
+                                    macd_s and rvol >= min_rvol_tg and eff_btc_s and dir_ok_s and
                                     ((not require_anti_wall_tg) or wall_ok_s) and
                                     ((not require_bos_tg) or bos_s_tg) and
                                     ((not require_macro_tg) or cl <= ema50 * 1.004) and
                                     not btc_pump and not btc_flush and vol_ok_tg and
                                     d["ext"][k] <= max_ema_ext_tg and d["ext"][k - 3] <= 0.028 and d["ret_3h"][k] >= -0.20 and
-                                    min_rsi_short_tg <= rsi <= max_rsi_short_tg and sl_s_tg <= sl_cap_tg
+                                    min_rsi_short_tg <= rsi <= max_rsi_short_tg and sl_s_tg <= sl_cap_tg and
+                                    adx >= min_adx_tg2 and
+                                    ((not require_ema_tg) or ema_align_s) and
+                                    alpha_5m <= -min_alpha_tg and pct_5m <= -min_imp_tg and
+                                    clv_s >= min_clv_tg and lw <= max_wick_tg
                                 )
                             if sm_tg_long:
-                                picked = (rvol * (1.0 + float(d["fvg_b"][k])), "LONG", ep, sl_l_tg, t1_tg, t2_tg, 99.0, True, "SMART_TG")
+                                picked = (rvol * (1.0 + float(d["fvg_b"][k])), "LONG", ep, sl_l_tg, t1_tg, t2_tg, safe_tg, True, "SMART_TG")
                             elif sm_tg_short:
-                                picked = (rvol * (1.0 + float(d["fvg_s"][k])), "SHORT", ep, sl_s_tg, t1_tg, t2_tg, 99.0, True, "SMART_TG")
+                                picked = (rvol * (1.0 + float(d["fvg_s"][k])), "SHORT", ep, sl_s_tg, t1_tg, t2_tg, safe_tg, True, "SMART_TG")
 
                     if picked:
                         if use_ml_hybrid and not smart_money_tg_mode:
@@ -778,11 +925,17 @@ def simulate_strategy(
                 total_comm += fee_in
                 cash -= (mg + fee_in)
                 rd = ep * sl_dist
+                is_tg = kind_v == "SMART_TG"
                 open_pos[sym] = {
                     "side": side, "entry": ep, "mg": mg, "init_mg": mg, "lev": leverage,
                     "sl": ep - rd if side == "LONG" else ep + rd,
                     "rd": rd, "risk_usd": max(risk_usd, 0.05),
                     "tp1_r": t1_r_v, "tp2_r": t2_r_v, "be_r": be_r_v, "be_hit": False,
+                    "tp3_r": round(2.6 / 1.6 * t2_r_v, 2) if is_tg else 0.0,
+                    "tp1_share": tg_tp1_share if is_tg else tp1_share,
+                    "tp2_share": tg_tp2_share if is_tg else 0.0,
+                    "tp3_share": tg_tp3_share if is_tg else 0.0,
+                    "kind": kind_v,
                     "tp1_hit": False, "bars": 0, "hi": ep, "lo": ep, "realized": -fee_in
                 }
 

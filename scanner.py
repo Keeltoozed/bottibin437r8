@@ -767,6 +767,36 @@ class MarketScanner:
         for ctx in candidates_to_eval:
             sym = ctx["symbol"]
             cand_side = ctx.get("candidate_side", "LONG")
+
+            # Жёсткий фильтр качества входа (проверен на 5 рыночных режимах).
+            # Ранее бот пускал ~900 сделок/нед с ожиданием около нуля — комиссии съедали весь край.
+            if ctx.get("breakout_type") == "SMART_MONEY_TG" and getattr(config, "SMART_MONEY_TG_STRICT_ENTRY", True):
+                a5 = abs(float(ctx.get("alpha_5m", 0.0) or 0.0))
+                clv_key = "close_strength_long" if cand_side == "LONG" else "close_strength_short"
+                clv = float(ctx.get(clv_key, 0.0) or 0.0)
+                wick_key = "upper_wick_pct" if cand_side == "LONG" else "lower_wick_pct"
+                wick = float(ctx.get(wick_key, 0.0) or 0.0)
+                rvol = float(ctx.get("volume_surge_ratio", 0.0) or 0.0)
+                adx = float(ctx.get("adx14", 0.0) or 0.0)
+                sig_close = float(ctx.get("sig_close", ctx.get("current_price", 0.0)) or 0.0)
+                ema9 = float(ctx.get("ema9", 0.0) or 0.0)
+                ema21 = float(ctx.get("ema21", 0.0) or 0.0)
+                pct5 = abs(float(ctx.get("pct_5m", 0.0) or 0.0))
+                min_a = float(getattr(config, "SMART_MONEY_TG_MIN_ALPHA", 1.2))
+                min_c = float(getattr(config, "SMART_MONEY_TG_MIN_CLV", 0.65))
+                max_w = float(getattr(config, "SMART_MONEY_TG_MAX_WICK", 0.28))
+                min_r = float(getattr(config, "SMART_MONEY_TG_MIN_RVOL", 1.5))
+                min_adx = float(getattr(config, "SMART_MONEY_TG_MIN_ADX2", 25.0))
+                min_imp = float(getattr(config, "SMART_MONEY_TG_MIN_IMPULSE", 0.20))
+                ema_ok = (not getattr(config, "SMART_MONEY_TG_REQUIRE_EMA_ALIGN", True)) or (
+                    (cand_side == "LONG" and sig_close > ema9 >= ema21 * 0.998) or
+                    (cand_side == "SHORT" and sig_close < ema9 <= ema21 * 1.002)
+                )
+                if (a5 < min_a or clv < min_c or wick > max_w or rvol < min_r or
+                        adx < min_adx or pct5 < min_imp or not ema_ok):
+                    portfolio.funnel_stats["gate_failed"] = portfolio.funnel_stats.get("gate_failed", 0) + 1
+                    continue
+
             portfolio.funnel_stats["groq_evaluated"] += 1
 
             approved, groq_eval = await groq_engine.evaluate_setup(ctx)
