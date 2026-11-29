@@ -55,7 +55,7 @@ MAX_SAME_SIDE_POSITIONS = int(os.getenv("MAX_SAME_SIDE_POSITIONS_15", "15")) # �
 LEVERAGE = int(os.getenv("LEVERAGE", "50"))
 ENABLE_SHORT = os.getenv("ENABLE_SHORT", "true").lower() == "true"
 SCAN_TIMEFRAME = os.getenv("SCAN_TIMEFRAME_V2", "5m").strip()                # Быстрый 5m Rocket + 15m EMA21 (EMA63) макро-фильтр BTC ($100->$515 за 14д, +$44 сегодня!)
-ENABLE_BTC_MACRO_ALIGNMENT = os.getenv("ENABLE_BTC_MACRO_ALIGNMENT", "true").lower() == "true"
+ENABLE_BTC_MACRO_ALIGNMENT = os.getenv("ENABLE_BTC_MACRO_ALIGNMENT", "false").lower() == "true"
 SKIP_DEAD_NIGHT_WINDOW = os.getenv("SKIP_DEAD_NIGHT_WINDOW_V2", "false").lower() == "true"  # FALSE: радар работает 24/7 со старта без зависания на 0 пар!
 
 # Предохранитель депозита (Circuit Breaker):
@@ -101,7 +101,7 @@ WICK_REJECTION_MIN = float(os.getenv("WICK_REJECTION_MIN", "0.0"))
 WICK_EXHAUSTION_MAX = float(os.getenv("WICK_EXHAUSTION_MAX", "0.26"))              # Встречный фитиль истощения <= 26%
 
 # ANTI-RUG TOP GUARD & ANTI-SPIKE (защита от покупки вертикального спайка и хая параболы перед откатом!):
-MAX_ENTRY_5M_SPIKE_PCT = float(os.getenv("MAX_ENTRY_5M_SPIKE_PCT", "3.50"))  # Блок выдохшихся 5m свечей > 3.5% (PF 1.65->1.78, DD 31.2%->28.3%!)
+MAX_ENTRY_5M_SPIKE_PCT = float(os.getenv("MAX_ENTRY_5M_SPIKE_PCT", "2.50"))  # Блок выдохшихся 5m свечей > 2.5%; backtest_optimizer выбрал 2.5
 MAX_EMA21_EXTENSION_PCT = float(os.getenv("MAX_EMA21_EXTENSION_PCT", "0.048"))     # Не выше 4.8% от EMA21 на сигнальной свече
 MAX_PRE_BREAKOUT_EXT_PCT = float(os.getenv("MAX_PRE_BREAKOUT_EXT_PCT", "0.028"))   # За 15 мин (3 бара) до пробоя монета была в базе <= 2.8% от EMA21!
 MAX_3H_CLIMAX_RETURN_PCT = float(os.getenv("MAX_3H_CLIMAX_RETURN_PCT", "0.20"))    # Блок входа в выдохшуюся параболу (> +20% за 3 часа)
@@ -126,7 +126,7 @@ MIN_MARGIN_USDT = float(os.getenv("MIN_MARGIN_USDT", "0.50"))
 MIN_MARGIN_EQUITY_PCT = float(os.getenv("MIN_MARGIN_EQUITY_PCT", "0.04"))
 MAX_MARGIN_EQUITY_PCT = float(os.getenv("MAX_MARGIN_EQUITY_PCT", "0.30"))
 ENABLE_SM_FVG_ENTRY = os.getenv("ENABLE_SM_FVG_ENTRY", "true").lower() == "true"  # Входы Smart Money (16b BOS + FVG + EMA200 + ADX>=20)
-SMART_MONEY_TG_MODE = os.getenv("SMART_MONEY_TG_MODE", "false").lower() == "true"  # Режим как SMART MONEY 1 BOT; backtest 14d показывает хуже baseline, поэтому выключен по умолчанию
+SMART_MONEY_TG_MODE = os.getenv("SMART_MONEY_TG_MODE", "false").lower() == "true"  # backtest_optimizer выбрал baseline, не SMART MONEY TG
 FVG_EMA200_SCORE_BOOST = float(os.getenv("FVG_EMA200_SCORE_BOOST", "1.25"))       # Приоритет ракетам с FVG + трендом EMA200
 ADX_TREND_SCORE_BOOST = float(os.getenv("ADX_TREND_SCORE_BOOST", "1.15"))         # Приоритет трендовым пробоям (ADX >= 20)
 WICK_BUFFER_PCT = float(os.getenv("WICK_BUFFER_PCT", "0.0015"))
@@ -141,7 +141,7 @@ EARLY_BE_LOCK_PCT = float(os.getenv("EARLY_BE_LOCK_PCT", "0.0022"))
 
 # Режим удержания позиции: FULL_HOLD_MODE=True (100% объема едет без вытаскиваний долей, ступени 1.46R–1.62R / 2.21R–2.55R / 2.80R+ Трейл!)
 FULL_HOLD_MODE = os.getenv("FULL_HOLD_MODE", "true").lower() == "true"
-TARGET_1_R = float(os.getenv("TARGET_1_R_V2", "1.46"))          # Ступень 1 (+1.46R..+1.62R): перевод 100% сделки в безрисковый плюс +0.35R!
+TARGET_1_R = float(os.getenv("TARGET_1_R_V2", "1.35"))          # Ступень 1 (+1.46R..+1.62R): перевод 100% сделки в безрисковый плюс +0.35R!
 TARGET_2_R = float(os.getenv("TARGET_2_R_V2", "2.21"))          # Ступень 2 (+2.21R..+2.55R): подтягивание замка SL в жирный плюс +1.25R..+1.40R!
 TP1_PARTIAL_PCT = float(os.getenv("TP1_PARTIAL_PCT", "0.00")) # 0% в Full-Hold (все 100% маржи ловят ракету целиком!)
 POST_TP1_LOCK_R = float(os.getenv("POST_TP1_LOCK_R", "0.35"))
@@ -188,7 +188,7 @@ MAX_24H_CHANGE_CAP = float(os.getenv("MAX_24H_CHANGE_CAP", "120.0"))
 STRICT_WHITELIST_ONLY = os.getenv("STRICT_WHITELIST_ONLY", "false").lower() == "true"     # FALSE: динамический поиск настоящих ракет по всему рынку!
 CHOP_MIN_VOLUME_SURGE = float(os.getenv("CHOP_MIN_VOLUME_SURGE", "2.00"))
 # МУЛЬТИ-ТАЙМФРЕЙМОВЫЙ QUANT ML ФИЛЬТР (обучено на 932 335 свечах 75 фьючерсов):
-ML_MIN_FILTER_PROB = float(os.getenv("ML_MIN_FILTER_PROB_V3", "0.450"))       # Отсев токсичного хвоста ложных пробоев (<45% -> OOS $293, FAPI $281)
+ML_MIN_FILTER_PROB = float(os.getenv("ML_MIN_FILTER_PROB_V3", "0.000"))       # backtest_optimizer выбрал use_ml_hybrid=false; 0.000 выключает ML-фильтр
 ML_PULLBACK_MIN_PROB = float(os.getenv("ML_PULLBACK_MIN_PROB", "0.484"))      # Порог ML для снайперских откатов к EMA21
 ML_TOP_ROCKET_PROB = float(os.getenv("ML_TOP_ROCKET_PROB_V3", "9.90"))        # Порог топ-ракет (9.9 = отключен, tier-split выключен)
 ML_MEDIUM_BE_TRIGGER_R = float(os.getenv("ML_MEDIUM_BE_TRIGGER_R_V3", "99.0")) # Shield отключен (99.0 = никогда не срабатывает; shield разрушает большие трейды!)
