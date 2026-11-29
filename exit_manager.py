@@ -273,7 +273,13 @@ class ExitManager:
                         if not pos["tp1_hit"] and not pos.get("breakeven_set") and (
                             (early_be_pct < 5.0 and mfe_pct >= early_be_pct) or (eff_early_be_r < 90.0 and mfe_r >= eff_early_be_r)
                         ):
-                            be_price = config.round_price(max(entry * (1.0 + early_be_lock), entry + fee_plus_dist))
+                            if is_tg_profile:
+                                # TG-сейф: переносим SL в реальный плюс, но НЕ выше уже пройденной цены.
+                                safe_lock_r = float(getattr(config, "SMART_MONEY_TG_SAFE_LOCK_R", 1.0))
+                                safe_r_actual = min(safe_lock_r, max(0.05, mfe_r - 0.05))
+                                be_price = config.round_price(entry + max(entry * 0.0012, safe_r_actual * risk_dist))
+                            else:
+                                be_price = config.round_price(max(entry * (1.0 + early_be_lock), entry + fee_plus_dist))
                             if be_price > pos["wick_sl"]:
                                 pos["wick_sl"] = be_price
                                 pos["breakeven_set"] = True
@@ -472,7 +478,12 @@ class ExitManager:
                         if not pos["tp1_hit"] and not pos.get("breakeven_set") and (
                             (early_be_pct < 5.0 and mfe_pct >= early_be_pct) or (eff_early_be_r < 90.0 and mfe_r >= eff_early_be_r)
                         ):
-                            be_price = config.round_price(min(entry * (1.0 - early_be_lock), entry - fee_plus_dist))
+                            if is_tg_profile:
+                                safe_lock_r = float(getattr(config, "SMART_MONEY_TG_SAFE_LOCK_R", 1.0))
+                                safe_r_actual = min(safe_lock_r, max(0.05, mfe_r - 0.05))
+                                be_price = config.round_price(entry - max(entry * 0.0012, safe_r_actual * risk_dist))
+                            else:
+                                be_price = config.round_price(min(entry * (1.0 - early_be_lock), entry - fee_plus_dist))
                             if be_price < pos["wick_sl"]:
                                 pos["wick_sl"] = be_price
                                 pos["breakeven_set"] = True

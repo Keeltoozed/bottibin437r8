@@ -49,9 +49,10 @@ CONVICTION_RISK_MULT = float(os.getenv("CONVICTION_RISK_MULT", "1.00"))
 DD_GUARD_THRESHOLD = float(os.getenv("DD_GUARD_THRESHOLD", "0.20"))
 DD_GUARD_RISK_MULT = float(os.getenv("DD_GUARD_RISK_MULT", "0.75"))
 TRADE_AMOUNT_USDT = float(os.getenv("TRADE_AMOUNT_USDT", "10.0"))
-# ВАЖНО: защищено от старой переменной MAX_POSITIONS=3 в настройках Render Dashboard — гарантированно 15 слотов со старта!
-MAX_CONCURRENT_POSITIONS = max(15, min(int(os.getenv("MAX_POSITIONS_15", os.getenv("MAX_POSITIONS", "15"))), 20))
-MAX_SAME_SIDE_POSITIONS = int(os.getenv("MAX_SAME_SIDE_POSITIONS_15", "15")) # Все 15 позиций разрешены одновременно (защищает макро-фильтр BTC EMA63!)
+# ВАЖНО: бэктест показал, что 6 слотов устойчивее 15 (все 4 окна в плюс, DD 54% против 87%).
+# Используем НОВУЮ переменную, чтобы старый MAX_POSITIONS из Render Dashboard не переопределил значение.
+MAX_CONCURRENT_POSITIONS = max(3, min(int(os.getenv("SMART_MAX_SLOTS", "6")), 20))
+MAX_SAME_SIDE_POSITIONS = int(os.getenv("SMART_MAX_SAME_SIDE", "6")) # Ограничиваем одновременно LONG или SHORT до 6 позиций
 LEVERAGE = int(os.getenv("LEVERAGE", "50"))
 ENABLE_SHORT = os.getenv("ENABLE_SHORT", "true").lower() == "true"
 SCAN_TIMEFRAME = os.getenv("SCAN_TIMEFRAME_V2", "5m").strip()                # Быстрый 5m Rocket + 15m EMA21 (EMA63) макро-фильтр BTC ($100->$515 за 14д, +$44 сегодня!)
@@ -149,6 +150,9 @@ SMART_MONEY_TG_TP1_SHARE = float(os.getenv("SMART_MONEY_TG_TP1_SHARE", "0.25"))
 SMART_MONEY_TG_TP2_SHARE = float(os.getenv("SMART_MONEY_TG_TP2_SHARE", "0.25"))
 SMART_MONEY_TG_TP3_SHARE = float(os.getenv("SMART_MONEY_TG_TP3_SHARE", "0.25"))
 SMART_MONEY_TG_SAFE_R = float(os.getenv("SMART_MONEY_TG_SAFE_R", "0.5"))
+# Множитель R, на который переносим SL после срабатывания сейфа (0.5R пути к TP1).
+# Ограничивается достигнутым MFE минус буфер, чтобы SL не оказался выше рынка.
+SMART_MONEY_TG_SAFE_LOCK_R = float(os.getenv("SMART_MONEY_TG_SAFE_LOCK_R", "1.15"))
 
 # Защита от быстрого разворота: не входить, если ценаalready ушла против сигнала.
 SMART_MONEY_TG_FAST_REVERSAL_GUARD = os.getenv("SMART_MONEY_TG_FAST_REVERSAL_GUARD", "true").lower() == "true"
