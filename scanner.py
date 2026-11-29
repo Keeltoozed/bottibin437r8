@@ -298,6 +298,7 @@ class MarketScanner:
                 else:
                     btc_bull_5m = bool(btc_regime.get("btc_macro_bull", True)) if getattr(config, "ENABLE_BTC_MACRO_ALIGNMENT", True) else True
                     btc_bear_5m = bool(btc_regime.get("btc_macro_bear", True)) if getattr(config, "ENABLE_BTC_MACRO_ALIGNMENT", True) else True
+                    smart_money_tg_mode = getattr(config, "SMART_MONEY_TG_MODE", True)
                     adx_rk_val = float(analysis.get("adx14", 0.0) or 0.0)
                     min_adx_rk = float(getattr(config, "MIN_ADX_ROCKET", 18.0))
                     tech_long = (
@@ -353,8 +354,43 @@ class MarketScanner:
                     )
                     is_short = tech_short and (eff_btc_s or brk_type == "RUG_SHORT") and not btc_regime.get("is_pumping", False) and not btc_regime.get("is_flush_down", False)
 
-                    # SMART MONEY FVG + BOS + MACD + ADX >= 20 (включая ранние V-развороты 3/7 со дна ниже EMA200, как #MON!)
+                    # SMART MONEY TG MODE: как SMART MONEY 1 BOT — BOS/FVG + MACD + ADX + RSI + объем,
+                    # без лишнего удушения по Alpha/CLV. Размер позиции не меняется.
                     is_sm_fvg = False
+                    if smart_money_tg_mode and not is_long and not is_short:
+                        sm_tg_long = (
+                            bool(analysis.get("macd_bull", False)) and
+                            adx_rk_val >= 20.0 and
+                            (analysis.get("is_breakout_long", False) or analysis.get("sm_bos_long", False) or analysis.get("has_fvg_bull", False) or is_mtf_long) and
+                            is_macro_long and anti_rug_long and anti_wall_long and
+                            vol_floor_ok and atr_pct >= min_atr_pct and
+                            not analysis.get("breakout_failed_long", False) and
+                            config.MIN_RSI_LONG <= rsi <= config.MAX_RSI_LONG and
+                            analysis.get("live_drift_long_pct", 0.0) <= config.MAX_LIVE_DRIFT_PCT and
+                            config.STOP_LOSS_MIN_PCT <= sl_long_dist <= config.STOP_LOSS_MAX_PCT
+                        )
+                        sm_tg_short = (
+                            config.ENABLE_SHORT and
+                            bool(analysis.get("macd_bear", False)) and
+                            adx_rk_val >= 20.0 and
+                            (analysis.get("is_breakout_short", False) or analysis.get("sm_bos_short", False) or analysis.get("has_fvg_bear", False) or is_mtf_short) and
+                            is_macro_short and anti_rug_short and anti_wall_short and
+                            vol_floor_ok and atr_pct >= min_atr_pct and
+                            not analysis.get("breakout_failed_short", False) and
+                            config.MIN_RSI_SHORT <= rsi <= config.MAX_RSI_SHORT and
+                            analysis.get("live_drift_short_pct", 0.0) <= config.MAX_LIVE_DRIFT_PCT and
+                            config.STOP_LOSS_MIN_PCT <= sl_short_dist <= config.STOP_LOSS_MAX_PCT
+                        )
+                        if sm_tg_long and eff_btc_l and not btc_regime.get("is_dumping", False) and not btc_regime.get("is_spike_up", False):
+                            is_long = True
+                            brk_type = "SMART_MONEY_TG"
+                            analysis["breakout_type"] = "SMART_MONEY_TG"
+                        elif sm_tg_short and eff_btc_s and not btc_regime.get("is_pumping", False) and not btc_regime.get("is_flush_down", False):
+                            is_short = True
+                            brk_type = "SMART_MONEY_TG"
+                            analysis["breakout_type"] = "SMART_MONEY_TG"
+
+                    # SMART MONEY FVG + BOS + MACD + ADX >= 20 (включая ранние V-развороты 3/7 со дна ниже EMA200, как #MON!)
                     if (not is_long and not is_short) and getattr(config, "ENABLE_SM_FVG_ENTRY", True):
                         adx14_val = float(analysis.get("adx14", 0.0) or 0.0)
                         sm_long_sl = float(analysis.get("sm_long_sl_pct", sl_long_dist) or sl_long_dist)
@@ -530,6 +566,8 @@ class MarketScanner:
                 chosen["ml_tier"] = ml_res.get("ml_tier", "TOP_ROCKET")
 
                 min_ml = float(getattr(config, "ML_PULLBACK_MIN_PROB", 0.484)) if brk_type == "TREND_PULLBACK" else float(getattr(config, "ML_MIN_FILTER_PROB", 0.450))
+                if getattr(config, "SMART_MONEY_TG_MODE", True):
+                    min_ml = 0.0
                 if min_ml > 0 and ml_res.get("ml_active") and chosen["ml_prob"] < min_ml:
                     portfolio.funnel_stats["gate_failed"] = portfolio.funnel_stats.get("gate_failed", 0) + 1
                     chosen["radar_status"] = f"🧠 Отсев ML [{brk_type}] ({chosen['ml_prob']*100:.1f}% < {min_ml*100:.1f}%)"
@@ -602,7 +640,7 @@ class MarketScanner:
                 )
             else:
                 watch_str = ", ".join([
-                    f"{w['symbol']} {w['candidate_side']} (до пробоя {w.get('dist_to_breakout_pct', 0):.2f}%, RVOL {w.get('volume_surge_ratio', 1):.1f}x)"
+                    f"{w['symbol']} {w['candidate_side']} (до пробоя {w.get('dist_to_breakout_pct', 0):.2f}%, RVOL {w.get('volume_surge_ratio', 1):.1f}x; {w.get('radar_status', 'ожидание')})"
                     for w in watch_pool[:3]
                 ]) if watch_pool else "ожидание импульса"
                 print(
@@ -691,7 +729,7 @@ class MarketScanner:
                 # и sl_dist_pct оказывается > STOP_LOSS_MAX_PCT, пропуская SLXUSDT (-4.66%), PIEVERSEUSDT (-4.17%)!
                 _hard_sl_cap = float(getattr(config, "STOP_LOSS_MAX_PCT", 0.0380))
                 if sl_dist_pct > _hard_sl_cap:
-                    if should_print:
+                    if should_log:
                         print(f"⛔ [SL HARD CAP] {sym}: реальный SL {sl_dist_pct*100:.2f}% > cap {_hard_sl_cap*100:.1f}% — пропускаем!", flush=True)
                     continue
                 lev_to_use = getattr(portfolio, "current_leverage", config.LEVERAGE)
