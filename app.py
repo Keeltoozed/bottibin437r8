@@ -212,8 +212,8 @@ with st.sidebar:
         default_lev = 50
         config.FULL_HOLD_MODE = False
         config.SIZING_MODE = "equal_margin"
-        config.FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_15", "0.042"))
-        config.MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT", "0.042"))
+        config.FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_V3", "0.042"))
+        config.MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT_V3", "0.042"))
         config.MAX_CONCURRENT_POSITIONS = 15
     elif "Safe 15-Slot" in strategy_mode:
         default_lev = 50
@@ -226,8 +226,8 @@ with st.sidebar:
         default_lev = 50
         config.FULL_HOLD_MODE = True
         config.SIZING_MODE = "equal_margin"
-        config.FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_15", "0.042"))
-        config.MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT", "0.042"))
+        config.FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_V3", "0.042"))
+        config.MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT_V3", "0.042"))
         config.MAX_CONCURRENT_POSITIONS = 15
 
     lev_options = [10, 15, 20, 25, 35, 50, 75]

@@ -40,8 +40,8 @@ INITIAL_BALANCE = float(os.getenv("INITIAL_BALANCE", "100.0"))
 
 # Режим сайзинга: equal_margin (с потолком риска MAX_RISK_PER_TRADE_PCT — без дыр по -150%..-189%!) или risk_parity
 SIZING_MODE = os.getenv("SIZING_MODE", "equal_margin")
-FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_15", "0.042"))          # 4.2% от эквити ($4.20 маржа @ 50x, риск ограничен <= 4.2% депо!)
-MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT", "0.042")) # Жесткий потолок убытка на 1 стоп <= 4.2% депо (~$4.20 макс даже при широком стопе!)
+FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_V3", "0.042"))          # 4.2% от эквити ($4.20 маржа @ 50x, _V3 защищён от старого env в Render Dashboard!)
+MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT_V3", "0.042")) # Жесткий потолок убытка на 1 стоп <= 4.2% депо (~$4.20 макс даже при широком стопе!)
 
 # Параметры Risk-Parity и защиты от просадки:
 RISK_PER_TRADE_PCT = float(os.getenv("RISK_PER_TRADE_PCT", "0.038"))
@@ -61,16 +61,17 @@ SKIP_DEAD_NIGHT_WINDOW = os.getenv("SKIP_DEAD_NIGHT_WINDOW_V2", "false").lower()
 # Предохранитель депозита (Circuit Breaker):
 # Дневной лимит убытка отключён (0 = без дневного лимита); пауза охлаждения после 2 стопов подряд сохранена.
 ENABLE_CIRCUIT_BREAKER = os.getenv("ENABLE_CIRCUIT_BREAKER", "true").lower() == "true"
-DAILY_LOSS_LIMIT = int(os.getenv("DAILY_LOSS_LIMIT", "0"))
+DAILY_LOSS_LIMIT = int(os.getenv("DAILY_LOSS_LIMIT_V3", "0"))
 MAX_CONSECUTIVE_LOSSES = int(os.getenv("MAX_CONSECUTIVE_LOSSES", "2"))
 CONSECUTIVE_LOSS_PAUSE_SECONDS = int(os.getenv("CONSECUTIVE_LOSS_PAUSE_SECONDS", "2700"))  # 45 минут охлаждения после 2 стопов подряд
-MAX_DAILY_LOSS_USD = float(os.getenv("MAX_DAILY_LOSS_USD", "0.0"))
+MAX_DAILY_LOSS_USD = float(os.getenv("MAX_DAILY_LOSS_USD_V3", "0.0"))
 
 # ==============================================================================
 # 4. ALPHA ROCKET ENGINE (RS vs BTC + 3H STRUCT + SM_FVG — 6/6 WINDOWS VALIDATED!)
 # ==============================================================================
 BREAKOUT_LOOKBACK_BARS = int(os.getenv("BREAKOUT_LOOKBACK_BARS", "36"))   # Пробой 3-часовой структуры (36 x 5m баров — ранний вход в ракету!)
-ENABLE_SQUEEZE_ENTRY = os.getenv("ENABLE_SQUEEZE_ENTRY", "false").lower() == "true"  # FALSE: 80m сжатие даёт ложные пробои внутри 3H флета (28-32% WR)
+ENABLE_SQUEEZE_ENTRY = os.getenv("ENABLE_SQUEEZE_ENTRY_V3", "false").lower() == "true"  # FALSE: 80m сжатие даёт ложные пробои внутри 3H флета (28-32% WR)
+MIN_ADX_ROCKET = float(os.getenv("MIN_ADX_ROCKET_V3", "18.0"))            # Блок флетовых пробоев при ADX < 18 (PORTAL/SSV/MMT chop, Nov 29 +$17 / BB94 +$31!)
 SQUEEZE_LOOKBACK_BARS = int(os.getenv("SQUEEZE_LOOKBACK_BARS", "16"))     # Быстрый старт из 80-мин сжатия (диапазон <= 6.5%)
 SQUEEZE_MAX_RANGE_PCT = float(os.getenv("SQUEEZE_MAX_RANGE_PCT", "0.065"))
 SQUEEZE_MIN_RVOL = float(os.getenv("SQUEEZE_MIN_RVOL", "2.00"))
@@ -105,7 +106,7 @@ MAX_EMA21_EXTENSION_PCT = float(os.getenv("MAX_EMA21_EXTENSION_PCT", "0.048"))  
 MAX_PRE_BREAKOUT_EXT_PCT = float(os.getenv("MAX_PRE_BREAKOUT_EXT_PCT", "0.028"))   # За 15 мин (3 бара) до пробоя монета была в базе <= 2.8% от EMA21!
 MAX_3H_CLIMAX_RETURN_PCT = float(os.getenv("MAX_3H_CLIMAX_RETURN_PCT", "0.20"))    # Блок входа в выдохшуюся параболу (> +20% за 3 часа)
 MAX_LIVE_DRIFT_PCT = float(os.getenv("MAX_LIVE_DRIFT_PCT", "0.018"))
-MAX_RVOL_EXHAUST = float(os.getenv("MAX_RVOL_EXHAUST", "6.5"))                     # Блок climax-свечей с RVOL > 6.5x (истощение объёма, OOS +$23)
+MAX_RVOL_EXHAUST = float(os.getenv("MAX_RVOL_EXHAUST_V3", "6.5"))                  # Блок climax-свечей с RVOL > 6.5x (истощение объёма, OOS +$23)
 
 # ANTI-DOUBLE-TOP / 12H WALL GUARD & NIGHT DEAD-ZONE FILTER (защита от 2-го круга в стену и ночной пилы):
 ENABLE_12H_WALL_GUARD = os.getenv("ENABLE_12H_WALL_GUARD", "true").lower() == "true"
@@ -153,7 +154,7 @@ RUNNER_ATR_MULT = float(os.getenv("RUNNER_ATR_MULT", "2.05"))
 RUNNER_ACTIVATION_R = float(os.getenv("RUNNER_ACTIVATION_R_V2", "2.80"))
 TRAILING_STOP_PCT = float(os.getenv("TRAILING_STOP_PCT", "0.0100"))
 TIME_STOP_MINUTES = int(os.getenv("TIME_STOP_MINUTES", "0"))  # 0 = ранний срез отключен (не режет нормальный ретест)
-FIRST_BAR_EXIT_MINUTES = int(os.getenv("FIRST_BAR_EXIT_MINUTES", "0"))  # 0 = отключен (резка на первом баре ухудшает WR и PF на всех 6 окнах)
+FIRST_BAR_EXIT_MINUTES = int(os.getenv("FIRST_BAR_EXIT_MINUTES_V3", "0"))  # 0 = отключен (резка на первом баре ухудшает WR и PF на всех 6 окнах)
 FIRST_BAR_EXIT_ADVERSE_PCT = float(os.getenv("FIRST_BAR_EXIT_ADVERSE_PCT", "1.0"))
 TTL_HOURS = int(os.getenv("TTL_HOURS", "24"))                  # Максимальное время жизни сделки без TP1 (24ч высвобождает слоты под новые ракеты)
 STAGNATION_EXIT_MINUTES = int(os.getenv("STAGNATION_EXIT_MINUTES", "0"))
@@ -186,11 +187,11 @@ MAX_24H_CHANGE_CAP = float(os.getenv("MAX_24H_CHANGE_CAP", "120.0"))
 STRICT_WHITELIST_ONLY = os.getenv("STRICT_WHITELIST_ONLY", "false").lower() == "true"     # FALSE: динамический поиск настоящих ракет по всему рынку!
 CHOP_MIN_VOLUME_SURGE = float(os.getenv("CHOP_MIN_VOLUME_SURGE", "2.00"))
 # МУЛЬТИ-ТАЙМФРЕЙМОВЫЙ QUANT ML ФИЛЬТР (обучено на 932 335 свечах 75 фьючерсов):
-ML_MIN_FILTER_PROB = float(os.getenv("ML_MIN_FILTER_PROB_V2", "0.450"))       # Отсев токсичного хвоста ложных пробоев (<45% -> OOS $293, FAPI $281)
+ML_MIN_FILTER_PROB = float(os.getenv("ML_MIN_FILTER_PROB_V3", "0.450"))       # Отсев токсичного хвоста ложных пробоев (<45% -> OOS $293, FAPI $281)
 ML_PULLBACK_MIN_PROB = float(os.getenv("ML_PULLBACK_MIN_PROB", "0.484"))      # Порог ML для снайперских откатов к EMA21
-ML_TOP_ROCKET_PROB = float(os.getenv("ML_TOP_ROCKET_PROB", "9.90"))          # Порог топ-ракет (9.9 = отключен, tier-split выключен)
-ML_MEDIUM_BE_TRIGGER_R = float(os.getenv("ML_MEDIUM_BE_TRIGGER_R", "99.0"))   # Shield отключен (99.0 = никогда не срабатывает; shield разрушает большие трейды!)
-ENABLE_TREND_PULLBACK = os.getenv("ENABLE_TREND_PULLBACK", "false").lower() == "true"  # FALSE: откаты без объёма ловят шпильки на ретесте (как LABUSDT)
+ML_TOP_ROCKET_PROB = float(os.getenv("ML_TOP_ROCKET_PROB_V3", "9.90"))        # Порог топ-ракет (9.9 = отключен, tier-split выключен)
+ML_MEDIUM_BE_TRIGGER_R = float(os.getenv("ML_MEDIUM_BE_TRIGGER_R_V3", "99.0")) # Shield отключен (99.0 = никогда не срабатывает; shield разрушает большие трейды!)
+ENABLE_TREND_PULLBACK = os.getenv("ENABLE_TREND_PULLBACK_V3", "false").lower() == "true"  # FALSE: откаты без объёма ловят шпильки на ретесте (как LABUSDT)
 PULLBACK_MAX_SLOTS = int(os.getenv("PULLBACK_MAX_SLOTS", "8"))                # До 8 слотов под откаты (оставляя минимум 7 слотов под взрывные ракеты!)
 ML_CONFIDENCE_THRESHOLD = float(os.getenv("ML_CONFIDENCE_THRESHOLD_V2", "0.484"))
 

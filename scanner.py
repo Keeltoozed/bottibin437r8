@@ -298,8 +298,11 @@ class MarketScanner:
                 else:
                     btc_bull_5m = bool(btc_regime.get("btc_macro_bull", True)) if getattr(config, "ENABLE_BTC_MACRO_ALIGNMENT", True) else True
                     btc_bear_5m = bool(btc_regime.get("btc_macro_bear", True)) if getattr(config, "ENABLE_BTC_MACRO_ALIGNMENT", True) else True
+                    adx_rk_val = float(analysis.get("adx14", 0.0) or 0.0)
+                    min_adx_rk = float(getattr(config, "MIN_ADX_ROCKET", 18.0))
                     tech_long = (
                         analysis.get("is_breakout_long", False) and
+                        adx_rk_val >= min_adx_rk and
                         anti_rug_long and
                         anti_wall_long and
                         atr_pct >= min_atr_pct and
@@ -328,6 +331,7 @@ class MarketScanner:
                     tech_short = (
                         config.ENABLE_SHORT and
                         analysis.get("is_breakout_short", False) and
+                        adx_rk_val >= min_adx_rk and
                         anti_rug_short and
                         anti_wall_short and
                         atr_pct >= min_atr_pct and
