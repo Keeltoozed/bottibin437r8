@@ -358,28 +358,51 @@ class MarketScanner:
                     # без лишнего удушения по Alpha/CLV. Размер позиции не меняется.
                     is_sm_fvg = False
                     if smart_money_tg_mode and not is_long and not is_short:
+                        smart_min_adx = float(getattr(config, "SMART_MONEY_TG_MIN_ADX", 20.0))
+                        smart_min_rvol = float(getattr(config, "SMART_MONEY_TG_MIN_RVOL", 1.0))
+                        smart_max_ema_ext = float(getattr(config, "SMART_MONEY_TG_MAX_EMA_EXT", 0.032))
+                        smart_max_sl = float(getattr(config, "SMART_MONEY_TG_MAX_SL", config.STOP_LOSS_MAX_PCT))
+                        smart_require_bos = bool(getattr(config, "SMART_MONEY_TG_REQUIRE_BOS", False))
+                        smart_require_macro = bool(getattr(config, "SMART_MONEY_TG_REQUIRE_MACRO", True))
+                        smart_require_anti_wall = bool(getattr(config, "SMART_MONEY_TG_REQUIRE_ANTI_WALL", True))
+                        smart_require_vol = bool(getattr(config, "SMART_MONEY_TG_REQUIRE_VOL", True))
+                        smart_sl_cap = min(float(config.STOP_LOSS_MAX_PCT), smart_max_sl)
                         sm_tg_long = (
                             bool(analysis.get("macd_bull", False)) and
-                            adx_rk_val >= 20.0 and
-                            (analysis.get("is_breakout_long", False) or analysis.get("sm_bos_long", False) or analysis.get("has_fvg_bull", False) or is_mtf_long) and
-                            is_macro_long and anti_rug_long and anti_wall_long and
-                            vol_floor_ok and atr_pct >= min_atr_pct and
+                            adx_rk_val >= smart_min_adx and
+                            surge >= smart_min_rvol and
+                            (
+                                (not smart_require_bos) or
+                                analysis.get("is_breakout_long", False) or analysis.get("sm_bos_long", False) or analysis.get("has_fvg_bull", False) or is_mtf_long
+                            ) and
+                            ((not smart_require_macro) or is_macro_long) and anti_rug_long and
+                            ((not smart_require_anti_wall) or anti_wall_long) and
+                            ((not smart_require_vol) or vol_floor_ok) and atr_pct >= min_atr_pct and
                             not analysis.get("breakout_failed_long", False) and
+                            abs(pct_5m) <= max_spike_5m and
+                            ema21_ext <= smart_max_ema_ext and
                             config.MIN_RSI_LONG <= rsi <= config.MAX_RSI_LONG and
                             analysis.get("live_drift_long_pct", 0.0) <= config.MAX_LIVE_DRIFT_PCT and
-                            config.STOP_LOSS_MIN_PCT <= sl_long_dist <= config.STOP_LOSS_MAX_PCT
+                            config.STOP_LOSS_MIN_PCT <= sl_long_dist <= smart_sl_cap
                         )
                         sm_tg_short = (
                             config.ENABLE_SHORT and
                             bool(analysis.get("macd_bear", False)) and
-                            adx_rk_val >= 20.0 and
-                            (analysis.get("is_breakout_short", False) or analysis.get("sm_bos_short", False) or analysis.get("has_fvg_bear", False) or is_mtf_short) and
-                            is_macro_short and anti_rug_short and anti_wall_short and
-                            vol_floor_ok and atr_pct >= min_atr_pct and
+                            adx_rk_val >= smart_min_adx and
+                            surge >= smart_min_rvol and
+                            (
+                                (not smart_require_bos) or
+                                analysis.get("is_breakout_short", False) or analysis.get("sm_bos_short", False) or analysis.get("has_fvg_bear", False) or is_mtf_short
+                            ) and
+                            ((not smart_require_macro) or is_macro_short) and anti_rug_short and
+                            ((not smart_require_anti_wall) or anti_wall_short) and
+                            ((not smart_require_vol) or vol_floor_ok) and atr_pct >= min_atr_pct and
                             not analysis.get("breakout_failed_short", False) and
+                            abs(pct_5m) <= max_spike_5m and
+                            ema21_ext <= smart_max_ema_ext and
                             config.MIN_RSI_SHORT <= rsi <= config.MAX_RSI_SHORT and
                             analysis.get("live_drift_short_pct", 0.0) <= config.MAX_LIVE_DRIFT_PCT and
-                            config.STOP_LOSS_MIN_PCT <= sl_short_dist <= config.STOP_LOSS_MAX_PCT
+                            config.STOP_LOSS_MIN_PCT <= sl_short_dist <= smart_sl_cap
                         )
                         if sm_tg_long and eff_btc_l and not btc_regime.get("is_dumping", False) and not btc_regime.get("is_spike_up", False):
                             is_long = True

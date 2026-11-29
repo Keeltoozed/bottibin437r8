@@ -126,7 +126,15 @@ MIN_MARGIN_USDT = float(os.getenv("MIN_MARGIN_USDT", "0.50"))
 MIN_MARGIN_EQUITY_PCT = float(os.getenv("MIN_MARGIN_EQUITY_PCT", "0.04"))
 MAX_MARGIN_EQUITY_PCT = float(os.getenv("MAX_MARGIN_EQUITY_PCT", "0.30"))
 ENABLE_SM_FVG_ENTRY = os.getenv("ENABLE_SM_FVG_ENTRY", "true").lower() == "true"  # Входы Smart Money (16b BOS + FVG + EMA200 + ADX>=20)
-SMART_MONEY_TG_MODE = os.getenv("SMART_MONEY_TG_MODE", "false").lower() == "true"  # backtest_optimizer выбрал baseline, не SMART MONEY TG
+SMART_MONEY_TG_MODE = os.getenv("SMART_MONEY_TG_MODE", "true").lower() == "true"  # backtest_optimizer выбрал baseline, но включено для большего числа входов
+SMART_MONEY_TG_MIN_ADX = float(os.getenv("SMART_MONEY_TG_MIN_ADX", "20.0"))
+SMART_MONEY_TG_MIN_RVOL = float(os.getenv("SMART_MONEY_TG_MIN_RVOL", "1.0"))
+SMART_MONEY_TG_MAX_EMA_EXT = float(os.getenv("SMART_MONEY_TG_MAX_EMA_EXT", "0.032"))
+SMART_MONEY_TG_MAX_SL = float(os.getenv("SMART_MONEY_TG_MAX_SL", "0.038"))
+SMART_MONEY_TG_REQUIRE_BOS = os.getenv("SMART_MONEY_TG_REQUIRE_BOS", "false").lower() == "true"
+SMART_MONEY_TG_REQUIRE_MACRO = os.getenv("SMART_MONEY_TG_REQUIRE_MACRO", "true").lower() == "true"
+SMART_MONEY_TG_REQUIRE_ANTI_WALL = os.getenv("SMART_MONEY_TG_REQUIRE_ANTI_WALL", "true").lower() == "true"
+SMART_MONEY_TG_REQUIRE_VOL = os.getenv("SMART_MONEY_TG_REQUIRE_VOL", "true").lower() == "true"
 FVG_EMA200_SCORE_BOOST = float(os.getenv("FVG_EMA200_SCORE_BOOST", "1.25"))       # Приоритет ракетам с FVG + трендом EMA200
 ADX_TREND_SCORE_BOOST = float(os.getenv("ADX_TREND_SCORE_BOOST", "1.15"))         # Приоритет трендовым пробоям (ADX >= 20)
 WICK_BUFFER_PCT = float(os.getenv("WICK_BUFFER_PCT", "0.0015"))

@@ -250,6 +250,7 @@ def simulate_strategy(
     pre = precomputed if precomputed is not None else precompute_indicators(all_data)
     if use_ml_hybrid:
         _attach_ml_probs(all_data, pre)
+    smart_money_tg_mode = bool(kwargs.get("smart_money_tg_mode", getattr(config, "SMART_MONEY_TG_MODE", False)))
     ind = pre["ind"]
     ts_list = pre["ts"][180:]
 
@@ -637,8 +638,62 @@ def simulate_strategy(
                             if sl <= _sl_cap:
                                 picked = (rvol * abs(alpha_5m) * clv_s * 0.90, "SHORT", ep, sl, 1.46, 2.25)
 
+                    if not picked and smart_money_tg_mode:
+                        min_adx_tg = float(kwargs.get("smart_money_tg_min_adx", 20.0))
+                        min_rvol_tg = float(kwargs.get("smart_money_tg_min_rvol", 1.50))
+                        min_rsi_long_tg = float(kwargs.get("smart_money_tg_min_rsi", 48.0))
+                        max_rsi_long_tg = float(kwargs.get("smart_money_tg_max_rsi", 86.0))
+                        min_rsi_short_tg = float(kwargs.get("smart_money_tg_min_rsi_short", 14.0))
+                        max_rsi_short_tg = float(kwargs.get("smart_money_tg_max_rsi_short", 52.0))
+                        max_ema_ext_tg = float(kwargs.get("smart_money_tg_max_ema_ext", 0.048))
+                        max_sl_tg = float(kwargs.get("smart_money_tg_max_sl", _sl_cap))
+                        min_v3_tg = float(kwargs.get("smart_money_tg_min_v3", 1.10))
+                        min_qv_tg = float(kwargs.get("smart_money_tg_min_qv", 5000.0))
+                        min_qv10_tg = float(kwargs.get("smart_money_tg_min_qv10", 450.0))
+                        min_qv24_tg = float(kwargs.get("smart_money_tg_min_qv24", 1_500_000.0))
+                        require_bos_tg = bool(kwargs.get("smart_money_tg_require_bos", True))
+                        require_macro_tg = bool(kwargs.get("smart_money_tg_require_macro", True))
+                        require_anti_wall_tg = bool(kwargs.get("smart_money_tg_require_anti_wall", True))
+                        require_vol_tg = bool(kwargs.get("smart_money_tg_require_vol", True))
+                        if adx >= min_adx_tg:
+                            vol_ok_tg = (not require_vol_tg) or (
+                                d["vol_ma20"][k] >= 2500.0 and d["v3_surge"][k] >= min_v3_tg and
+                                d["qv"][k] >= min_qv_tg and d["min_qv10"][k] >= min_qv10_tg and d["qvol_24h"][k] >= min_qv24_tg
+                            )
+                            sl_ok_tg = _sl_floor <= min(_sl_cap, max_sl_tg)
+                            if sl_ok_tg:
+                                raw_sl_l = max((ep - min(lo, d["l"][k - 1]) * 0.9985) / ep, _sl_atr_m * atr_p, _sl_floor)
+                                raw_sl_s = max((max(hi, d["h"][k - 1]) * 1.0015 - ep) / ep, _sl_atr_m * atr_p, _sl_floor)
+                                sl_l_tg = raw_sl_l if big_runner_mode else min(raw_sl_l, _sl_cap)
+                                sl_s_tg = raw_sl_s if big_runner_mode else min(raw_sl_s, _sl_cap)
+                                sl_cap_tg = min(_sl_cap, max_sl_tg)
+                                bos_l_tg = cl > d["h36"][k] or cl > d["h16"][k] or d["fvg_b"][k] or mtf_l
+                                bos_s_tg = cl < d["l36"][k] or cl < d["l16"][k] or d["fvg_s"][k] or mtf_s
+                                sm_tg_long = (
+                                    macd_b and rvol >= min_rvol_tg and eff_btc_l and
+                                    ((not require_anti_wall_tg) or wall_ok_l) and
+                                    ((not require_bos_tg) or bos_l_tg) and
+                                    ((not require_macro_tg) or cl >= ema50 * 0.996) and
+                                    not btc_dump and not btc_spike and vol_ok_tg and
+                                    d["ext"][k] <= max_ema_ext_tg and d["ext"][k - 3] <= 0.028 and d["ret_3h"][k] <= 0.20 and
+                                    min_rsi_long_tg <= rsi <= max_rsi_long_tg and sl_l_tg <= sl_cap_tg
+                                )
+                                sm_tg_short = (
+                                    macd_s and rvol >= min_rvol_tg and eff_btc_s and
+                                    ((not require_anti_wall_tg) or wall_ok_s) and
+                                    ((not require_bos_tg) or bos_s_tg) and
+                                    ((not require_macro_tg) or cl <= ema50 * 1.004) and
+                                    not btc_pump and not btc_flush and vol_ok_tg and
+                                    d["ext"][k] <= max_ema_ext_tg and d["ext"][k - 3] <= 0.028 and d["ret_3h"][k] >= -0.20 and
+                                    min_rsi_short_tg <= rsi <= max_rsi_short_tg and sl_s_tg <= sl_cap_tg
+                                )
+                            if sm_tg_long:
+                                picked = (rvol * (1.0 + float(d["fvg_b"][k])), "LONG", ep, sl_l_tg, 1.46 if d["fvg_b"][k] else 1.35, 2.25, 99.0, True, "SMART_TG")
+                            elif sm_tg_short:
+                                picked = (rvol * (1.0 + float(d["fvg_s"][k])), "SHORT", ep, sl_s_tg, 1.46 if d["fvg_s"][k] else 1.35, 2.25, 99.0, True, "SMART_TG")
+
                     if picked:
-                        if use_ml_hybrid:
+                        if use_ml_hybrid and not smart_money_tg_mode:
                             mlp = float(d["ml_l"][k] if picked[1] == "LONG" else d["ml_s"][k])
                             if mlp < float(getattr(config, "ML_MIN_FILTER_PROB", 0.450)):
                                 picked = None
