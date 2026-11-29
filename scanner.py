@@ -253,6 +253,12 @@ class MarketScanner:
                 # Подтверждение институционального объема (RVOL >= 1.80x / ночью 2.10x И 3-свечной приток >= 1.10x)
                 vol_confirmed = (surge >= eff_min_rvol) and (v3_surge >= min_v3)
 
+                # 🚫 EXHAUST GUARD: блокируем входы на "climax" свечах с RVOL > 6.5x
+                # (вертикальный взрыв объёма = истощение, дальше разворот или боковик — PF -15%, OOS +$23)
+                max_rvol_exhaust = float(getattr(config, "MAX_RVOL_EXHAUST", 6.5))
+                if surge > max_rvol_exhaust:
+                    return None
+
                 # ==============================================================
                 # 4. ПРАВИЛА ВХОДА SMART MONEY 15M ENGINE (WR 70%, PF 2.02 НА BYBIT + 8/8 ИСТОРИЧЕСКИХ СПЛИТОВ!)
                 # - На 15m: 5/7 Smart Money Confluence (4ч BOS + HTF EMA200 + MACD + ADX>=20 + FVG/RVOL + Alpha к BTC >= 0.45%)
