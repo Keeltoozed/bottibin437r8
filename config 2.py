@@ -1,0 +1,384 @@
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# ==============================================================================
+# 1. GROQ AI ENGINE CONFIG (JEV ROCKET HUNTER ENGINE)
+# ==============================================================================
+GROQ_API_KEY = (os.getenv("GROQ_API_KEY") or "").strip().strip('"').strip("'")
+GROQ_PRIMARY_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+GROQ_FALLBACK_MODEL = os.getenv("GROQ_MODEL_FALLBACK", "openai/gpt-oss-20b").strip()
+GROQ_RPM_LIMIT = int(os.getenv("GROQ_RPM_LIMIT", "25"))  # Безопасный лимит Groq Free Tier (до 30 RPM)
+GROQ_MIN_CONFIDENCE = float(os.getenv("GROQ_MIN_CONFIDENCE", "0.65"))  # 65% минимальная уверенность ИИ
+# Входить в КАЖДЫЙ математически валидный сигнал ракеты/Smart Money (Groq пишет тезис, но НЕ блокирует ранние развороты 3/7 со дна ниже EMA200!):
+ENTER_ALL_QUANT_SIGNALS = os.getenv("ENTER_ALL_QUANT_SIGNALS", "true").lower() == "true"
+
+# Диапазоны RSI для структурных пробоев (Momentum Ignition):
+# На свежем пробое многочасовой базы RSI закономерно выходит в 70-85 (это импульс, а не разворот!)
+MIN_RSI_LONG = float(os.getenv("MIN_RSI_LONG", "48.0"))
+MAX_RSI_LONG = float(os.getenv("MAX_RSI_LONG", "86.0"))
+MIN_RSI_SHORT = float(os.getenv("MIN_RSI_SHORT", "14.0"))
+MAX_RSI_SHORT = float(os.getenv("MAX_RSI_SHORT", "52.0"))
+
+# ==============================================================================
+# 2. BINANCE API CONFIG
+# ==============================================================================
+BINANCE_API_KEY = (os.getenv("BINANCE_API_KEY") or "").strip()
+BINANCE_SECRET = (os.getenv("BINANCE_SECRET") or "").strip()
+USE_TESTNET = os.getenv("USE_TESTNET", "true").lower() == "true"
+
+# Endpoints
+BINANCE_FUTURES_PUBLIC_URL = "https://fapi.binance.com"
+BINANCE_TESTNET_FUTURES_URL = "https://testnet.binancefuture.com"
+
+# ==============================================================================
+# 3. TRADING & FIXED-RISK SIZING (STRUCTURAL ROCKET HUNTER)
+# ==============================================================================
+PAPER_TRADING = os.getenv("PAPER_TRADING", "true").lower() == "true"
+INITIAL_BALANCE = float(os.getenv("INITIAL_BALANCE", "100.0"))
+
+# Режим сайзинга: equal_margin (с потолком риска MAX_RISK_PER_TRADE_PCT — без дыр по -150%..-189%!) или risk_parity
+SIZING_MODE = os.getenv("SIZING_MODE", "equal_margin")
+# FIX: размер входа уменьшен ~3.5x (было 4.2% депо = $210 позиция на $100 при 50x). Теперь 1.2% = ~$60 позиция, один стоп <= 2% депо.
+FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_V4", "0.012"))
+MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT_V4", "0.020"))
+
+# Параметры Risk-Parity и защиты от просадки:
+RISK_PER_TRADE_PCT = float(os.getenv("RISK_PER_TRADE_PCT", "0.038"))
+CONVICTION_RISK_MULT = float(os.getenv("CONVICTION_RISK_MULT", "1.00"))
+DD_GUARD_THRESHOLD = float(os.getenv("DD_GUARD_THRESHOLD", "0.20"))
+DD_GUARD_RISK_MULT = float(os.getenv("DD_GUARD_RISK_MULT", "0.75"))
+TRADE_AMOUNT_USDT = float(os.getenv("TRADE_AMOUNT_USDT", "10.0"))
+# ВАЖНО: бэктест показал, что 6 слотов устойчивее 15 (все 4 окна в плюс, DD 54% против 87%).
+# Используем НОВУЮ переменную, чтобы старый MAX_POSITIONS из Render Dashboard не переопределил значение.
+# FIX: раньше default = 1 слот (пока не открыт дашборд, где стояло =15) -> бот пропускал все монеты, пока висела одна сделка.
+# Новые имена переменных _V4, чтобы старые значения из Render Dashboard их не перебили.
+MAX_CONCURRENT_POSITIONS = max(1, min(int(os.getenv("SMART_MAX_SLOTS_V4", "15")), 20))
+MAX_SAME_SIDE_POSITIONS = int(os.getenv("SMART_MAX_SAME_SIDE_V4", "15"))
+LEVERAGE = int(os.getenv("LEVERAGE", "50"))
+ENABLE_SHORT = os.getenv("ENABLE_SHORT", "true").lower() == "true"
+SCAN_TIMEFRAME = os.getenv("SCAN_TIMEFRAME_V2", "5m").strip()                # Быстрый 5m Rocket + 15m EMA21 (EMA63) макро-фильтр BTC ($100->$515 за 14д, +$44 сегодня!)
+ENABLE_BTC_MACRO_ALIGNMENT = os.getenv("ENABLE_BTC_MACRO_ALIGNMENT", "true").lower() == "true"
+SKIP_DEAD_NIGHT_WINDOW = os.getenv("SKIP_DEAD_NIGHT_WINDOW_V2", "false").lower() == "true"  # FALSE: радар работает 24/7 со старта без зависания на 0 пар!
+
+# Предохранитель депозита (Circuit Breaker):
+# Дневной лимит убытка отключён (0 = без дневного лимита); пауза охлаждения после 2 стопов подряд сохранена.
+ENABLE_CIRCUIT_BREAKER = os.getenv("ENABLE_CIRCUIT_BREAKER", "true").lower() == "true"
+DAILY_LOSS_LIMIT = int(os.getenv("DAILY_LOSS_LIMIT_V3", "0"))
+# FIX: при 15 слотах 2 стопа подряд случаются почти каждый час -> 45-мин пауза глушила сканер и бот пропускал сигналы.
+MAX_CONSECUTIVE_LOSSES = int(os.getenv("MAX_CONSECUTIVE_LOSSES_V4", "4"))
+CONSECUTIVE_LOSS_PAUSE_SECONDS = int(os.getenv("CONSECUTIVE_LOSS_PAUSE_SECONDS_V4", "1200"))  # 20 минут после 4 стопов подряд
+MAX_DAILY_LOSS_USD = float(os.getenv("MAX_DAILY_LOSS_USD_V3", "0.0"))
+
+# ==============================================================================
+# 4. ALPHA ROCKET ENGINE (RS vs BTC + 3H STRUCT + SM_FVG — 6/6 WINDOWS VALIDATED!)
+# ==============================================================================
+BREAKOUT_LOOKBACK_BARS = int(os.getenv("BREAKOUT_LOOKBACK_BARS", "36"))   # Пробой 3-часовой структуры (36 x 5m баров — ранний вход в ракету!)
+ENABLE_SQUEEZE_ENTRY = os.getenv("ENABLE_SQUEEZE_ENTRY_V3", "false").lower() == "true"  # FALSE: 80m сжатие даёт ложные пробои внутри 3H флета (28-32% WR)
+MIN_ADX_ROCKET = float(os.getenv("MIN_ADX_ROCKET_V3", "18.0"))            # Блок флетовых пробоев при ADX < 18 (PORTAL/SSV/MMT chop, Nov 29 +$17 / BB94 +$31!)
+SQUEEZE_LOOKBACK_BARS = int(os.getenv("SQUEEZE_LOOKBACK_BARS", "16"))     # Быстрый старт из 80-мин сжатия (диапазон <= 6.5%)
+SQUEEZE_MAX_RANGE_PCT = float(os.getenv("SQUEEZE_MAX_RANGE_PCT", "0.065"))
+SQUEEZE_MIN_RVOL = float(os.getenv("SQUEEZE_MIN_RVOL", "2.00"))
+ENABLE_RUG_HUNTER_SHORT = os.getenv("ENABLE_RUG_HUNTER_SHORT", "false").lower() == "true"  # Перехват сливов после пампа >= +15%
+RUG_PUMP_MIN_PCT = float(os.getenv("RUG_PUMP_MIN_PCT", "0.15"))
+RUG_SUPPORT_BARS = int(os.getenv("RUG_SUPPORT_BARS", "16"))
+
+# ФИЛЬТР ОТНОСИТЕЛЬНОЙ СИЛЫ ПРОТИВ BTC (IDIOSYNCRATIC ALPHA vs BETA):
+# Монета обязана двигаться САМА значительно сильнее BTC — полностью отсекает ложные синхронные проливы типа 14:35 UTC!
+MIN_ALPHA_5M_PCT = float(os.getenv("MIN_ALPHA_5M_PCT", "0.80"))    # |coin_5m - btc_5m| >= 0.80%
+MIN_ALPHA_15M_PCT = float(os.getenv("MIN_ALPHA_15M_PCT", "1.00"))  # |coin_15m - btc_15m| >= 1.00%
+
+FAST_IGNITION_LOOKBACK_BARS = int(os.getenv("FAST_IGNITION_LOOKBACK_BARS", "36"))
+FAST_IGNITION_SURGE = float(os.getenv("FAST_IGNITION_SURGE", "99.0"))
+CONTINUATION_LOOKBACK_BARS = int(os.getenv("CONTINUATION_LOOKBACK_BARS", "36"))
+ENABLE_FLAG_CONTINUATION = os.getenv("ENABLE_FLAG_CONTINUATION", "false").lower() == "true"
+ENABLE_LIVE_INTRABAR_IGNITION = os.getenv("ENABLE_LIVE_INTRABAR_IGNITION", "false").lower() == "true"
+
+MIN_5M_VOLUME_SURGE_RATIO = float(os.getenv("MIN_5M_VOLUME_SURGE_RATIO", "1.80"))  # Всплеск RVOL >= 1.80x к 20-свечной средней
+MIN_VOLUME_SURGE = MIN_5M_VOLUME_SURGE_RATIO
+MIN_5M_PRICE_IMPULSE_PCT = float(os.getenv("MIN_5M_PRICE_IMPULSE_PCT", "0.55"))    # Чистый импульс >= 0.55% (и >= 0.85 * ATR14)
+MIN_IMPULSE_PCT = MIN_5M_PRICE_IMPULSE_PCT
+MIN_ATR_PCT = float(os.getenv("MIN_ATR_PCT", "0.0025"))                           # Минимум 0.25% 5m ATR (работает и на fapi, и на vision)
+
+MIN_CLOSE_STRENGTH = float(os.getenv("MIN_CLOSE_STRENGTH", "0.66"))
+WICK_REJECTION_MIN = float(os.getenv("WICK_REJECTION_MIN", "0.0"))
+WICK_EXHAUSTION_MAX = float(os.getenv("WICK_EXHAUSTION_MAX", "0.26"))              # Встречный фитиль истощения <= 26%
+
+# ANTI-RUG TOP GUARD & ANTI-SPIKE (защита от покупки вертикального спайка и хая параболы перед откатом!):
+MAX_ENTRY_5M_SPIKE_PCT = float(os.getenv("MAX_ENTRY_5M_SPIKE_PCT", "2.50"))  # Блок выдохшихся 5m свечей > 2.5%; backtest_optimizer выбрал 2.5
+MAX_EMA21_EXTENSION_PCT = float(os.getenv("MAX_EMA21_EXTENSION_PCT", "0.048"))     # Не выше 4.8% от EMA21 на сигнальной свече
+MAX_PRE_BREAKOUT_EXT_PCT = float(os.getenv("MAX_PRE_BREAKOUT_EXT_PCT", "0.028"))   # За 15 мин (3 бара) до пробоя монета была в базе <= 2.8% от EMA21!
+MAX_3H_CLIMAX_RETURN_PCT = float(os.getenv("MAX_3H_CLIMAX_RETURN_PCT", "0.20"))    # Блок входа в выдохшуюся параболу (> +20% за 3 часа)
+MAX_LIVE_DRIFT_PCT = float(os.getenv("MAX_LIVE_DRIFT_PCT", "0.018"))
+MAX_RVOL_EXHAUST = float(os.getenv("MAX_RVOL_EXHAUST_V3", "6.5"))                  # Блок climax-свечей с RVOL > 6.5x (истощение объёма, OOS +$23)
+
+# ANTI-DOUBLE-TOP / 12H WALL GUARD & NIGHT DEAD-ZONE FILTER (защита от 2-го круга в стену и ночной пилы):
+ENABLE_12H_WALL_GUARD = os.getenv("ENABLE_12H_WALL_GUARD", "true").lower() == "true"
+WALL_GUARD_MIN_12H_RANGE_PCT = float(os.getenv("WALL_GUARD_MIN_12H_RANGE_PCT", "0.14"))  # При размахе >= 14% за 12ч проверяем запас хода до 12ч хая/лоя (Room-to-TP1)!
+ENABLE_NIGHT_LIQUIDITY_GUARD = os.getenv("ENABLE_NIGHT_LIQUIDITY_GUARD", "true").lower() == "true"
+NIGHT_MIN_RVOL = float(os.getenv("NIGHT_MIN_RVOL", "2.10"))               # В мертвую сессию 21:00–01:00 UTC требуем RVOL >= 2.10x
+NIGHT_MIN_CLOSE_STRENGTH = float(os.getenv("NIGHT_MIN_CLOSE_STRENGTH", "0.72"))  # И плотное закрытие CLV >= 0.72 без теней
+LOSS_SYMBOL_QUARANTINE_MINUTES = int(os.getenv("LOSS_SYMBOL_QUARANTINE_MINUTES", "120"))  # 2ч карантина монеты после полного стопа
+
+# Волатильно-адаптивные индивидуальные границы стопа под каждую монету (мин 1.10%, макс 5.00% на 15m, а долларовый риск жестко ограничен MAX_RISK_PER_TRADE_PCT <= 2.8%!):
+STOP_LOSS_MIN_PCT = float(os.getenv("STOP_LOSS_MIN_PCT", "0.0250"))  # 2.5% — как в SMART MONEY 1 BOT (реальные движения, не микро-скальпинг)
+STOP_LOSS_MAX_PCT = float(os.getenv("STOP_LOSS_MAX_PCT_V2", "0.0380"))  # Макс 3.80% ЧЕСТНЫЙ незажатый стоп (11W/3L дней и $615 на 14д, монеты с фитилем >3.80% отсекаются!)
+MAX_ALLOWED_SL_PCT = STOP_LOSS_MAX_PCT
+SL_ATR_MULT = float(os.getenv("SL_ATR_MULT_V2", "2.8"))             # 2.8 * ATR14 — широкий структурный стоп под нормальные движения
+SIZING_SL_FLOOR_PCT = float(os.getenv("SIZING_SL_FLOOR_PCT", "0.0110"))
+MIN_MARGIN_USDT = float(os.getenv("MIN_MARGIN_USDT", "0.50"))
+MIN_MARGIN_EQUITY_PCT = float(os.getenv("MIN_MARGIN_EQUITY_PCT", "0.04"))
+MAX_MARGIN_EQUITY_PCT = float(os.getenv("MAX_MARGIN_EQUITY_PCT", "0.30"))
+ENABLE_SM_FVG_ENTRY = os.getenv("ENABLE_SM_FVG_ENTRY", "true").lower() == "true"  # Входы Smart Money (16b BOS + FVG + EMA200 + ADX>=20)
+SMART_MONEY_TG_MODE = os.getenv("SMART_MONEY_TG_MODE", "true").lower() == "true"  # backtest_optimizer выбрал baseline, но включено для большего числа входов
+SMART_MONEY_TG_ADAPTIVE = os.getenv("SMART_MONEY_TG_ADAPTIVE", "true").lower() == "true"  # индивидуальные пороги на монету по ATR (wick/CLV/spike/BE/TP1)
+SMART_MONEY_TG_MIN_ADX = float(os.getenv("SMART_MONEY_TG_MIN_ADX", "20.0"))
+SMART_MONEY_TG_MIN_RVOL = float(os.getenv("SMART_MONEY_TG_MIN_RVOL", "1.2"))
+SMART_MONEY_TG_MAX_EMA_EXT = float(os.getenv("SMART_MONEY_TG_MAX_EMA_EXT", "0.032"))
+SMART_MONEY_TG_MAX_SL = float(os.getenv("SMART_MONEY_TG_MAX_SL", "0.038"))
+SMART_MONEY_TG_REQUIRE_BOS = os.getenv("SMART_MONEY_TG_REQUIRE_BOS", "false").lower() == "true"
+SMART_MONEY_TG_REQUIRE_MACRO = os.getenv("SMART_MONEY_TG_REQUIRE_MACRO", "true").lower() == "true"
+SMART_MONEY_TG_REQUIRE_ANTI_WALL = os.getenv("SMART_MONEY_TG_REQUIRE_ANTI_WALL", "true").lower() == "true"
+SMART_MONEY_TG_REQUIRE_VOL = os.getenv("SMART_MONEY_TG_REQUIRE_VOL", "true").lower() == "true"
+
+# Жёсткие фильтры входа, найденные перебором на 5 рыночных режимах (2025–2026).
+# Без них бот совершал ~900 сделок/нед и был в минус на 4 из 5 режимов.
+SMART_MONEY_TG_STRICT_ENTRY = os.getenv("SMART_MONEY_TG_STRICT_ENTRY", "true").lower() == "true"
+SMART_MONEY_TG_MIN_ALPHA = float(os.getenv("SMART_MONEY_TG_MIN_ALPHA", "0.8"))
+SMART_MONEY_TG_MIN_CLV = float(os.getenv("SMART_MONEY_TG_MIN_CLV", "0.60"))
+SMART_MONEY_TG_MAX_WICK = float(os.getenv("SMART_MONEY_TG_MAX_WICK", "0.30"))
+SMART_MONEY_TG_MIN_IMPULSE = float(os.getenv("SMART_MONEY_TG_MIN_IMPULSE", "0.10"))
+SMART_MONEY_TG_REQUIRE_EMA_ALIGN = os.getenv("SMART_MONEY_TG_REQUIRE_EMA_ALIGN", "false").lower() == "true"
+SMART_MONEY_TG_MIN_ADX2 = float(os.getenv("SMART_MONEY_TG_MIN_ADX2", "22.0"))
+SMART_MONEY_TG_STRICT_DIRECTION = os.getenv("SMART_MONEY_TG_STRICT_DIRECTION", "true").lower() == "true"
+
+# SMART MONEY 1 BOT стиль: TP1≈1R, TP2≈1.6R, TP3≈2.6R, сейф на 50% пути к TP1.
+# Умножители подстраиваются под АTR/ADX/RVOL/ML/FVG каждой монеты.
+SMART_MONEY_TG_ADAPTIVE_TP = os.getenv("SMART_MONEY_TG_ADAPTIVE_TP", "true").lower() == "true"
+SMART_MONEY_TG_TP1_R = float(os.getenv("SMART_MONEY_TG_TP1_R", "1.0"))
+SMART_MONEY_TG_TP2_R = float(os.getenv("SMART_MONEY_TG_TP2_R", "1.6"))
+SMART_MONEY_TG_TP3_R = float(os.getenv("SMART_MONEY_TG_TP3_R", "2.6"))
+SMART_MONEY_TG_TP_MULT_MIN = float(os.getenv("SMART_MONEY_TG_TP_MULT_MIN", "0.85"))
+SMART_MONEY_TG_TP_MULT_MAX = float(os.getenv("SMART_MONEY_TG_TP_MULT_MAX", "1.20"))
+# FIX: TP1 = главный выход, как в TG-боте ("тейк строго по первому тейку"). Раньше 25/25/25 + 25% трейл -> прибыль съедалась, а стоп оставался полным.
+SMART_MONEY_TG_TP1_SHARE = float(os.getenv("SMART_MONEY_TG_TP1_SHARE_V4", "1.00"))
+SMART_MONEY_TG_TP2_SHARE = float(os.getenv("SMART_MONEY_TG_TP2_SHARE_V4", "0.00"))
+SMART_MONEY_TG_TP3_SHARE = float(os.getenv("SMART_MONEY_TG_TP3_SHARE_V4", "0.00"))
+SMART_MONEY_TG_SAFE_R = float(os.getenv("SMART_MONEY_TG_SAFE_R", "0.5"))
+# Множитель R, на который переносим SL после срабатывания сейфа (0.5R пути к TP1).
+# Ограничивается достигнутым MFE минус буфер, чтобы SL не оказался выше рынка.
+# FIX: было 3.0 -> формула min(3.0, mfe_r-0.05) ставила стоп на 0.05R ПОД текущую цену: любая мелкая коррекция выбивала сделку в +0.45R (+64..+80% ROI вместо цели 1R).
+# Теперь "Сейф" = безубыток + комиссия: стоп на entry +/- SAFE_BUFFER_PCT.
+SMART_MONEY_TG_SAFE_LOCK_R = float(os.getenv("SMART_MONEY_TG_SAFE_LOCK_R_V4", "0.0"))
+SMART_MONEY_TG_SAFE_BUFFER_PCT = float(os.getenv("SMART_MONEY_TG_SAFE_BUFFER_PCT", "0.0012"))  # ~комиссия круга (0.06% x2)
+
+# Защита от быстрого разворота: не входить, если ценаalready ушла против сигнала.
+SMART_MONEY_TG_FAST_REVERSAL_GUARD = os.getenv("SMART_MONEY_TG_FAST_REVERSAL_GUARD", "true").lower() == "true"
+SMART_MONEY_TG_FAST_REVERSAL_R = float(os.getenv("SMART_MONEY_TG_FAST_REVERSAL_R", "0.35"))  # доля стопа
+SMART_MONEY_TG_FAST_REVERSAL_EXIT_MINUTES = int(os.getenv("SMART_MONEY_TG_FAST_REVERSAL_EXIT_MINUTES", "10"))
+SMART_MONEY_TG_FAST_REVERSAL_EXIT_R = float(os.getenv("SMART_MONEY_TG_FAST_REVERSAL_EXIT_R", "0.60"))
+FVG_EMA200_SCORE_BOOST = float(os.getenv("FVG_EMA200_SCORE_BOOST", "1.25"))       # Приоритет ракетам с FVG + трендом EMA200
+ADX_TREND_SCORE_BOOST = float(os.getenv("ADX_TREND_SCORE_BOOST", "1.15"))         # Приоритет трендовым пробоям (ADX >= 20)
+WICK_BUFFER_PCT = float(os.getenv("WICK_BUFFER_PCT", "0.0015"))
+MIN_PULLBACK_PCT = float(os.getenv("MIN_PULLBACK_PCT", "0.0005"))
+
+# ==============================================================================
+# 5. ANTI-RUG ROCKET HARVEST EXIT (60% В КЭШ ДО СЛИВА + 40% БЕЗРИСКОВЫЙ РАНЕР)
+# ==============================================================================
+EARLY_BE_TRIGGER_PCT = float(os.getenv("EARLY_BE_TRIGGER_PCT", "9.99"))   # Отключен до TP1: не душим нормальный ретест пробоя
+EARLY_BE_TRIGGER_R = float(os.getenv("EARLY_BE_TRIGGER_R", "99.0"))
+EARLY_BE_LOCK_PCT = float(os.getenv("EARLY_BE_LOCK_PCT", "0.0022"))
+
+# Режим удержания позиции: FULL_HOLD_MODE=True (100% объема едет без вытаскиваний долей, ступени 1.46R–1.62R / 2.21R–2.55R / 2.80R+ Трейл!)
+FULL_HOLD_MODE = os.getenv("FULL_HOLD_MODE", "true").lower() == "true"
+TARGET_1_R = float(os.getenv("TARGET_1_R_V2", "1.35"))          # Ступень 1 (+1.46R..+1.62R): перевод 100% сделки в безрисковый плюс +0.35R!
+TARGET_2_R = float(os.getenv("TARGET_2_R_V2", "2.21"))          # Ступень 2 (+2.21R..+2.55R): подтягивание замка SL в жирный плюс +1.25R..+1.40R!
+TP1_PARTIAL_PCT = float(os.getenv("TP1_PARTIAL_PCT", "0.00")) # 0% в Full-Hold (все 100% маржи ловят ракету целиком!)
+POST_TP1_LOCK_R = float(os.getenv("POST_TP1_LOCK_R", "0.35"))
+MAX_RISK_FREE_RUNNERS = int(os.getenv("MAX_RISK_FREE_RUNNERS", "5"))  # Безрисковые ранеры (после TP1) не блокируют 15 активных слотов!
+TP2_PARTIAL_OF_REMAINING = 1.00
+
+TP1_PCT = float(os.getenv("TP1_PCT", "0.0000"))
+TP2_PCT = float(os.getenv("TP2_PCT", "0.0000"))
+
+RUNNER_ATR_MULT = float(os.getenv("RUNNER_ATR_MULT", "2.05"))
+RUNNER_ACTIVATION_R = float(os.getenv("RUNNER_ACTIVATION_R_V2", "2.80"))
+TRAILING_STOP_PCT = float(os.getenv("TRAILING_STOP_PCT", "0.0100"))
+TIME_STOP_MINUTES = int(os.getenv("TIME_STOP_MINUTES", "0"))  # 0 = ранний срез отключен (не режет нормальный ретест)
+FIRST_BAR_EXIT_MINUTES = int(os.getenv("FIRST_BAR_EXIT_MINUTES_V3", "0"))  # 0 = отключен (резка на первом баре ухудшает WR и PF на всех 6 окнах)
+FIRST_BAR_EXIT_ADVERSE_PCT = float(os.getenv("FIRST_BAR_EXIT_ADVERSE_PCT", "1.0"))
+TTL_HOURS = int(os.getenv("TTL_HOURS", "24"))                  # Максимальное время жизни сделки (как в TG-боте: через 24ч закрываем в плюс или минус)
+HARD_TTL = os.getenv("HARD_TTL", "true").lower() == "true"       # FIX: TTL теперь работает и после переноса стопа в безубыток (раньше такие сделки могли висеть вечно)
+STAGNATION_EXIT_MINUTES = int(os.getenv("STAGNATION_EXIT_MINUTES", "0"))
+# Stagnation 24b: закрываем позицию если за 24 бара (2ч) MFE < 0.35R и цена против нас.
+# ВАЛИДИРОВАНО на 5-window OOS бектесте: единственная стратегия которая УЛУЧШАЕТ OOS ($305→$311) И TODAY($234→$260)!
+STAGNATION_BARS = int(os.getenv("STAGNATION_BARS", "0"))          # 0 = выключен (убивает медленные ракеты!)
+STAGNATION_MIN_MFE_R = float(os.getenv("STAGNATION_MIN_MFE_R", "0.35"))  # Минимальный пик прибыли (< 0.35R = тухляк)
+TAKER_FEE_PCT = float(os.getenv("TAKER_FEE_PCT", "0.0006"))
+
+# Динамическая фиксация прибыли по ROI (не по 1.46R цены — при 50x это недостижимо).
+DYNAMIC_PROFIT_ENABLED = os.getenv("DYNAMIC_PROFIT_ENABLED", "true").lower() == "true"
+DYNAMIC_PROFIT_LOCK_PCT = float(os.getenv("DYNAMIC_PROFIT_LOCK_PCT", "8.0"))           # ROI%, после которого стоп в БУ+
+DYNAMIC_PROFIT_PARTIAL1_PCT = float(os.getenv("DYNAMIC_PROFIT_PARTIAL1_PCT", "14.0"))  # ROI%, первая частичная фиксация
+DYNAMIC_PROFIT_PARTIAL1_SHARE = float(os.getenv("DYNAMIC_PROFIT_PARTIAL1_SHARE", "0.50"))
+DYNAMIC_PROFIT_PARTIAL2_PCT = float(os.getenv("DYNAMIC_PROFIT_PARTIAL2_PCT", "28.0"))  # ROI%, вторая частичная фиксация
+DYNAMIC_PROFIT_PARTIAL2_SHARE = float(os.getenv("DYNAMIC_PROFIT_PARTIAL2_SHARE", "0.30"))
+DYNAMIC_TRAIL_ACTIVATE_PCT = float(os.getenv("DYNAMIC_TRAIL_ACTIVATE_PCT", "12.0"))    # ROI%, с которого включается трейл по отдаче пика
+DYNAMIC_TRAIL_GIVEBACK = float(os.getenv("DYNAMIC_TRAIL_GIVEBACK", "0.25"))            # закрыть, если от пика отдано 25% профита
+
+# ==============================================================================
+# 6. 500-COIN FULL-MARKET RADAR + SMART PRE-FILTER (ВСЕ КРИПТО-ПЕРПЫ + НОВЫЕ ЛИСТИНГИ!)
+# ==============================================================================
+MIN_24H_VOLUME_USDT = float(os.getenv("MIN_24H_VOLUME_USDT", "1500000"))                  # От $1.5M + авто-добор от $250K (охват 400-500+ крипто-пар!)
+ALT_FUTURES_MIN_VOL_USDT = float(os.getenv("ALT_FUTURES_MIN_VOL_USDT", "350000"))         # $350K+ на Bybit/Gate/Bitget (до 450+ чистых перпов)
+BITGET_MIRROR_MIN_VOL_USDT = ALT_FUTURES_MIN_VOL_USDT
+SPOT_MIRROR_MIN_VOL_USDT = float(os.getenv("SPOT_MIRROR_MIN_VOL_USDT", "350000"))
+SCAN_TICKERS_LIMIT = max(240, min(int(os.getenv("SCAN_TICKERS_LIMIT_240", "240")), 300))    # Гарантированно 240 горячих пар (игнорирует старый лимит 200 на Render!)
+MIN_24H_TRADES_COUNT = int(os.getenv("MIN_24H_TRADES_COUNT", "1000"))
+SPOT_MIRROR_MIN_TRADES = int(os.getenv("SPOT_MIRROR_MIN_TRADES", "600"))
+MIN_AVG_5M_QUOTE_VOL = float(os.getenv("MIN_AVG_5M_QUOTE_VOL", "3000.0"))                 # $3.0K/5m база (отсекает неликвидные пустышки)
+ALT_FUTURES_MIN_AVG_5M_VOL = float(os.getenv("ALT_FUTURES_MIN_AVG_5M_VOL", "2500.0"))      # $2.5K/5m база на Bybit/Bitget/Gate (только живые ракеты с ликвидным стаканом!)
+BITGET_MIRROR_MIN_AVG_5M_VOL = ALT_FUTURES_MIN_AVG_5M_VOL
+SPOT_MIRROR_MIN_AVG_5M_VOL = float(os.getenv("SPOT_MIRROR_MIN_AVG_5M_VOL", "600.0"))
+MIN_SIGNAL_5M_QUOTE_VOL = float(os.getenv("MIN_SIGNAL_5M_QUOTE_VOL", "8000.0"))            # Минимум $8K на сигнальной 5m свече (fapi)
+ALT_FUTURES_MIN_SIGNAL_5M_VOL = float(os.getenv("ALT_FUTURES_MIN_SIGNAL_5M_VOL", "3500.0")) # Минимум $3.5K на сигнальной свече зеркал (+ пред. бар >=$400 на тонких парах)
+MIN_RECENT_5M_BAR_VOL = float(os.getenv("MIN_RECENT_5M_BAR_VOL", "400.0"))
+MIN_V3_VOLUME_PERSISTENCE = float(os.getenv("MIN_V3_VOLUME_PERSISTENCE", "1.10"))         # Кумулятивный приток объема за 3 свечи >= 1.10x
+ENABLE_MTF_15M_FILTER = os.getenv("ENABLE_MTF_15M_FILTER", "true").lower() == "true"      # Строгая 15m лента EMA9 > EMA21 > EMA50
+MAX_24H_CHANGE_CAP = float(os.getenv("MAX_24H_CHANGE_CAP", "120.0"))
+STRICT_WHITELIST_ONLY = os.getenv("STRICT_WHITELIST_ONLY", "false").lower() == "true"     # FALSE: динамический поиск настоящих ракет по всему рынку!
+CHOP_MIN_VOLUME_SURGE = float(os.getenv("CHOP_MIN_VOLUME_SURGE", "2.00"))
+# МУЛЬТИ-ТАЙМФРЕЙМОВЫЙ QUANT ML ФИЛЬТР (обучено на 932 335 свечах 75 фьючерсов):
+ML_MIN_FILTER_PROB = float(os.getenv("ML_MIN_FILTER_PROB_V3", "0.000"))       # backtest_optimizer выбрал use_ml_hybrid=false; 0.000 выключает ML-фильтр
+ML_PULLBACK_MIN_PROB = float(os.getenv("ML_PULLBACK_MIN_PROB", "0.484"))      # Порог ML для снайперских откатов к EMA21
+ML_TOP_ROCKET_PROB = float(os.getenv("ML_TOP_ROCKET_PROB_V3", "9.90"))        # Порог топ-ракет (9.9 = отключен, tier-split выключен)
+ML_MEDIUM_BE_TRIGGER_R = float(os.getenv("ML_MEDIUM_BE_TRIGGER_R_V3", "99.0")) # Shield отключен (99.0 = никогда не срабатывает; shield разрушает большие трейды!)
+ENABLE_TREND_PULLBACK = os.getenv("ENABLE_TREND_PULLBACK_V3", "false").lower() == "true"  # FALSE: откаты без объёма ловят шпильки на ретесте (как LABUSDT)
+PULLBACK_MAX_SLOTS = int(os.getenv("PULLBACK_MAX_SLOTS", "8"))                # До 8 слотов под откаты (оставляя минимум 7 слотов под взрывные ракеты!)
+ML_CONFIDENCE_THRESHOLD = float(os.getenv("ML_CONFIDENCE_THRESHOLD_V2", "0.484"))
+
+# ==============================================================================
+# TRADE WINDOW: новые входы только 08:00-24:00 (как у TG-бота). Позиции сопровождаются 24/7.
+# Часовой пояс задаётся TRADE_WINDOW_TZ (по умолчанию Europe/Kyiv). Если tzdata нет - используется TRADE_WINDOW_UTC_OFFSET.
+# ==============================================================================
+TRADE_WINDOW_ENABLED = os.getenv("TRADE_WINDOW_ENABLED", "true").lower() == "true"
+TRADE_WINDOW_START_HOUR = int(os.getenv("TRADE_WINDOW_START_HOUR", "8"))
+TRADE_WINDOW_END_HOUR = int(os.getenv("TRADE_WINDOW_END_HOUR", "24"))
+TRADE_WINDOW_TZ = os.getenv("TRADE_WINDOW_TZ", "Europe/Kyiv").strip()
+TRADE_WINDOW_UTC_OFFSET = float(os.getenv("TRADE_WINDOW_UTC_OFFSET", "2"))
+
+def local_hour(ts: float = None) -> float:
+    import time as _t
+    from datetime import datetime, timezone, timedelta
+    ts = _t.time() if ts is None else ts
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.fromtimestamp(ts, ZoneInfo(TRADE_WINDOW_TZ)).hour
+    except Exception:
+        return datetime.fromtimestamp(ts, timezone.utc).astimezone(timezone(timedelta(hours=TRADE_WINDOW_UTC_OFFSET))).hour
+
+def in_trade_window(ts: float = None) -> bool:
+    if not TRADE_WINDOW_ENABLED:
+        return True
+    h = local_hour(ts)
+    return TRADE_WINDOW_START_HOUR <= h < TRADE_WINDOW_END_HOUR
+
+def round_price(val: float) -> float:
+    """Форматирует цену с сохранением 8 значащих цифр (защита мемов и дешевых монет от обрезки round(x, 6))."""
+    if val is None or val <= 0:
+        return 0.0
+    if val >= 1.0:
+        return round(val, 6)
+    return float(f"{val:.8g}")
+
+# Элитный юниверс доказанной ликвидности (топ мажоры, L1/L2, импульсные мемкоины и ракеты):
+TOP_CRYPTO_UNIVERSE = [
+    "SOLUSDT", "1000PEPEUSDT", "DOGEUSDT", "NEARUSDT", "SUIUSDT",
+    "ENAUSDT", "JUPUSDT", "RENDERUSDT", "WIFUSDT", "APTUSDT",
+    "TIAUSDT", "SEIUSDT", "AVAXUSDT", "LINKUSDT", "INJUSDT",
+    "FETUSDT", "OPUSDT", "ARBUSDT", "BTCUSDT", "ETHUSDT",
+    "BNBUSDT", "XRPUSDT", "1000SHIBUSDT", "1000BONKUSDT", "1000FLOKIUSDT",
+    "POPCATUSDT", "NEIROUSDT", "MOODENGUSDT", "GOATUSDT", "ACTUSDT",
+    "PNUTUSDT", "DRIFTUSDT", "GRASSUSDT", "VIRTUALUSDT", "AIXBTUSDT",
+    "PENDLEUSDT", "UNIUSDT", "AAVEUSDT", "DOTUSDT", "LTCUSDT",
+    "BCHUSDT", "FILUSDT", "TONUSDT", "TAOUSDT", "PYTHUSDT",
+    "JTOUSDT", "RAYUSDT", "ORDIUSDT", "BEAMXUSDT", "POWRUSDT",
+    "GTCUSDT", "WLDUSDT", "ONDOUSDT", "PEPEUSDT", "SHIBUSDT", "BONKUSDT", "FLOKIUSDT",
+    "STXUSDT", "CRVUSDT", "DYDXUSDT", "FTMUSDT", "ENSUSDT", "GALAUSDT", "KASUSDT"
+]
+
+# Полный список 255 не-криптовалютных контрактов TradFi (акции США/Гонконга/Кореи/Китая, ETF, сырье, индексы):
+TRADFI_EXCLUSION_SET = {
+    "AAOIUSDT", "AAPLUSDT", "ABBVUSDT", "ACNUSDT", "ADBEUSDT", "AGPUUSDT", "AKAMUSDT", "ALABUSDT",
+    "ALLUSDT", "AMATUSDT", "AMCUSDT", "AMDLUSDT", "AMDUSDT", "AMGNUSDT", "AMZNUSDT", "ANETUSDT",
+    "ANTHROPICUSDT", "ANTUSDT", "APLDUSDT", "APPUSDT", "ARMUSDT", "ARTYUSDT", "ASMLUSDT", "ASTSUSDT",
+    "AVGOUSDT", "AXTIUSDT", "BABAUSDT", "BACUSDT", "BBXUSDT", "BEUSDT", "BITOUSDT", "BMNRUSDT",
+    "BNCUSDT", "BOTUSDT", "BRKBUSDT", "BSPUSDT", "BTCDOMUSDT", "BTCUSDT_261225", "BTCUSDT_270326",
+    "BWETUSDT", "BXUSDT", "BYDUSDT", "BZUSDT", "CATUSDT", "CBRSUSDT", "CCJUSDT", "CEGUSDT",
+    "CIENUSDT", "CLUSDT", "COHRUSDT", "COINUSDT", "COPPERUSDT", "COSTUSDT", "CRCLUSDT", "CRDOUSDT",
+    "CRMLUSDT", "CRMUSDT", "CRWDUSDT", "CRWVUSDT", "CSCOUSDT", "CSOPSAMSUNG2LUSDT", "CSOPSKHYNIX2LUSDT",
+    "CVNAUSDT", "CXMTUSDT", "CYPHUSDT", "DDOGUSDT", "DEFIUSDT", "DELLUSDT", "DISUSDT", "DJTUSDT",
+    "DKNGUSDT", "DRAMUSDT", "EBAYUSDT", "EIDOUSDT", "EQTUSDT", "ETHUSDT_261225", "ETHUSDT_270326",
+    "ETNUSDT", "EWJUSDT", "EWTUSDT", "EWYUSDT", "EWZSUSDT", "EWZUSDT", "FLEXUSDT", "FLNCUSDT",
+    "FRHCUSDT", "FWDIUSDT", "GDXUSDT", "GEVUSDT", "GIGADEVUSDT", "GLWUSDT", "GMEUSDT", "GOOGLUSDT",
+    "GPROUSDT", "GSUSDT", "GTLBUSDT", "HANMIUSDT", "HDUSDT", "HIMSUSDT", "HK0625USDT", "HK0700USDT",
+    "HK0992USDT", "HK1810USDT", "HOODUSDT", "HPEUSDT", "HUTUSDT", "HYUNDAIUSDT", "IBITUSDT",
+    "IBKRUSDT", "IBMUSDT", "IGVUSDT", "INTCUSDT", "INTWUSDT", "IONQUSDT", "IRENUSDT", "IWMUSDT",
+    "JNJUSDT", "JPMUSDT", "KLACUSDT", "KODEX200USDT", "KORUUSDT", "KOUSDT", "KSTRUSDT", "KUAISHOUUSDT",
+    "LGELECTRONICSUSDT", "LITEUSDT", "LLYUSDT", "LRCXUSDT", "LYTEUSDT", "MARAUSDT", "MCDUSDT",
+    "MDBUSDT", "MDTUSDT", "MEITUANUSDT", "MELIUSDT", "METAUSDT", "MINIMAXUSDT", "MOONSHOTUSDT",
+    "MPUSDT", "MRKUSDT", "MRNAUSDT", "MRVLUSDT", "MSFTUSDT", "MSTRUSDT", "MSTUUSDT", "MUUSDT",
+    "MUUUSDT", "MVLLUSDT", "NATGASUSDT", "NAVERUSDT", "NBISUSDT", "NETUSDT", "NFLXUSDT", "NIOUSDT",
+    "NKEUSDT", "NOKUSDT", "NOWUSDT", "NUUSDT", "NVDAUSDT", "NVDLUSDT", "NVOUSDT", "OKLOUSDT",
+    "ONDSUSDT", "OPENAIUSDT", "ORCLUSDT", "OURAUSDT", "OXYUSDT", "PANWUSDT", "PATHUSDT", "PAYPUSDT",
+    "PDDUSDT", "PENGUSDT", "PFEUSDT", "PLTRUSDT", "POPMARTUSDT", "PREDICTUSDT", "PYPLUSDT", "QCOMUSDT",
+    "QNTXUSDT", "QQQUSDT", "RAMUSDT", "RDDTUSDT", "RDWUSDT", "RIVNUSDT", "RKLBUSDT", "RUMUSDT",
+    "SAMSUNGEMUSDT", "SAMSUNGUSDT", "SECZUSDT", "SHAZUSDT", "SHOPUSDT", "SKDDUSDT", "SKHYNIXUSDT",
+    "SKHYUSDT", "SKUUUSDT", "SMCIUSDT", "SMHUSDT", "SMRUSDT", "SNDKUSDT", "SNOWUSDT", "SNPSUSDT",
+    "SNXXUSDT", "SOFIUSDT", "SONYUSDT", "SOXLUSDT", "SOXSUSDT", "SOXXUSDT", "SPCXUSD1", "SPCXUSDT",
+    "SPYUSDT", "SQQQUSDT", "STMUSDT", "STRCUSDT", "STXXUSDT", "TBTUSDT", "TEAMUSDT", "TEMUSDT",
+    "TENCENTUSDT", "TERUSDT", "TMFUSDT", "TQQQUSDT", "TSLAUSDT", "TSLLUSDT", "TSMUSDT", "TTWOUSDT",
+    "TWSTUSDT", "TXNUSDT", "TZAUSDT", "UBERUSDT", "UNHUSDT", "UNITREEUSDT", "URNMUSDT", "USARUSDT",
+    "USDBRLUSDT", "USDEXUSDT", "UVXYUSDT", "VKTXUSDT", "VRTUSDT", "VSTUSDT", "VUSDT", "WDCUSDT",
+    "WENUSDT", "WMTUSDT", "XAGUSDT", "XAUUSDT", "XBIUSDT", "XLEUSDT", "XOMUSDT", "XPDUSDT",
+    "XPTUSDT", "ZCSHUSDT", "ZHIPUUSDT", "ZHONGJIUSDT", "ZMUSDT", "ZSUSDT"
+}
+
+# Корни токенизированных акций и ETF (отсекают как <ROOT>USDT, так и <ROOT>BUSDT на Spot/Vision):
+STOCK_TICKER_ROOTS = {s[:-4] for s in TRADFI_EXCLUSION_SET if s.endswith("USDT")} | {
+    "NVDA", "TSLA", "AAPL", "MSFT", "AMZN", "GOOG", "GOOGL", "META", "MSTR",
+    "COIN", "QQQ", "SPY", "SOXL", "SOXS", "INTC", "INTW", "SNDK", "CRCL",
+    "SPCX", "SKHY", "SKHYNIX", "KORU", "AMD", "PLTR", "HOOD", "NFLX", "BABA",
+    "MU", "BNC", "AKE", "TQQQ", "SQQQ", "LRCX", "QCOM", "ASML", "SMH", "AVGO", "PANW", "UNITREE"
+}
+
+# Черный список: стейблкоины, фиат, золото/металлы, хаки и все 255 синтетических акций/TradFi
+EXCLUDED_TICKERS = TRADFI_EXCLUSION_SET | {
+    # Стейблкоины, синтетический доллар, фиат и золото
+    "USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "BUSDUSDT", "EURUSDT", "EURIUSDT", "AEURUSDT",
+    "DAIUSDT", "USTCUSDT", "USD1USDT", "USDEUSDT", "RLUSDUSDT", "RWUSDUSDT", "UUSDT",
+    "BFUSDUSDT", "PAXGUSDT", "XAUUSDT", "XAUTUSDT", "XAGUSDT",
+    "COINBUSDT", "AKEUSDT",
+    # Хакнутые/делистнутые/проблемные токены
+    "INITUSDT", "CRVUSDT", "MEGAUSDT", "AVAUSDT", "SOLVUSDT", "BIRBUSDT",
+    "COCOSUSDT", "RNDRUSDT", "GALUSDT", "POLYUSDT"
+}
+# FIX: новые листинги убраны из радара (ENABLE_NEW_LISTINGS=true вернёт их)
+ENABLE_NEW_LISTINGS = os.getenv("ENABLE_NEW_LISTINGS", "false").lower() == "true"
+MAX_SPREAD_PCT = float(os.getenv("MAX_SPREAD_PCT", "0.0030"))  # 0.30% max spread (учитывает тик-шаг дешевых мемов на Spot/Vision зеркале)
+SCAN_INTERVAL_SECONDS = int(os.getenv("SCAN_INTERVAL_SECONDS", "12"))
+PAIR_COOLDOWN_MINUTES = int(os.getenv("PAIR_COOLDOWN_MINUTES", "10"))
+
+# ==============================================================================
+# 7. TELEGRAM NOTIFICATIONS (FAIL-SAFE OPTIONAL)
+# ==============================================================================
+TELEGRAM_BOT_TOKEN = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+TELEGRAM_CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
+ENABLE_TELEGRAM = bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)
+
+# ==============================================================================
+# 8. SERVER / RENDER SETTINGS
+# ==============================================================================
+PORT = int(os.getenv("PORT", "8501"))
+RENDER = bool(os.getenv("RENDER"))

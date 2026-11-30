@@ -80,16 +80,24 @@ class ExitManager:
                 symbols = list(positions.keys())
                 price_map = {}
                 # Мгновенный пакетный опрос всех 15+ позиций за ОДИН запрос (0.15с вместо 5-7с последовательного цикла — не пропускает быстрые импульсы TP1/Lock1!)
-                await binance_client.fetch_all_book_tickers()
+                # FIX: свежие цены (кэш 1.5с вместо 30с) + проверка возраста ленты. Если лента устарела - берём цену по символу напрямую.
+                await binance_client.fetch_all_book_tickers(max_age=1.5)
                 books_now = getattr(binance_client, "_book_tickers_cache", {}) or {}
+                feed_age = time.time() - float(getattr(binance_client, "_book_tickers_cache_time", 0.0) or 0.0)
+                feed_stale = feed_age > float(getattr(config, "PRICE_FEED_MAX_AGE_SEC", 8.0))
+                if feed_stale and (time.time() - getattr(self, "_last_stale_warn", 0.0)) >= 30.0:
+                    self._last_stale_warn = time.time()
+                    print(f"⚠️ [PRICE FEED STALE] лента цен устарела на {feed_age:.0f}с - беру цены позиций напрямую по символу!", flush=True)
                 for sym in symbols:
                     ba = books_now.get(sym)
-                    if ba and ba[0] > 0 and ba[1] > 0:
+                    if (not feed_stale) and ba and ba[0] > 0 and ba[1] > 0:
                         price_map[sym] = (ba[0] + ba[1]) * 0.5
                     else:
                         p = await binance_client.fetch_price(sym)
                         if p and p > 0:
                             price_map[sym] = p
+                        elif ba and ba[0] > 0 and ba[1] > 0:
+                            price_map[sym] = (ba[0] + ba[1]) * 0.5
 
                 # Каждые 20с дополнительно подтягиваем High/Low свечи по активным сделкам, чтобы не пропустить быстрый прокол Lock1/Lock2 между тиками!
                 if (now - getattr(self, "_last_hl_sync", 0.0)) >= 20.0:
@@ -261,13 +269,21 @@ class ExitManager:
 
                         # 1. СТОП-ЛОСС / БЕЗРИСКОВЫЙ ЗАМОК / ШИРОКИЙ BIG-RUNNER ТРЕЙЛ
                         if cur_price <= wick_sl:
+                            # FIX: стоп-маркет исполняется у уровня стопа (+проскальзывание), а не по цене, до которой упало за время опроса.
+                            _slip = float(getattr(config, "STOP_SLIPPAGE_PCT", 0.005))
+                            fill_px = max(cur_price, wick_sl * (1.0 - _slip))
+                            fill_pnl = (fill_px - entry) / entry * lev * 100.0
+                            _gap = (wick_sl - cur_price) / wick_sl * 100.0
+                            _gap_tag = f" | GAP {_gap:.1f}% за стопом" if _gap > 1.0 else ""
+                            if _gap > 1.0:
+                                print(f"⚠️ [STOP GAP] {sym} LONG: цена {cur_price} ниже стопа {wick_sl} на {_gap:.1f}% - исполнено по {fill_px}", flush=True)
                             if pos.get("tp1_hit") and mfe_r >= trail_r_val:
-                                reason_label = f"🚀 Big-Runner Rocket Trail ({pos['pnl_pct']:+.1f}%)"
+                                reason_label = f"🚀 Big-Runner Rocket Trail ({fill_pnl:+.1f}%)"
                             elif pos.get("breakeven_set"):
-                                reason_label = f"🛡️ Profit-Lock Shield ({pos['pnl_pct']:+.1f}%)"
+                                reason_label = f"🛡️ Profit-Lock Shield ({fill_pnl:+.1f}%)"
                             else:
-                                reason_label = f"🛑 Structural Stop ({pos['pnl_pct']:+.1f}%)"
-                            portfolio.close_position(sym, cur_price, reason=reason_label, partial_pct=1.0)
+                                reason_label = f"🛑 Structural Stop ({fill_pnl:+.1f}%){_gap_tag}"
+                            portfolio.close_position(sym, fill_px, reason=reason_label, partial_pct=1.0)
                             continue
 
                         if not pos["tp1_hit"] and not pos.get("breakeven_set") and (
@@ -471,13 +487,21 @@ class ExitManager:
 
                         # 1. СТОП-ЛОСС / БЕЗРИСКОВЫЙ ЗАМОК / ШИРОКИЙ BIG-RUNNER ТРЕЙЛ
                         if cur_price >= wick_sl:
+                            # FIX: стоп-маркет исполняется у уровня стопа (+проскальзывание), а не по цене, до которой выросло за время опроса.
+                            _slip = float(getattr(config, "STOP_SLIPPAGE_PCT", 0.005))
+                            fill_px = min(cur_price, wick_sl * (1.0 + _slip))
+                            fill_pnl = (entry - fill_px) / entry * lev * 100.0
+                            _gap = (cur_price - wick_sl) / wick_sl * 100.0
+                            _gap_tag = f" | GAP {_gap:.1f}% за стопом" if _gap > 1.0 else ""
+                            if _gap > 1.0:
+                                print(f"⚠️ [STOP GAP] {sym} SHORT: цена {cur_price} выше стопа {wick_sl} на {_gap:.1f}% - исполнено по {fill_px}", flush=True)
                             if pos.get("tp1_hit") and mfe_r >= trail_r_val:
-                                reason_label = f"🚀 Big-Runner Dump Trail ({pos['pnl_pct']:+.1f}%)"
+                                reason_label = f"🚀 Big-Runner Dump Trail ({fill_pnl:+.1f}%)"
                             elif pos.get("breakeven_set"):
-                                reason_label = f"🛡️ Profit-Lock Shield ({pos['pnl_pct']:+.1f}%)"
+                                reason_label = f"🛡️ Profit-Lock Shield ({fill_pnl:+.1f}%)"
                             else:
-                                reason_label = f"🛑 Structural Stop ({pos['pnl_pct']:+.1f}%)"
-                            portfolio.close_position(sym, cur_price, reason=reason_label, partial_pct=1.0)
+                                reason_label = f"🛑 Structural Stop ({fill_pnl:+.1f}%){_gap_tag}"
+                            portfolio.close_position(sym, fill_px, reason=reason_label, partial_pct=1.0)
                             continue
 
                         if not pos["tp1_hit"] and not pos.get("breakeven_set") and (

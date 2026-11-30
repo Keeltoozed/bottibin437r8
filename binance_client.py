@@ -1456,9 +1456,11 @@ class BinanceClient:
             "status_str": status_str
         }
 
-    async def fetch_all_book_tickers(self) -> Dict[str, Tuple[float, float]]:
+    async def fetch_all_book_tickers(self, max_age: float = 30.0) -> Dict[str, Tuple[float, float]]:
+        # FIX: max_age задаётся вызывающим. Сканер может жить на 30с-кэше, а ExitManager просит свежее (1.5с),
+        # иначе стоп видит цену, которой уже 30 секунд, и пропускает прокол.
         now = time.time()
-        if self._book_tickers_cache and (now - self._book_tickers_cache_time) < 30.0:
+        if self._book_tickers_cache and (now - self._book_tickers_cache_time) < max_age:
             return self._book_tickers_cache
 
         data = await self._request_with_fallback("book")

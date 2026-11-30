@@ -120,6 +120,8 @@ class MarketScanner:
 
     async def scan_market_once(self, force: bool = False) -> List[Dict[str, Any]]:
         """Один параллельный проход сканирования рынка строго на закрытии 5m свечи (защита от HTTP 418/429)."""
+        if getattr(config, "SM_ENGINE_ENABLED", False) and getattr(config, "SM_ENGINE_ONLY", False):
+            return []   # торгует только Smart Money 15m (sm_live.py); кнопка "скан" в дашборде не открывает старые сделки
         now = time.time()
         now_str = time.strftime("%H:%M:%S")
         portfolio.last_scan_str = now_str
@@ -151,11 +153,6 @@ class MarketScanner:
             if portfolio.is_daily_limit_reached():
                 portfolio.btc_regime_str = f"🛑 Дневной лимит убытков достигнут ({portfolio.daily_losses_count}/{config.DAILY_LOSS_LIMIT})"
                 return []
-
-        # FIX: новые входы только в торговом окне (08:00-24:00 по TRADE_WINDOW_TZ); открытые позиции сопровождаются 24/7.
-        if not config.in_trade_window(now):
-            portfolio.btc_regime_str = f"🌙 Вне торгового окна ({config.TRADE_WINDOW_START_HOUR:02d}:00-{config.TRADE_WINDOW_END_HOUR:02d}:00 {config.TRADE_WINDOW_TZ}) — новые входы выкл."
-            return []
 
         at_risk_open = sum(1 for p in portfolio.open_positions.values() if not (p.get("tp1_hit", False) or p.get("breakeven_set", False)))
         max_total_slots = config.MAX_CONCURRENT_POSITIONS + int(getattr(config, "MAX_RISK_FREE_RUNNERS", 2))

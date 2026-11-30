@@ -202,9 +202,9 @@ with st.sidebar:
     strategy_mode = st.radio(
         "Профиль риск-менеджмента (15 слотов Cross Margin):",
         [
-            "🚀 15-Slot Rocket Hunter 50x (15 слотов, TP1 100%, маржа 1.2%, риск ≤2%)",
-            "💰 Partial-Split 15-Slot 50x (15 слотов, маржа 1.2%)",
-            "🔥 Safe 15-Slot Rocket 50x (15 слотов, маржа 0.8%, риск ≤1.2% — мягкая просадка)"
+            "🚀 15-Slot Rocket Hunter 50x (15 слотов, 100% до конца, маржа 4.2%, риск ≤4.2%)",
+            "💰 Partial-Split 15-Slot 50x (15 слотов, 35% TP1 + 25% TP2 + 40% Trail, маржа 4.2%)",
+            "🔥 Safe 15-Slot Rocket 50x (15 слотов, маржа 2.5%, риск ≤2.8% — мягкая просадка)"
         ],
         index=0
     )
@@ -212,22 +212,23 @@ with st.sidebar:
         default_lev = 50
         config.FULL_HOLD_MODE = False
         config.SIZING_MODE = "equal_margin"
-        # FIX: дашборд больше не перебивает слоты (config.MAX_CONCURRENT_POSITIONS) и размер входа значениями 4.2%
-        config.FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_V4", "0.012"))
-        config.MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT_V4", "0.020"))
+        config.FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_V3", "0.042"))
+        config.MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT_V3", "0.042"))
+        config.MAX_CONCURRENT_POSITIONS = 15
     elif "Safe 15-Slot" in strategy_mode:
         default_lev = 50
         config.FULL_HOLD_MODE = True
         config.SIZING_MODE = "equal_margin"
-        config.FIXED_MARGIN_PCT = 0.008
-        config.MAX_RISK_PER_TRADE_PCT = 0.012
+        config.FIXED_MARGIN_PCT = 0.025
+        config.MAX_RISK_PER_TRADE_PCT = 0.028
+        config.MAX_CONCURRENT_POSITIONS = 15
     else:
         default_lev = 50
         config.FULL_HOLD_MODE = True
         config.SIZING_MODE = "equal_margin"
-        # FIX: дашборд больше не перебивает слоты (config.MAX_CONCURRENT_POSITIONS) и размер входа значениями 4.2%
-        config.FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_V4", "0.012"))
-        config.MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT_V4", "0.020"))
+        config.FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_V3", "0.042"))
+        config.MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT_V3", "0.042"))
+        config.MAX_CONCURRENT_POSITIONS = 15
 
     lev_options = [10, 15, 20, 25, 35, 50, 75]
     if getattr(st.session_state, "_prev_mode", None) != strategy_mode:

@@ -125,6 +125,11 @@ LOSS_SYMBOL_QUARANTINE_MINUTES = int(os.getenv("LOSS_SYMBOL_QUARANTINE_MINUTES",
 STOP_LOSS_MIN_PCT = float(os.getenv("STOP_LOSS_MIN_PCT", "0.0250"))  # 2.5% — как в SMART MONEY 1 BOT (реальные движения, не микро-скальпинг)
 STOP_LOSS_MAX_PCT = float(os.getenv("STOP_LOSS_MAX_PCT_V2", "0.0380"))  # Макс 3.80% ЧЕСТНЫЙ незажатый стоп (11W/3L дней и $615 на 14д, монеты с фитилем >3.80% отсекаются!)
 MAX_ALLOWED_SL_PCT = STOP_LOSS_MAX_PCT
+# FIX (PORTALUSDT SHORT: стоп ~3.8% закрылся на +54% = -2700% ROI):
+# 1) стоп исполняется по цене стопа + проскальзывание, а не по "текущей" цене через N секунд;
+# 2) если лента цен старше PRICE_FEED_MAX_AGE_SEC - берём цену напрямую по символу.
+STOP_SLIPPAGE_PCT = float(os.getenv("STOP_SLIPPAGE_PCT", "0.005"))          # макс. проскальзывание сверх стопа (0.5%)
+PRICE_FEED_MAX_AGE_SEC = float(os.getenv("PRICE_FEED_MAX_AGE_SEC", "8"))     # старше - лента считается устаревшей
 SL_ATR_MULT = float(os.getenv("SL_ATR_MULT_V2", "2.8"))             # 2.8 * ATR14 — широкий структурный стоп под нормальные движения
 SIZING_SL_FLOOR_PCT = float(os.getenv("SIZING_SL_FLOOR_PCT", "0.0110"))
 MIN_MARGIN_USDT = float(os.getenv("MIN_MARGIN_USDT", "0.50"))
@@ -174,7 +179,7 @@ SMART_MONEY_TG_SAFE_LOCK_R = float(os.getenv("SMART_MONEY_TG_SAFE_LOCK_R_V4", "0
 SMART_MONEY_TG_SAFE_BUFFER_PCT = float(os.getenv("SMART_MONEY_TG_SAFE_BUFFER_PCT", "0.0012"))  # ~комиссия круга (0.06% x2)
 
 # Защита от быстрого разворота: не входить, если ценаalready ушла против сигнала.
-SMART_MONEY_TG_FAST_REVERSAL_GUARD = os.getenv("SMART_MONEY_TG_FAST_REVERSAL_GUARD", "true").lower() == "true"
+SMART_MONEY_TG_FAST_REVERSAL_GUARD = os.getenv("SMART_MONEY_TG_FAST_REVERSAL_GUARD", "false").lower() == "true"
 SMART_MONEY_TG_FAST_REVERSAL_R = float(os.getenv("SMART_MONEY_TG_FAST_REVERSAL_R", "0.35"))  # доля стопа
 SMART_MONEY_TG_FAST_REVERSAL_EXIT_MINUTES = int(os.getenv("SMART_MONEY_TG_FAST_REVERSAL_EXIT_MINUTES", "10"))
 SMART_MONEY_TG_FAST_REVERSAL_EXIT_R = float(os.getenv("SMART_MONEY_TG_FAST_REVERSAL_EXIT_R", "0.60"))
@@ -382,3 +387,29 @@ ENABLE_TELEGRAM = bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)
 # ==============================================================================
 PORT = int(os.getenv("PORT", "8501"))
 RENDER = bool(os.getenv("RENDER"))
+
+
+# ==============================================================================
+# 9. SMART MONEY 15m ENGINE (sm_live.py) — ФОРВАРД-ТЕСТ НА БУМАГЕ
+# ВНИМАНИЕ: в бэктесте на 90 днях это правило было около нуля (+0.01R/сделку). Это не прибыльная
+# стратегия, а кандидат для честной проверки вперёд. Реальные деньги: только после 3-4 недель плюса в paper.
+# ==============================================================================
+SM_ENGINE_ENABLED = os.getenv("SM_ENGINE_ENABLED", "true").lower() == "true"
+SM_ENGINE_ONLY = os.getenv("SM_ENGINE_ONLY", "true").lower() == "true"     # true: старый сканер выключен, торгует только SM-движок
+SM_ALLOW_LIVE = os.getenv("SM_ALLOW_LIVE", "false").lower() == "true"      # без этого флага движок работает ТОЛЬКО при PAPER_TRADING=true
+SM_MARGIN_PCT = float(os.getenv("SM_MARGIN_PCT", "0.04"))                  # 4% депозита на сделку (маржа)
+SM_LEVERAGE = int(os.getenv("SM_LEVERAGE", "10"))                          # плечо SM-сделок (50x при SL 3% = -6% депо на стоп!)
+SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS", "6"))                         # все сигналы идут по тренду BTC -> сильно коррелированы
+SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP", "0.25"))                # пауза входов при просадке 25% от пика
+SM_MIN_SCORE = int(os.getenv("SM_MIN_SCORE", "4"))
+SM_MIN_ATR = float(os.getenv("SM_MIN_ATR", "0.008"))
+SM_MAX_ATR = float(os.getenv("SM_MAX_ATR", "0.05"))
+SM_MIN_QV24 = float(os.getenv("SM_MIN_QV24", "3000000"))
+SM_SL_ATR = float(os.getenv("SM_SL_ATR", "3.0"))
+SM_SL_MIN = float(os.getenv("SM_SL_MIN", "0.025"))
+SM_SL_MAX = float(os.getenv("SM_SL_MAX", "0.06"))
+SM_TP1_R = float(os.getenv("SM_TP1_R", "1.6"))
+SM_UNIVERSE = int(os.getenv("SM_UNIVERSE", "110"))
+SM_REGIME_DEAD = float(os.getenv("SM_REGIME_DEAD", "0.0"))                 # LONG только при btc_tr>dead, SHORT при btc_tr<-dead
+SM_MAX_DRIFT = float(os.getenv("SM_MAX_DRIFT", "0.01"))                    # не входить, если цена ушла >1% от закрытия сигнальной свечи
+SM_LOG_FILE = os.getenv("SM_LOG_FILE", "sm_signals_log.csv")
