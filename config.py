@@ -40,8 +40,9 @@ INITIAL_BALANCE = float(os.getenv("INITIAL_BALANCE", "100.0"))
 
 # Режим сайзинга: equal_margin (с потолком риска MAX_RISK_PER_TRADE_PCT — без дыр по -150%..-189%!) или risk_parity
 SIZING_MODE = os.getenv("SIZING_MODE", "equal_margin")
-FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_V3", "0.042"))          # 4.2% от эквити ($4.20 маржа @ 50x, _V3 защищён от старого env в Render Dashboard!)
-MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT_V3", "0.042")) # Жесткий потолок убытка на 1 стоп <= 4.2% депо (~$4.20 макс даже при широком стопе!)
+# FIX: размер входа уменьшен ~3.5x (было 4.2% депо = $210 позиция на $100 при 50x). Теперь 1.2% = ~$60 позиция, один стоп <= 2% депо.
+FIXED_MARGIN_PCT = float(os.getenv("FIXED_MARGIN_PCT_V4", "0.012"))
+MAX_RISK_PER_TRADE_PCT = float(os.getenv("MAX_RISK_PER_TRADE_PCT_V4", "0.020"))
 
 # Параметры Risk-Parity и защиты от просадки:
 RISK_PER_TRADE_PCT = float(os.getenv("RISK_PER_TRADE_PCT", "0.038"))
@@ -51,8 +52,10 @@ DD_GUARD_RISK_MULT = float(os.getenv("DD_GUARD_RISK_MULT", "0.75"))
 TRADE_AMOUNT_USDT = float(os.getenv("TRADE_AMOUNT_USDT", "10.0"))
 # ВАЖНО: бэктест показал, что 6 слотов устойчивее 15 (все 4 окна в плюс, DD 54% против 87%).
 # Используем НОВУЮ переменную, чтобы старый MAX_POSITIONS из Render Dashboard не переопределил значение.
-MAX_CONCURRENT_POSITIONS = max(1, min(int(os.getenv("SMART_MAX_SLOTS", "1")), 20))
-MAX_SAME_SIDE_POSITIONS = int(os.getenv("SMART_MAX_SAME_SIDE", "6")) # Ограничиваем одновременно LONG или SHORT до 6 позиций
+# FIX: раньше default = 1 слот (пока не открыт дашборд, где стояло =15) -> бот пропускал все монеты, пока висела одна сделка.
+# Новые имена переменных _V4, чтобы старые значения из Render Dashboard их не перебили.
+MAX_CONCURRENT_POSITIONS = max(1, min(int(os.getenv("SMART_MAX_SLOTS_V4", "15")), 20))
+MAX_SAME_SIDE_POSITIONS = int(os.getenv("SMART_MAX_SAME_SIDE_V4", "15"))
 LEVERAGE = int(os.getenv("LEVERAGE", "50"))
 ENABLE_SHORT = os.getenv("ENABLE_SHORT", "true").lower() == "true"
 SCAN_TIMEFRAME = os.getenv("SCAN_TIMEFRAME_V2", "5m").strip()                # Быстрый 5m Rocket + 15m EMA21 (EMA63) макро-фильтр BTC ($100->$515 за 14д, +$44 сегодня!)
@@ -63,8 +66,9 @@ SKIP_DEAD_NIGHT_WINDOW = os.getenv("SKIP_DEAD_NIGHT_WINDOW_V2", "false").lower()
 # Дневной лимит убытка отключён (0 = без дневного лимита); пауза охлаждения после 2 стопов подряд сохранена.
 ENABLE_CIRCUIT_BREAKER = os.getenv("ENABLE_CIRCUIT_BREAKER", "true").lower() == "true"
 DAILY_LOSS_LIMIT = int(os.getenv("DAILY_LOSS_LIMIT_V3", "0"))
-MAX_CONSECUTIVE_LOSSES = int(os.getenv("MAX_CONSECUTIVE_LOSSES", "2"))
-CONSECUTIVE_LOSS_PAUSE_SECONDS = int(os.getenv("CONSECUTIVE_LOSS_PAUSE_SECONDS", "2700"))  # 45 минут охлаждения после 2 стопов подряд
+# FIX: при 15 слотах 2 стопа подряд случаются почти каждый час -> 45-мин пауза глушила сканер и бот пропускал сигналы.
+MAX_CONSECUTIVE_LOSSES = int(os.getenv("MAX_CONSECUTIVE_LOSSES_V4", "4"))
+CONSECUTIVE_LOSS_PAUSE_SECONDS = int(os.getenv("CONSECUTIVE_LOSS_PAUSE_SECONDS_V4", "1200"))  # 20 минут после 4 стопов подряд
 MAX_DAILY_LOSS_USD = float(os.getenv("MAX_DAILY_LOSS_USD_V3", "0.0"))
 
 # ==============================================================================
@@ -157,13 +161,17 @@ SMART_MONEY_TG_TP2_R = float(os.getenv("SMART_MONEY_TG_TP2_R", "1.6"))
 SMART_MONEY_TG_TP3_R = float(os.getenv("SMART_MONEY_TG_TP3_R", "2.6"))
 SMART_MONEY_TG_TP_MULT_MIN = float(os.getenv("SMART_MONEY_TG_TP_MULT_MIN", "0.85"))
 SMART_MONEY_TG_TP_MULT_MAX = float(os.getenv("SMART_MONEY_TG_TP_MULT_MAX", "1.20"))
-SMART_MONEY_TG_TP1_SHARE = float(os.getenv("SMART_MONEY_TG_TP1_SHARE", "0.25"))
-SMART_MONEY_TG_TP2_SHARE = float(os.getenv("SMART_MONEY_TG_TP2_SHARE", "0.25"))
-SMART_MONEY_TG_TP3_SHARE = float(os.getenv("SMART_MONEY_TG_TP3_SHARE", "0.25"))
+# FIX: TP1 = главный выход, как в TG-боте ("тейк строго по первому тейку"). Раньше 25/25/25 + 25% трейл -> прибыль съедалась, а стоп оставался полным.
+SMART_MONEY_TG_TP1_SHARE = float(os.getenv("SMART_MONEY_TG_TP1_SHARE_V4", "1.00"))
+SMART_MONEY_TG_TP2_SHARE = float(os.getenv("SMART_MONEY_TG_TP2_SHARE_V4", "0.00"))
+SMART_MONEY_TG_TP3_SHARE = float(os.getenv("SMART_MONEY_TG_TP3_SHARE_V4", "0.00"))
 SMART_MONEY_TG_SAFE_R = float(os.getenv("SMART_MONEY_TG_SAFE_R", "0.5"))
 # Множитель R, на который переносим SL после срабатывания сейфа (0.5R пути к TP1).
 # Ограничивается достигнутым MFE минус буфер, чтобы SL не оказался выше рынка.
-SMART_MONEY_TG_SAFE_LOCK_R = float(os.getenv("SMART_MONEY_TG_SAFE_LOCK_R", "3.0"))
+# FIX: было 3.0 -> формула min(3.0, mfe_r-0.05) ставила стоп на 0.05R ПОД текущую цену: любая мелкая коррекция выбивала сделку в +0.45R (+64..+80% ROI вместо цели 1R).
+# Теперь "Сейф" = безубыток + комиссия: стоп на entry +/- SAFE_BUFFER_PCT.
+SMART_MONEY_TG_SAFE_LOCK_R = float(os.getenv("SMART_MONEY_TG_SAFE_LOCK_R_V4", "0.0"))
+SMART_MONEY_TG_SAFE_BUFFER_PCT = float(os.getenv("SMART_MONEY_TG_SAFE_BUFFER_PCT", "0.0012"))  # ~комиссия круга (0.06% x2)
 
 # Защита от быстрого разворота: не входить, если ценаalready ушла против сигнала.
 SMART_MONEY_TG_FAST_REVERSAL_GUARD = os.getenv("SMART_MONEY_TG_FAST_REVERSAL_GUARD", "true").lower() == "true"
@@ -200,7 +208,8 @@ TRAILING_STOP_PCT = float(os.getenv("TRAILING_STOP_PCT", "0.0100"))
 TIME_STOP_MINUTES = int(os.getenv("TIME_STOP_MINUTES", "0"))  # 0 = ранний срез отключен (не режет нормальный ретест)
 FIRST_BAR_EXIT_MINUTES = int(os.getenv("FIRST_BAR_EXIT_MINUTES_V3", "0"))  # 0 = отключен (резка на первом баре ухудшает WR и PF на всех 6 окнах)
 FIRST_BAR_EXIT_ADVERSE_PCT = float(os.getenv("FIRST_BAR_EXIT_ADVERSE_PCT", "1.0"))
-TTL_HOURS = int(os.getenv("TTL_HOURS", "24"))                  # Максимальное время жизни сделки без TP1 (24ч высвобождает слоты под новые ракеты)
+TTL_HOURS = int(os.getenv("TTL_HOURS", "24"))                  # Максимальное время жизни сделки (как в TG-боте: через 24ч закрываем в плюс или минус)
+HARD_TTL = os.getenv("HARD_TTL", "true").lower() == "true"       # FIX: TTL теперь работает и после переноса стопа в безубыток (раньше такие сделки могли висеть вечно)
 STAGNATION_EXIT_MINUTES = int(os.getenv("STAGNATION_EXIT_MINUTES", "0"))
 # Stagnation 24b: закрываем позицию если за 24 бара (2ч) MFE < 0.35R и цена против нас.
 # ВАЛИДИРОВАНО на 5-window OOS бектесте: единственная стратегия которая УЛУЧШАЕТ OOS ($305→$311) И TODAY($234→$260)!
@@ -248,6 +257,32 @@ ML_MEDIUM_BE_TRIGGER_R = float(os.getenv("ML_MEDIUM_BE_TRIGGER_R_V3", "99.0")) #
 ENABLE_TREND_PULLBACK = os.getenv("ENABLE_TREND_PULLBACK_V3", "false").lower() == "true"  # FALSE: откаты без объёма ловят шпильки на ретесте (как LABUSDT)
 PULLBACK_MAX_SLOTS = int(os.getenv("PULLBACK_MAX_SLOTS", "8"))                # До 8 слотов под откаты (оставляя минимум 7 слотов под взрывные ракеты!)
 ML_CONFIDENCE_THRESHOLD = float(os.getenv("ML_CONFIDENCE_THRESHOLD_V2", "0.484"))
+
+# ==============================================================================
+# TRADE WINDOW: новые входы только 08:00-24:00 (как у TG-бота). Позиции сопровождаются 24/7.
+# Часовой пояс задаётся TRADE_WINDOW_TZ (по умолчанию Europe/Kyiv). Если tzdata нет - используется TRADE_WINDOW_UTC_OFFSET.
+# ==============================================================================
+TRADE_WINDOW_ENABLED = os.getenv("TRADE_WINDOW_ENABLED", "true").lower() == "true"
+TRADE_WINDOW_START_HOUR = int(os.getenv("TRADE_WINDOW_START_HOUR", "8"))
+TRADE_WINDOW_END_HOUR = int(os.getenv("TRADE_WINDOW_END_HOUR", "24"))
+TRADE_WINDOW_TZ = os.getenv("TRADE_WINDOW_TZ", "Europe/Kyiv").strip()
+TRADE_WINDOW_UTC_OFFSET = float(os.getenv("TRADE_WINDOW_UTC_OFFSET", "2"))
+
+def local_hour(ts: float = None) -> float:
+    import time as _t
+    from datetime import datetime, timezone, timedelta
+    ts = _t.time() if ts is None else ts
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.fromtimestamp(ts, ZoneInfo(TRADE_WINDOW_TZ)).hour
+    except Exception:
+        return datetime.fromtimestamp(ts, timezone.utc).astimezone(timezone(timedelta(hours=TRADE_WINDOW_UTC_OFFSET))).hour
+
+def in_trade_window(ts: float = None) -> bool:
+    if not TRADE_WINDOW_ENABLED:
+        return True
+    h = local_hour(ts)
+    return TRADE_WINDOW_START_HOUR <= h < TRADE_WINDOW_END_HOUR
 
 def round_price(val: float) -> float:
     """Форматирует цену с сохранением 8 значащих цифр (защита мемов и дешевых монет от обрезки round(x, 6))."""
@@ -329,6 +364,8 @@ EXCLUDED_TICKERS = TRADFI_EXCLUSION_SET | {
     "INITUSDT", "CRVUSDT", "MEGAUSDT", "AVAUSDT", "SOLVUSDT", "BIRBUSDT",
     "COCOSUSDT", "RNDRUSDT", "GALUSDT", "POLYUSDT"
 }
+# FIX: новые листинги убраны из радара (ENABLE_NEW_LISTINGS=true вернёт их)
+ENABLE_NEW_LISTINGS = os.getenv("ENABLE_NEW_LISTINGS", "false").lower() == "true"
 MAX_SPREAD_PCT = float(os.getenv("MAX_SPREAD_PCT", "0.0030"))  # 0.30% max spread (учитывает тик-шаг дешевых мемов на Spot/Vision зеркале)
 SCAN_INTERVAL_SECONDS = int(os.getenv("SCAN_INTERVAL_SECONDS", "12"))
 PAIR_COOLDOWN_MINUTES = int(os.getenv("PAIR_COOLDOWN_MINUTES", "10"))

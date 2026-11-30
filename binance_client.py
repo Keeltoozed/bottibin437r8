@@ -750,6 +750,8 @@ class BinanceClient:
                     continue
 
                 is_new_pair = sym in new_crypto_perps
+                if is_new_pair and not getattr(config, "ENABLE_NEW_LISTINGS", False):
+                    continue  # FIX: новые листинги убраны из радара
                 cnt = int(item.get("count", 0) or 0)
                 if (not is_new_pair) and cnt > 0 and cnt < min_trades:
                     continue
@@ -1506,11 +1508,16 @@ class BinanceClient:
             pass
         return 0.0, 0.0, 1.0
 
-    async def fetch_recent_high_low(self, symbol: str, limit: int = 12) -> Optional[Tuple[float, float, float]]:
+    async def fetch_recent_high_low(self, symbol: str, limit: int = 12, since_ms: Optional[int] = None) -> Optional[Tuple[float, float, float]]:
         raw = await self._request_with_fallback("klines", params={"symbol": symbol, "interval": "5m", "limit": limit})
         if not raw or not isinstance(raw, list):
             return None
         try:
+            # FIX: since_ms отсекает свечи, закрытые ДО открытия позиции. Раньше limit=2 захватывал сигнальную свечу
+            # (её хай/лой - вершина импульса) и записывал её как MFE сделки -> фантомный профит, ложный Shield/TP.
+            if since_ms is not None:
+                filt = [c for c in raw if len(c) > 4 and int(c[0]) >= int(since_ms) - 60_000]
+                raw = filt or raw[-1:]
             highs = [float(c[2]) for c in raw if len(c) > 4]
             lows = [float(c[3]) for c in raw if len(c) > 4]
             cur = float(raw[-1][4])

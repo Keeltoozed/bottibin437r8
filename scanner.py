@@ -152,6 +152,11 @@ class MarketScanner:
                 portfolio.btc_regime_str = f"🛑 Дневной лимит убытков достигнут ({portfolio.daily_losses_count}/{config.DAILY_LOSS_LIMIT})"
                 return []
 
+        # FIX: новые входы только в торговом окне (08:00-24:00 по TRADE_WINDOW_TZ); открытые позиции сопровождаются 24/7.
+        if not config.in_trade_window(now):
+            portfolio.btc_regime_str = f"🌙 Вне торгового окна ({config.TRADE_WINDOW_START_HOUR:02d}:00-{config.TRADE_WINDOW_END_HOUR:02d}:00 {config.TRADE_WINDOW_TZ}) — новые входы выкл."
+            return []
+
         at_risk_open = sum(1 for p in portfolio.open_positions.values() if not (p.get("tp1_hit", False) or p.get("breakeven_set", False)))
         max_total_slots = config.MAX_CONCURRENT_POSITIONS + int(getattr(config, "MAX_RISK_FREE_RUNNERS", 2))
         if at_risk_open >= config.MAX_CONCURRENT_POSITIONS or len(portfolio.open_positions) >= max_total_slots:

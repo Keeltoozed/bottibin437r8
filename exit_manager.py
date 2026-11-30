@@ -98,7 +98,7 @@ class ExitManager:
                         pos_hl = portfolio.open_positions.get(sym)
                         if not pos_hl:
                             continue
-                        hl = await binance_client.fetch_recent_high_low(sym, limit=2)
+                        hl = await binance_client.fetch_recent_high_low(sym, limit=2, since_ms=int(float(pos_hl.get("opened_at", 0) or 0) * 1000))
                         if hl:
                             _, bar_h, bar_l = hl
                             if bar_h > pos_hl.get("highest_price", pos_hl["entry_price"]):
@@ -275,9 +275,11 @@ class ExitManager:
                         ):
                             if is_tg_profile:
                                 # TG-сейф: переносим SL в реальный плюс, но НЕ выше уже пройденной цены.
-                                safe_lock_r = float(getattr(config, "SMART_MONEY_TG_SAFE_LOCK_R", 1.0))
-                                safe_r_actual = min(safe_lock_r, max(0.05, mfe_r - 0.05))
-                                be_price = config.round_price(entry + max(entry * 0.0012, safe_r_actual * risk_dist))
+                                # FIX: "Сейф" = безубыток + комиссия. Раньше стоп ставился на (mfe_r-0.05)R, т.е. вплотную под цену -> выбивало в +0.45R.
+                                safe_lock_r = float(getattr(config, "SMART_MONEY_TG_SAFE_LOCK_R", 0.0))
+                                safe_buf = float(getattr(config, "SMART_MONEY_TG_SAFE_BUFFER_PCT", 0.0012))
+                                safe_r_actual = min(safe_lock_r, max(0.0, mfe_r - 0.30))
+                                be_price = config.round_price(entry + max(entry * safe_buf, safe_r_actual * risk_dist))
                             else:
                                 be_price = config.round_price(max(entry * (1.0 + early_be_lock), entry + fee_plus_dist))
                             if be_price > pos["wick_sl"]:
@@ -288,16 +290,19 @@ class ExitManager:
                                 print(f"🛡️ [ML SHIELD] {sym}: MFE {mfe_r:.2f}R ≥ {eff_early_be_r:.2f}R | Стоп перенесен в чистый плюс {pos['wick_sl']}!", flush=True)
 
                         # Stage 1 (TP1 / Lock1): перенос SL в плюс (учитывает и пик свечи highest в Full-Hold, чтобы не пропустить быстрый сквиз типа ELSA +3.84%!)
-                        hit_tp1_l = (cur_price >= tp1) or (tp1_share <= 0.001 and highest >= tp1)
+                        hit_tp1_l = (cur_price >= tp1) or ((tp1_share <= 0.001 or tp1_share >= 0.999) and highest >= tp1)
                         if not pos["tp1_hit"] and hit_tp1_l:
                             pos["tp1_hit"] = True
                             pos["wick_sl"] = config.round_price(max(pos["wick_sl"], entry + tp1_lock * risk_dist))
                             pos["breakeven_set"] = True
                             if tp1_share > 0.001:
                                 part_label = int(round(tp1_share * 100))
+                                # FIX: при 100% на TP1 закрываем ПО ЦЕНЕ TP1 (как лимитный ордер), а не по текущей цене после отката
+                                _tp1_fill = tp1 if tp1_share >= 0.999 else cur_price
+                                _tp1_roi = ((_tp1_fill - entry) if side == "LONG" else (entry - _tp1_fill)) / max(entry, 1e-9) * lev * 100.0
                                 portfolio.close_position(
-                                    sym, cur_price,
-                                    reason=f"🎯 TP1 {tp1_r_val:.2f}R (+{pos['pnl_pct']:.1f}%): {part_label}% в кэш",
+                                    sym, _tp1_fill,
+                                    reason=f"🎯 TP1 {tp1_r_val:.2f}R (+{_tp1_roi:.1f}%): {part_label}% в кэш",
                                     partial_pct=tp1_share
                                 )
                                 continue
@@ -371,7 +376,7 @@ class ExitManager:
                             continue
 
                         # Жесткий TTL (по умолчанию 24ч): закрывает зависшую без TP1/Shield сделку и освобождает слот для свежей ракеты!
-                        if ttl_sec > 0 and not pos["tp1_hit"] and not pos.get("breakeven_set", False) and elapsed_sec >= ttl_sec:
+                        if ttl_sec > 0 and (getattr(config, "HARD_TTL", True) or (not pos["tp1_hit"] and not pos.get("breakeven_set", False))) and elapsed_sec >= ttl_sec:
                             portfolio.close_position(
                                 sym, cur_price,
                                 reason=f"⏱️ TTL {int(ttl_sec//3600)}ч (высвобождение слота)",
@@ -479,9 +484,10 @@ class ExitManager:
                             (early_be_pct < 5.0 and mfe_pct >= early_be_pct) or (eff_early_be_r < 90.0 and mfe_r >= eff_early_be_r)
                         ):
                             if is_tg_profile:
-                                safe_lock_r = float(getattr(config, "SMART_MONEY_TG_SAFE_LOCK_R", 1.0))
-                                safe_r_actual = min(safe_lock_r, max(0.05, mfe_r - 0.05))
-                                be_price = config.round_price(entry - max(entry * 0.0012, safe_r_actual * risk_dist))
+                                safe_lock_r = float(getattr(config, "SMART_MONEY_TG_SAFE_LOCK_R", 0.0))
+                                safe_buf = float(getattr(config, "SMART_MONEY_TG_SAFE_BUFFER_PCT", 0.0012))
+                                safe_r_actual = min(safe_lock_r, max(0.0, mfe_r - 0.30))
+                                be_price = config.round_price(entry - max(entry * safe_buf, safe_r_actual * risk_dist))
                             else:
                                 be_price = config.round_price(min(entry * (1.0 - early_be_lock), entry - fee_plus_dist))
                             if be_price < pos["wick_sl"]:
@@ -492,16 +498,19 @@ class ExitManager:
                                 print(f"🛡️ [ML SHIELD] {sym}: MFE {mfe_r:.2f}R ≥ {eff_early_be_r:.2f}R | Стоп перенесен в чистый плюс {pos['wick_sl']}!", flush=True)
 
                         # Stage 1 (TP1 / Lock1): перенос SL в плюс (учитывает и пик шорта lowest в Full-Hold, чтобы не пропустить быстрый пролив!)
-                        hit_tp1_s = (cur_price <= tp1) or (tp1_share <= 0.001 and lowest <= tp1)
+                        hit_tp1_s = (cur_price <= tp1) or ((tp1_share <= 0.001 or tp1_share >= 0.999) and lowest <= tp1)
                         if not pos["tp1_hit"] and hit_tp1_s:
                             pos["tp1_hit"] = True
                             pos["wick_sl"] = config.round_price(min(pos["wick_sl"], entry - tp1_lock * risk_dist))
                             pos["breakeven_set"] = True
                             if tp1_share > 0.001:
                                 part_label = int(round(tp1_share * 100))
+                                # FIX: при 100% на TP1 закрываем ПО ЦЕНЕ TP1 (как лимитный ордер), а не по текущей цене после отката
+                                _tp1_fill = tp1 if tp1_share >= 0.999 else cur_price
+                                _tp1_roi = ((_tp1_fill - entry) if side == "LONG" else (entry - _tp1_fill)) / max(entry, 1e-9) * lev * 100.0
                                 portfolio.close_position(
-                                    sym, cur_price,
-                                    reason=f"🎯 TP1 {tp1_r_val:.2f}R (+{pos['pnl_pct']:.1f}%): {part_label}% в кэш",
+                                    sym, _tp1_fill,
+                                    reason=f"🎯 TP1 {tp1_r_val:.2f}R (+{_tp1_roi:.1f}%): {part_label}% в кэш",
                                     partial_pct=tp1_share
                                 )
                                 continue
@@ -573,7 +582,7 @@ class ExitManager:
                             )
                             continue
 
-                        if ttl_sec > 0 and not pos["tp1_hit"] and not pos.get("breakeven_set", False) and elapsed_sec >= ttl_sec:
+                        if ttl_sec > 0 and (getattr(config, "HARD_TTL", True) or (not pos["tp1_hit"] and not pos.get("breakeven_set", False))) and elapsed_sec >= ttl_sec:
                             portfolio.close_position(
                                 sym, cur_price,
                                 reason=f"⏱️ TTL {int(ttl_sec//3600)}ч (высвобождение слота)",
