@@ -390,7 +390,8 @@ class BinanceClient:
                     iv = str(req_params.pop("interval", "5m"))
                     req_params["interval"] = iv[:-1] if iv.endswith("m") else iv
                     if "limit" in req_params:
-                        req_params["limit"] = str(min(int(req_params["limit"]), 200))
+                        # Bybit v5 kline отдаёт до 1000 свечей (раньше тут стоял потолок 200 -> SM-движку не хватало 900 баров)
+                        req_params["limit"] = str(min(int(req_params["limit"]), 1000))
             elif m_name == "gate":
                 if "symbol" in req_params:
                     s_val = str(req_params.pop("symbol"))

@@ -26,7 +26,8 @@ def _df_from_klines(raw: List[Any]) -> Optional[pd.DataFrame]:
     now_ms = int(time.time() * 1000)
     for c in raw or []:
         try:
-            close_ms = int(c[6]) if len(c) > 6 and str(c[6]).isdigit() else int(c[0]) + BAR * 1000 - 1
+            # Время закрытия считаем сами: у Bybit/других зеркал c[6] = время ОТКРЫТИЯ, и формирующаяся свеча считалась закрытой.
+            close_ms = int(c[0]) + BAR * 1000 - 1
             if close_ms >= now_ms:      # формирующаяся свеча — пропускаем, только закрытые
                 continue
             tbq = float(c[10]) if len(c) > 10 else np.nan
@@ -34,6 +35,7 @@ def _df_from_klines(raw: List[Any]) -> Optional[pd.DataFrame]:
         except (ValueError, IndexError, TypeError):
             continue
     if len(rows) < 900:
+        print(f"⚠️ [SM] мало свечей: {len(rows)} < 900 (зеркало {binance_client.active_mirror_name}) — данных недостаточно для EMA480/признаков", flush=True)
         return None
     return pd.DataFrame(rows, columns=["time_s", "open", "high", "low", "close", "volume", "quote_vol", "tbq"])
 
@@ -152,6 +154,9 @@ class SmartMoneyLive:
                 self.stats["errors"] += 1
                 print(f"⚠️ [SM] {s}: {type(e).__name__}: {e}", flush=True)
 
+        # Чтобы в HEARTBEAT/дашборде не было "Радар: 0 пар" (эти счётчики раньше обновлял только отключённый старый сканер)
+        portfolio.last_universe_count = len(syms)
+        portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + 1
         cands.sort(key=lambda c: (c["score"], c["atr"]), reverse=True)
         print(f"🧭 [SM] BTC режим {btc_tr*100:+.2f}% ({'LONG' if btc_tr>0 else 'SHORT'}), монет {len(syms)}, кандидатов {len(cands)}", flush=True)
         for c in cands:
