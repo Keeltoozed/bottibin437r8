@@ -785,7 +785,21 @@ def simulate_strategy(
                         require_ema_tg = bool(kwargs.get("smart_money_tg_require_ema_align", False))
                         min_adx_tg2 = float(kwargs.get("smart_money_tg_min_adx2", min_adx_tg))
                         strict_dir_tg = bool(kwargs.get("smart_money_tg_strict_direction", False))
+                        ml_min_tg = float(kwargs.get("smart_money_tg_ml_min", 0.0))
+                        ml_max_tg = float(kwargs.get("smart_money_tg_ml_max", 1.0))
                         btc_ema200_tg = bool(kwargs.get("smart_money_tg_btc_ema200", False))
+                        # «Тихий вход»: ловим ракеты на дне — перепроданность + всплеск объёма,
+                        # до того как RVOL/цена exceed пороги обычного пробоя.
+                        quiet_on = bool(kwargs.get("smart_money_tg_quiet", False))
+                        quiet_rsi_max = float(kwargs.get("smart_money_tg_quiet_rsi", 40.0))
+                        quiet_rvol_min = float(kwargs.get("smart_money_tg_quiet_rvol", 2.0))
+                        quiet_lookback = int(kwargs.get("smart_money_tg_quiet_lookback", 6))
+                        quiet_l = quiet_on and rsi <= quiet_rsi_max and any(
+                            d["rvol"][j] >= quiet_rvol_min for j in range(max(160, k - quiet_lookback), k + 1)
+                        )
+                        quiet_s = quiet_on and rsi >= (100.0 - quiet_rsi_max) and any(
+                            d["rvol"][j] >= quiet_rvol_min for j in range(max(160, k - quiet_lookback), k + 1)
+                        )
                         if adx >= min_adx_tg:
                             vol_ok_tg = (not require_vol_tg) or (
                                 d["vol_ma20"][k] >= 2500.0 and d["v3_surge"][k] >= min_v3_tg and
@@ -818,6 +832,10 @@ def simulate_strategy(
                                 safe_tg = round(float(kwargs.get("smart_money_tg_safe_r", 0.5)) * t1_tg, 2)
                                 ema_align_l = cl > ema9 >= ema21 * 0.998
                                 ema_align_s = cl < ema9 <= ema21 * 1.002
+                                ml_l_val = float(d["ml_l"][k]) if ("ml_l" in d and k < len(d["ml_l"])) else 0.5
+                                ml_s_val = float(d["ml_s"][k]) if ("ml_s" in d and k < len(d["ml_s"])) else 0.5
+                                ml_ok_l = ml_min_tg <= ml_l_val <= ml_max_tg
+                                ml_ok_s = ml_min_tg <= ml_s_val <= ml_max_tg
                                 btc_vs200_l = (not btc_ema200_tg) or (btc_d is not None and "c" in btc_d and btc_d["c"][k] >= btc_d["ema200"][k])
                                 btc_vs200_s = (not btc_ema200_tg) or (btc_d is not None and "c" in btc_d and btc_d["c"][k] <= btc_d["ema200"][k])
                                 dir_ok_l = ((not strict_dir_tg) or btc_bull_m) and btc_vs200_l
@@ -833,7 +851,7 @@ def simulate_strategy(
                                     adx >= min_adx_tg2 and
                                     ((not require_ema_tg) or ema_align_l) and
                                     alpha_5m >= min_alpha_tg and pct_5m >= min_imp_tg and
-                                    clv_l >= min_clv_tg and uw <= max_wick_tg
+                                    clv_l >= min_clv_tg and uw <= max_wick_tg and ml_ok_l
                                 )
                                 sm_tg_short = (
                                     macd_s and rvol >= min_rvol_tg and eff_btc_s and dir_ok_s and
@@ -846,11 +864,15 @@ def simulate_strategy(
                                     adx >= min_adx_tg2 and
                                     ((not require_ema_tg) or ema_align_s) and
                                     alpha_5m <= -min_alpha_tg and pct_5m <= -min_imp_tg and
-                                    clv_s >= min_clv_tg and lw <= max_wick_tg
+                                    clv_s >= min_clv_tg and lw <= max_wick_tg and ml_ok_s
                                 )
-                            if sm_tg_long:
+                            quiet_long = (quiet_l and not btc_dump and not btc_spike and vol_ok_tg and sl_l_tg <= sl_cap_tg and
+                                          d["ext"][k] <= max_ema_ext_tg and clv_l >= min_clv_tg * 0.5)
+                            quiet_short = (quiet_s and not btc_pump and not btc_flush and vol_ok_tg and sl_s_tg <= sl_cap_tg and
+                                           d["ext"][k] <= max_ema_ext_tg and clv_s >= min_clv_tg * 0.5)
+                            if sm_tg_long or quiet_long:
                                 picked = (rvol * (1.0 + float(d["fvg_b"][k])), "LONG", ep, sl_l_tg, t1_tg, t2_tg, safe_tg, True, "SMART_TG")
-                            elif sm_tg_short:
+                            elif sm_tg_short or quiet_short:
                                 picked = (rvol * (1.0 + float(d["fvg_s"][k])), "SHORT", ep, sl_s_tg, t1_tg, t2_tg, safe_tg, True, "SMART_TG")
 
                     if picked:

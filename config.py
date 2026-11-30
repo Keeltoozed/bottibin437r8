@@ -51,12 +51,12 @@ DD_GUARD_RISK_MULT = float(os.getenv("DD_GUARD_RISK_MULT", "0.75"))
 TRADE_AMOUNT_USDT = float(os.getenv("TRADE_AMOUNT_USDT", "10.0"))
 # ВАЖНО: бэктест показал, что 6 слотов устойчивее 15 (все 4 окна в плюс, DD 54% против 87%).
 # Используем НОВУЮ переменную, чтобы старый MAX_POSITIONS из Render Dashboard не переопределил значение.
-MAX_CONCURRENT_POSITIONS = max(1, min(int(os.getenv("SMART_MAX_SLOTS", "10")), 20))
+MAX_CONCURRENT_POSITIONS = max(1, min(int(os.getenv("SMART_MAX_SLOTS", "1")), 20))
 MAX_SAME_SIDE_POSITIONS = int(os.getenv("SMART_MAX_SAME_SIDE", "6")) # Ограничиваем одновременно LONG или SHORT до 6 позиций
 LEVERAGE = int(os.getenv("LEVERAGE", "50"))
 ENABLE_SHORT = os.getenv("ENABLE_SHORT", "true").lower() == "true"
 SCAN_TIMEFRAME = os.getenv("SCAN_TIMEFRAME_V2", "5m").strip()                # Быстрый 5m Rocket + 15m EMA21 (EMA63) макро-фильтр BTC ($100->$515 за 14д, +$44 сегодня!)
-ENABLE_BTC_MACRO_ALIGNMENT = os.getenv("ENABLE_BTC_MACRO_ALIGNMENT", "false").lower() == "true"
+ENABLE_BTC_MACRO_ALIGNMENT = os.getenv("ENABLE_BTC_MACRO_ALIGNMENT", "true").lower() == "true"
 SKIP_DEAD_NIGHT_WINDOW = os.getenv("SKIP_DEAD_NIGHT_WINDOW_V2", "false").lower() == "true"  # FALSE: радар работает 24/7 со старта без зависания на 0 пар!
 
 # Предохранитель депозита (Circuit Breaker):
@@ -130,7 +130,7 @@ ENABLE_SM_FVG_ENTRY = os.getenv("ENABLE_SM_FVG_ENTRY", "true").lower() == "true"
 SMART_MONEY_TG_MODE = os.getenv("SMART_MONEY_TG_MODE", "true").lower() == "true"  # backtest_optimizer выбрал baseline, но включено для большего числа входов
 SMART_MONEY_TG_ADAPTIVE = os.getenv("SMART_MONEY_TG_ADAPTIVE", "true").lower() == "true"  # индивидуальные пороги на монету по ATR (wick/CLV/spike/BE/TP1)
 SMART_MONEY_TG_MIN_ADX = float(os.getenv("SMART_MONEY_TG_MIN_ADX", "20.0"))
-SMART_MONEY_TG_MIN_RVOL = float(os.getenv("SMART_MONEY_TG_MIN_RVOL", "1.0"))
+SMART_MONEY_TG_MIN_RVOL = float(os.getenv("SMART_MONEY_TG_MIN_RVOL", "1.2"))
 SMART_MONEY_TG_MAX_EMA_EXT = float(os.getenv("SMART_MONEY_TG_MAX_EMA_EXT", "0.032"))
 SMART_MONEY_TG_MAX_SL = float(os.getenv("SMART_MONEY_TG_MAX_SL", "0.038"))
 SMART_MONEY_TG_REQUIRE_BOS = os.getenv("SMART_MONEY_TG_REQUIRE_BOS", "false").lower() == "true"
@@ -141,13 +141,13 @@ SMART_MONEY_TG_REQUIRE_VOL = os.getenv("SMART_MONEY_TG_REQUIRE_VOL", "true").low
 # Жёсткие фильтры входа, найденные перебором на 5 рыночных режимах (2025–2026).
 # Без них бот совершал ~900 сделок/нед и был в минус на 4 из 5 режимов.
 SMART_MONEY_TG_STRICT_ENTRY = os.getenv("SMART_MONEY_TG_STRICT_ENTRY", "true").lower() == "true"
-SMART_MONEY_TG_MIN_ALPHA = float(os.getenv("SMART_MONEY_TG_MIN_ALPHA", "0.0"))
-SMART_MONEY_TG_MIN_CLV = float(os.getenv("SMART_MONEY_TG_MIN_CLV", "0.0"))
-SMART_MONEY_TG_MAX_WICK = float(os.getenv("SMART_MONEY_TG_MAX_WICK", "1.0"))
-SMART_MONEY_TG_MIN_IMPULSE = float(os.getenv("SMART_MONEY_TG_MIN_IMPULSE", "0.0"))
+SMART_MONEY_TG_MIN_ALPHA = float(os.getenv("SMART_MONEY_TG_MIN_ALPHA", "0.8"))
+SMART_MONEY_TG_MIN_CLV = float(os.getenv("SMART_MONEY_TG_MIN_CLV", "0.60"))
+SMART_MONEY_TG_MAX_WICK = float(os.getenv("SMART_MONEY_TG_MAX_WICK", "0.30"))
+SMART_MONEY_TG_MIN_IMPULSE = float(os.getenv("SMART_MONEY_TG_MIN_IMPULSE", "0.10"))
 SMART_MONEY_TG_REQUIRE_EMA_ALIGN = os.getenv("SMART_MONEY_TG_REQUIRE_EMA_ALIGN", "false").lower() == "true"
-SMART_MONEY_TG_MIN_ADX2 = float(os.getenv("SMART_MONEY_TG_MIN_ADX2", "20.0"))
-SMART_MONEY_TG_STRICT_DIRECTION = os.getenv("SMART_MONEY_TG_STRICT_DIRECTION", "false").lower() == "true"
+SMART_MONEY_TG_MIN_ADX2 = float(os.getenv("SMART_MONEY_TG_MIN_ADX2", "22.0"))
+SMART_MONEY_TG_STRICT_DIRECTION = os.getenv("SMART_MONEY_TG_STRICT_DIRECTION", "true").lower() == "true"
 
 # SMART MONEY 1 BOT стиль: TP1≈1R, TP2≈1.6R, TP3≈2.6R, сейф на 50% пути к TP1.
 # Умножители подстраиваются под АTR/ADX/RVOL/ML/FVG каждой монеты.
@@ -163,7 +163,7 @@ SMART_MONEY_TG_TP3_SHARE = float(os.getenv("SMART_MONEY_TG_TP3_SHARE", "0.25"))
 SMART_MONEY_TG_SAFE_R = float(os.getenv("SMART_MONEY_TG_SAFE_R", "0.5"))
 # Множитель R, на который переносим SL после срабатывания сейфа (0.5R пути к TP1).
 # Ограничивается достигнутым MFE минус буфер, чтобы SL не оказался выше рынка.
-SMART_MONEY_TG_SAFE_LOCK_R = float(os.getenv("SMART_MONEY_TG_SAFE_LOCK_R", "1.5"))
+SMART_MONEY_TG_SAFE_LOCK_R = float(os.getenv("SMART_MONEY_TG_SAFE_LOCK_R", "3.0"))
 
 # Защита от быстрого разворота: не входить, если ценаalready ушла против сигнала.
 SMART_MONEY_TG_FAST_REVERSAL_GUARD = os.getenv("SMART_MONEY_TG_FAST_REVERSAL_GUARD", "true").lower() == "true"
