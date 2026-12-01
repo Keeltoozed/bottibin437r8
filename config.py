@@ -401,11 +401,14 @@ SM_MARGIN_PCT = float(os.getenv("SM_MARGIN_PCT", "0.04"))                  # 4% 
 SM_LEVERAGE = int(os.getenv("SM_LEVERAGE", "75"))                          # плечо как в TG ("самое большое"). При SM_NOTIONAL_PCT размер позиции от плеча НЕ зависит: плечо влияет лишь на маржу и на % ROI в логе.
 # Размер ПОЗИЦИИ (нотионал) в % от депозита — как в TG ("заходим на $50 при депо $100", маржа = нотионал / плечо).
 # Доллары риска на стоп = нотионал * SL%. 0.40 = те же ~$40 позиции, что были при 4% маржи x10. НЕ поднимай вместе с плечом: 75x с маржой 4% = позиция $300 на депо $100.
-SM_NOTIONAL_PCT = float(os.getenv("SM_NOTIONAL_PCT", "0.40"))
+SM_NOTIONAL_PCT = float(os.getenv("SM_NOTIONAL_PCT", "0.50"))   # как у админа TG: депо $100 -> позиция $50 (маржа при 75x ~$0.67)
+# ЖЁСТКИЙ ПОТОЛОК: позиция никогда не больше этой доли депозита, что бы ни стояло в SM_NOTIONAL_USDT / Render env.
+# (в CSV была позиция ~$500 на депо ~$100 -> один стоп 5% = -$25)
+SM_MAX_NOTIONAL_PCT = float(os.getenv("SM_MAX_NOTIONAL_PCT", "0.50"))
 # КАК В TG: "У вас депозит 100$ ... заходим на 50$ ... в сделке ваших денег примерно 1$" -> $ в TG это РАЗМЕР ПОЗИЦИИ (нотионал), а не маржа.
 # SM_NOTIONAL_USDT > 0 -> каждая сделка ровно на эту сумму (100 = $100 позиция при плече 75x = маржа ~$1.33). 0 -> брать % депозита (SM_NOTIONAL_PCT).
 # НЕ путай с маржой: маржа $100 при 75x = позиция $7500 на депо $100, ликвидация при движении ~1.3% против.
-SM_NOTIONAL_USDT = float(os.getenv("SM_NOTIONAL_USDT", "100"))
+SM_NOTIONAL_USDT = float(os.getenv("SM_NOTIONAL_USDT", "0"))
 # РЕИНВЕСТ: true -> SM_NOTIONAL_USDT это размер сделки при СТАРТОВОМ депозите (INITIAL_BALANCE), дальше позиция растёт и падает вместе с депозитом
 # (баланс $100 -> $100, $150 -> $150, $70 -> $70; прибыль и убытки реинвестируются). false -> всегда ровно SM_NOTIONAL_USDT.
 # В TG размер тоже растёт с депозитом (админ: депо $100 -> позиция $50, депо $150 -> $100). Реинвест ускоряет и рост, и просадки.
@@ -424,10 +427,10 @@ SM_TP1_R = float(os.getenv("SM_TP1_R", "1.0"))                           # TG: T
 SM_UNIVERSE = int(os.getenv("SM_UNIVERSE", "600"))                         # 600 = весь список фьючерсов биржи
 SM_TOP_N = int(os.getenv("SM_TOP_N", "60"))                                 # сколько самых ликвидных монет (по обороту 24h) ВСЕГДА входят в юниверс SM (остальное добирается из радара)
 SM_REGIME_DEAD = float(os.getenv("SM_REGIME_DEAD", "0.0"))                 # LONG только при btc_tr>dead, SHORT при btc_tr<-dead
-SM_MAX_DRIFT = float(os.getenv("SM_MAX_DRIFT", "0.01"))                    # не входить, если цена ушла >1% от закрытия сигнальной свечи
+SM_MAX_DRIFT = float(os.getenv("SM_MAX_DRIFT", "0.015"))                    # не входить, если цена ушла >1% от закрытия сигнальной свечи
 SM_LOG_FILE = os.getenv("SM_LOG_FILE", "sm_signals_log.csv")
 SM_SAFE_FRAC = float(os.getenv("SM_SAFE_FRAC", "0.5"))                      # "Сейф": при проходе 50% пути к TP1 стоп -> безубыток (0 = выключить)
-SM_ALLOW_TRADFI = os.getenv("SM_ALLOW_TRADFI", "false").lower() == "true"    # true: берём и токенизированные акции (MSTR, TSLA, CRCL...), как канал
+SM_ALLOW_TRADFI = os.getenv("SM_ALLOW_TRADFI", "true").lower() == "true"    # true: берём и токенизированные акции (MSTR, TSLA, CRCL...), как канал
 # При SM_ALLOW_TRADFI=true исключаем только стейблы/фиат/золото/взломанные токены и индексы, а акции и мелочь оставляем
 SM_HARD_EXCLUDED = ((EXCLUDED_TICKERS - TRADFI_EXCLUSION_SET) - {"MEGAUSDT", "CRVUSDT"}) | {"BTCDOMUSDT", "DEFIUSDT"}
 
@@ -456,7 +459,7 @@ SM_STAG_MFE_R = float(os.getenv("SM_STAG_MFE_R", "0.30"))
 # Ключ: переменная GEMINI_API_KEY в Render. Без ключа бот работает по правилам (как раньше).
 # ------------------------------------------------------------------------------
 GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip().strip('"').strip("'")
-GEMINI_GATE_ENABLED = os.getenv("GEMINI_GATE_ENABLED", "true").lower() == "true"
+GEMINI_GATE_ENABLED = os.getenv("GEMINI_GATE_ENABLED", "false").lower() == "true"
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
 GEMINI_FALLBACK_MODELS = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.6-flash,gemini-3.5-flash").strip()   # если основной ID недоступен (404) — пробуем дальше по списку
 GEMINI_MIN_PROB = float(os.getenv("GEMINI_MIN_PROB", "0.52"))   # вход, если p >= порога (безубыток при 1R:1R и комиссиях ~0.52)
@@ -471,7 +474,7 @@ GEMINI_DAILY_CALL_CAP = int(os.getenv("GEMINI_DAILY_CALL_CAP", "100"))   # ст�
 # Как в TG ("они закрывают позицию раньше"). ИИ только ЗАКРЫВАЕТ раньше; стоп/TP1/TTL/сейф остаются как страховка, ИИ их не отодвигает.
 # ИИ недоступен -> ничего не происходит, позиция живёт по правилам. Каждое решение (и HOLD, и CLOSE) пишется в GEMINI_EXIT_LOG_FILE.
 # ------------------------------------------------------------------------------
-GEMINI_EXIT_ENABLED = os.getenv("GEMINI_EXIT_ENABLED", "true").lower() == "true"
+GEMINI_EXIT_ENABLED = os.getenv("GEMINI_EXIT_ENABLED", "false").lower() == "true"
 GEMINI_EXIT_INTERVAL_MIN = int(os.getenv("GEMINI_EXIT_INTERVAL_MIN", "40"))    # как часто ИИ пересматривает открытые позиции (минуты)
 GEMINI_EXIT_MAX_P = float(os.getenv("GEMINI_EXIT_MAX_P", "0.35"))              # закрыть, только если ИИ сказал CLOSE И p(TP1 раньше стопа) <= порога
 GEMINI_EXIT_MIN_AGE_MIN = int(os.getenv("GEMINI_EXIT_MIN_AGE_MIN", "15"))      # не трогать позицию моложе N минут (даём пережить первый ретест)

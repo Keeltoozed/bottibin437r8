@@ -28,7 +28,7 @@ def hs_prev_min(l, n):
     return pd.Series(l).rolling(n).min().shift(1).values
 
 
-def compute_features(df: pd.DataFrame, btc: pd.DataFrame | None = None, bos_n=(12, 20, 32)) -> pd.DataFrame:
+def compute_features(df: pd.DataFrame, btc: pd.DataFrame | None = None, bos_n=(12, 20, 32), warm_bars: int = 850) -> pd.DataFrame:
     o, h, l, c, v, qv = (df[k].values.astype(float) for k in ("open", "high", "low", "close", "volume", "quote_vol"))
     n = len(c)
     f = pd.DataFrame({"time_s": df["time_s"].values.astype(np.int64)})
@@ -56,7 +56,9 @@ def compute_features(df: pd.DataFrame, btc: pd.DataFrame | None = None, bos_n=(1
     f["macd_h"] = hist
     f["macd_h_prev"] = np.r_[hist[0], hist[:-1]]
     # EMAs
-    e21, e50, e63, e800 = _ema(c, 21), _ema(c, 50), _ema(c, 63), _ema(c, 800)
+    # HTF EMA200 (1h) ~ EMA(800) на 15m. У молодых монет (< 850 баров) 800 не прогреть -> берём EMA покороче от доступной истории.
+    htf_span = 800 if n >= 850 else max(96, n // 2)
+    e21, e50, e63, e800 = _ema(c, 21), _ema(c, 50), _ema(c, 63), _ema(c, htf_span)
     f["ext21"] = (c - e21) / c
     f["htf_dist"] = (c - e800) / c
     f["ema_up"] = ((e21 > e50)).astype(int)
@@ -98,7 +100,7 @@ def compute_features(df: pd.DataFrame, btc: pd.DataFrame | None = None, bos_n=(1
     f["fvg_dn"] = (pd.Series(fv_dn).rolling(6).max().fillna(0).values > 0).astype(int)
     # raw arrays для симулятора
     f["open"], f["high"], f["low"], f["close"] = o, h, l, c
-    f["warm"] = (np.arange(n) >= 850).astype(int)
+    f["warm"] = (np.arange(n) >= warm_bars).astype(int)
     # swing structure for SL: min low / max high of last 8 bars
     f["swing_lo8"] = ls.rolling(8).min().values
     f["swing_hi8"] = hs.rolling(8).max().values

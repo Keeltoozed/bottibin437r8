@@ -212,16 +212,24 @@ class GeminiGate:
             self.calls_today += 1
         tried_no_think = False
         attempts = 0
-        while attempts < 6 and self.model_idx < len(self.models):
+        t0 = time.time()
+        budget = float(getattr(config, "GEMINI_RETRY_BUDGET_SEC", 45.0))   # общий потолок на все повторы одного запроса
+        rot = 0            # сколько раз за этот запрос уже переключались на другую модель из-за перегрузки (503/429/5xx/таймаут)
+        backoff = 2.0
+        while attempts < 8 and self.model_idx < len(self.models) and (time.time() - t0) < budget:
             attempts += 1
-            model = self.models[self.model_idx]
+            cands = self.models[self.model_idx:]
+            model = cands[rot % len(cands)]
+            transient = False
             try:
                 res = await self._post(model, body)
             except Exception as e:
                 self.last_error = f"{type(e).__name__}: {e}"
-                return None
-            st, data = res["status"], res["data"]
-            if st == 200:
+                transient = True
+                st, data = 0, {}
+            else:
+                st, data = res["status"], res["data"]
+            if not transient and st == 200:
                 parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
                 text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
                 um = data.get("usageMetadata") or {}
@@ -234,18 +242,28 @@ class GeminiGate:
                 if parsed is None:
                     self.last_error = "ответ не разобран"
                 return parsed
-            msg = json.dumps(data, ensure_ascii=False)[:300] if data else ""
-            self.last_error = f"HTTP {st} {msg}"
-            if st == 400 and "thinking" in msg.lower() and not tried_no_think:
-                gen.pop("thinkingConfig", None)          # у этой модели другое имя параметра мышления -> без него
-                tried_no_think = True
-                continue
-            if st in (404,) or (st == 400 and "model" in msg.lower()):
-                print(f"⚠️ [Gemini] модель {model} недоступна ({st}) -> пробую следующую", flush=True)
-                self.model_idx += 1
-                continue
-            if st in (429, 500, 502, 503, 504) and attempts < 3:
-                await asyncio.sleep(3.0)
+            if not transient:
+                msg = json.dumps(data, ensure_ascii=False)[:300] if data else ""
+                self.last_error = f"HTTP {st} {msg}"
+                if st == 400 and "thinking" in msg.lower() and not tried_no_think:
+                    gen.pop("thinkingConfig", None)          # у этой модели другое имя параметра мышления -> без него
+                    tried_no_think = True
+                    continue
+                if st in (404,) or (st == 400 and "model" in msg.lower()):
+                    print(f"⚠️ [Gemini] модель {model} недоступна ({st}) -> пробую следующую", flush=True)
+                    self.model_idx += 1                      # постоянно: такой модели нет
+                    rot = 0
+                    continue
+                transient = st in (429, 500, 502, 503, 504)
+            if transient:
+                # Перегрузка (503 "high demand") — временная и обычно по конкретной модели. Раньше бот трижды долбил ОДНУ и ту же модель
+                # и сдавался -> вход "по правилам" без ИИ. Теперь на каждой ошибке идём к следующей модели из списка (model_idx НЕ меняем —
+                # основная модель вернётся сама), а после полного круга по моделям ждём с нарастающей паузой.
+                rot += 1
+                print(f"⚠️ [Gemini] {model}: {self.last_error[:120]} -> следующая модель (попытка {attempts})", flush=True)
+                if rot % len(cands) == 0:
+                    await asyncio.sleep(min(backoff, 8.0))
+                    backoff *= 2
                 continue
             print(f"⚠️ [Gemini] {self.last_error}", flush=True)
             return None

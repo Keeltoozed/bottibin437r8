@@ -394,6 +394,7 @@ class SmartMoneyLive:
             if config.SM_NOTIONAL_USDT > 0 and config.SM_REINVEST:
                 # Реинвест: $100 = размер при стартовом депозите, дальше растёт/падает вместе с реализованным балансом (кэш + маржа в позициях).
                 notional *= ref_eq / max(config.INITIAL_BALANCE, 1.0)
+            notional = min(notional, ref_eq * config.SM_MAX_NOTIONAL_PCT)   # жёсткий потолок размера позиции
             margin = round(min(notional / max(config.SM_LEVERAGE, 1), portfolio.cash * 0.5), 4)
             if margin < config.SM_MIN_MARGIN_USDT:
                 skip = "маржа слишком мала"

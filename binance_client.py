@@ -735,8 +735,8 @@ class BinanceClient:
                 continue
             if any(sym.endswith(lt) for lt in lev_tokens):
                 continue
-            if not all(ord(c) < 128 and (c.isalnum() or c == '_') for c in sym):
-                continue
+            if not allow_tradfi and not all(ord(c) < 128 and (c.isalnum() or c == '_') for c in sym):
+                continue   # в SM-режиме (allow_tradfi) тикеры с иероглифами (币安人生USDT) разрешены, как в TG
 
             base = sym[:-4]
             if base in fiat_commodities:
@@ -752,7 +752,7 @@ class BinanceClient:
                     continue
 
                 is_new_pair = sym in new_crypto_perps
-                if is_new_pair and not getattr(config, "ENABLE_NEW_LISTINGS", False):
+                if is_new_pair and not allow_tradfi and not getattr(config, "ENABLE_NEW_LISTINGS", False):
                     continue  # FIX: новые листинги убраны из радара
                 cnt = int(item.get("count", 0) or 0)
                 if (not is_new_pair) and cnt > 0 and cnt < min_trades:
