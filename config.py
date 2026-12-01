@@ -399,17 +399,22 @@ SM_ENGINE_ONLY = os.getenv("SM_ENGINE_ONLY", "true").lower() == "true"     # tru
 SM_ALLOW_LIVE = os.getenv("SM_ALLOW_LIVE", "false").lower() == "true"      # без этого флага движок работает ТОЛЬКО при PAPER_TRADING=true
 SM_MARGIN_PCT = float(os.getenv("SM_MARGIN_PCT", "0.04"))                  # 4% депозита на сделку (маржа)
 SM_LEVERAGE = int(os.getenv("SM_LEVERAGE", "10"))                          # плечо SM-сделок (50x при SL 3% = -6% депо на стоп!)
-SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS", "6"))                         # все сигналы идут по тренду BTC -> сильно коррелированы
+SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS", "15"))                        # как в TG-канале: до 15 одновременных сделок
 SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP", "0.25"))                # пауза входов при просадке 25% от пика
-SM_MIN_SCORE = int(os.getenv("SM_MIN_SCORE", "4"))
+SM_MIN_SCORE = int(os.getenv("SM_MIN_SCORE", "3"))                         # TG-канал шлёт сигналы уже с 3/7 ("слабый")
 SM_MIN_ATR = float(os.getenv("SM_MIN_ATR", "0.008"))
 SM_MAX_ATR = float(os.getenv("SM_MAX_ATR", "0.05"))
-SM_MIN_QV24 = float(os.getenv("SM_MIN_QV24", "3000000"))
+SM_MIN_QV24 = float(os.getenv("SM_MIN_QV24", "1000000"))                   # мин. оборот 24h ($1M): канал торгует и мелочью
 SM_SL_ATR = float(os.getenv("SM_SL_ATR", "3.0"))
-SM_SL_MIN = float(os.getenv("SM_SL_MIN", "0.025"))
-SM_SL_MAX = float(os.getenv("SM_SL_MAX", "0.06"))
-SM_TP1_R = float(os.getenv("SM_TP1_R", "1.6"))
-SM_UNIVERSE = int(os.getenv("SM_UNIVERSE", "110"))
+SM_SL_MIN = float(os.getenv("SM_SL_MIN", "0.02"))                         # в канале стопы 2.1%..7.4%
+SM_SL_MAX = float(os.getenv("SM_SL_MAX", "0.08"))
+SM_TP1_R = float(os.getenv("SM_TP1_R", "1.0"))                           # TG: TP1=1R (закрываем всю позицию), TP2=1.6R, TP3=2.6R — только для отображения
+SM_UNIVERSE = int(os.getenv("SM_UNIVERSE", "600"))                         # 600 = весь список фьючерсов биржи
+SM_TOP_N = int(os.getenv("SM_TOP_N", "60"))                                 # сколько самых ликвидных монет (по обороту 24h) ВСЕГДА входят в юниверс SM (остальное добирается из радара)
 SM_REGIME_DEAD = float(os.getenv("SM_REGIME_DEAD", "0.0"))                 # LONG только при btc_tr>dead, SHORT при btc_tr<-dead
 SM_MAX_DRIFT = float(os.getenv("SM_MAX_DRIFT", "0.01"))                    # не входить, если цена ушла >1% от закрытия сигнальной свечи
 SM_LOG_FILE = os.getenv("SM_LOG_FILE", "sm_signals_log.csv")
+SM_SAFE_FRAC = float(os.getenv("SM_SAFE_FRAC", "0.5"))                      # "Сейф": при проходе 50% пути к TP1 стоп -> безубыток (0 = выключить)
+SM_ALLOW_TRADFI = os.getenv("SM_ALLOW_TRADFI", "true").lower() == "true"    # true: берём и токенизированные акции (MSTR, TSLA, CRCL...), как канал
+# При SM_ALLOW_TRADFI=true исключаем только стейблы/фиат/золото/взломанные токены и индексы, а акции и мелочь оставляем
+SM_HARD_EXCLUDED = ((EXCLUDED_TICKERS - TRADFI_EXCLUSION_SET) - {"MEGAUSDT", "CRVUSDT"}) | {"BTCDOMUSDT", "DEFIUSDT"}

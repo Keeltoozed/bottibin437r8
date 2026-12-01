@@ -1,10 +1,10 @@
 """
-SMART MONEY 15m — живой цикл (бумага по умолчанию). Использует тот же smart_money_engine, что и бэктест.
-Правило (лучшее из бэктеста, но около нуля — это ФОРВАРД-ТЕСТ, не обещание прибыли):
-  BOS(20) + оценка x/7 >= SM_MIN_SCORE, направление по тренду BTC (EMA96/EMA480 на 15m),
-  ATR 0.8%..5%, ликвидность 24h >= $3M, окно 08:00-24:00 Киев, SL = 3*ATR (2.5%..6%), TP1 = 1.6R (100% позиции), TTL 24ч.
-Маржа 4% депозита, плечо SM_LEVERAGE, максимум SM_MAX_SLOTS позиций, пауза при просадке SM_MAX_DD_STOP.
-Каждый сигнал пишется в SM_LOG_FILE вместе с funding/OI/CVD — так бот сам копит данные для следующей проверки.
+SMART MONEY 15m — живой цикл (бумага по умолчанию), настроен под сигналы TG-канала SMART MONEY 1. Движок тот же, что в бэктесте.
+Правило: BOS(20) + оценка x/7 >= SM_MIN_SCORE (3), направление по тренду BTC (EMA96/EMA480 на 15m), ATR 0.8%..5%,
+ликвидность 24h >= $1M, окно 08:00-24:00 Киев. Юниверс — ВЕСЬ список фьючерсов (вкл. мелочь и токенизированные акции).
+Выход как в канале: SL = 3*ATR (2%..8%), TP1 = 1R (закрываем всю позицию), TP2/TP3 = 1.6R/2.6R (справочно),
+"сейф" при 50% пути к TP1 (стоп в безубыток), TTL 24ч. До SM_MAX_SLOTS (15) позиций, маржа SM_MARGIN_PCT, плечо SM_LEVERAGE.
+Это ФОРВАРД-ТЕСТ, не обещание прибыли. Каждый сигнал пишется в SM_LOG_FILE вместе с funding/OI/CVD.
 """
 from __future__ import annotations
 import asyncio, csv, os, time
@@ -48,12 +48,60 @@ class SmartMoneyLive:
         self.paused_dd = False
         self.stats = {"scans": 0, "signals": 0, "opened": 0, "errors": 0}
         self._sem = asyncio.Semaphore(6)
+        self._kcache: Dict[str, Any] = {}      # sym -> (зеркало, {open_ms: свеча}) — инкрементальная подгрузка баров
 
     # ------------------------------------------------------------ данные
+    # Параметр "верхняя граница времени" для постраничной подгрузки истории на зеркалах с потолком 200-300 свечей
+    _PAGE_PARAM = {"bitget": ("endTime", -1), "okx": ("after", 0), "bybit": ("end", -1)}
+    KEEP_BARS = 1100
+
+    async def _full_history(self, sym: str, mirror: str) -> Optional[Dict[int, Any]]:
+        """Полная история 15m (>= 950 баров). Если зеркало отдаёт максимум 200-300 за запрос — докачиваем страницами."""
+        raw = await binance_client._request_with_fallback("klines", params={"symbol": sym, "interval": "15m", "limit": 1000})
+        if not raw:
+            return None
+        rows = {int(c[0]): c for c in raw}
+        if len(rows) < 950 and binance_client.active_mirror_name == mirror and mirror in self._PAGE_PARAM:
+            pname, shift = self._PAGE_PARAM[mirror]
+            for _ in range(8):                              # до 8 доп. страниц
+                if len(rows) >= 950:
+                    break
+                page = await binance_client._request_with_fallback(
+                    "klines", params={"symbol": sym, "interval": "15m", "limit": 1000, pname: min(rows) + shift})
+                if not page or binance_client.active_mirror_name != mirror:
+                    break
+                before = len(rows)
+                for c in page:
+                    rows.setdefault(int(c[0]), c)
+                if len(rows) == before:                     # история закончилась
+                    break
+        return rows
+
     async def _klines(self, sym: str) -> Optional[pd.DataFrame]:
+        """15m свечи с запасом >= 900 баров. Первый проход качает полную историю, дальше докачиваем только свежие бары (кэш)."""
         async with self._sem:
             try:
-                raw = await binance_client._request_with_fallback("klines", params={"symbol": sym, "interval": "15m", "limit": 1000})
+                mirror = binance_client.active_mirror_name
+                rows: Optional[Dict[int, Any]] = None
+                cached = self._kcache.get(sym)
+                if cached and cached[0] == mirror and cached[1]:
+                    last_open = max(cached[1])
+                    need = int((time.time() * 1000 - last_open) // (BAR * 1000)) + 2
+                    if need <= 150:
+                        page = await binance_client._request_with_fallback("klines", params={"symbol": sym, "interval": "15m", "limit": max(need, 5)})
+                        if page and binance_client.active_mirror_name == mirror and min(int(c[0]) for c in page) <= last_open:
+                            rows = cached[1]
+                            for c in page:
+                                rows[int(c[0])] = c         # перезаписываем: формировавшаяся свеча получает итоговые значения
+                if rows is None:
+                    rows = await self._full_history(sym, mirror)
+                    if rows is None:
+                        return None
+                if len(rows) > self.KEEP_BARS:
+                    for k in sorted(rows)[:len(rows) - self.KEEP_BARS]:
+                        del rows[k]
+                self._kcache[sym] = (mirror, rows)
+                raw = [rows[k] for k in sorted(rows)]
             except Exception:
                 return None
         return _df_from_klines(raw) if raw else None
@@ -134,9 +182,17 @@ class SmartMoneyLive:
             return
         bc = pd.Series(btc["close"].values)
         btc_tr = float(bc.ewm(span=96, adjust=False).mean().values[-1] / bc.ewm(span=480, adjust=False).mean().values[-1] - 1)
-        tickers = await binance_client.fetch_top_tickers(min_vol_usdt=config.SM_MIN_QV24, limit=config.SM_UNIVERSE)
-        syms = [t["symbol"] for t in tickers if t["symbol"].endswith("USDT") and t["symbol"] not in config.EXCLUDED_TICKERS
-                and t["symbol"][:-4] not in config.STOCK_TICKER_ROOTS and t["symbol"] != "BTCUSDT"]
+        # Весь список фьючерсов биржи (как в TG-канале: и мелочь, и токенизированные акции). Топ-N по обороту идут первыми.
+        allow_tf = config.SM_ALLOW_TRADFI
+        tickers = await binance_client.fetch_top_tickers(min_vol_usdt=config.SM_MIN_QV24, limit=max(600, config.SM_UNIVERSE * 2), allow_tradfi=allow_tf)
+        bad = config.SM_HARD_EXCLUDED if allow_tf else config.EXCLUDED_TICKERS
+        ok = [t for t in tickers if t["symbol"].endswith("USDT") and t["symbol"] not in bad
+              and (allow_tf or t["symbol"][:-4] not in config.STOCK_TICKER_ROOTS) and t["symbol"] != "BTCUSDT"
+              and not t.get("is_new_listing")]          # у новых листингов нет 850+ баров истории — SM их всё равно отбросит
+        top = sorted(ok, key=lambda t: float(t.get("volume_24h", 0) or 0), reverse=True)[:config.SM_TOP_N]
+        top_set = {t["symbol"] for t in top}
+        rest = [t for t in ok if t["symbol"] not in top_set]
+        syms = [t["symbol"] for t in top] + [t["symbol"] for t in rest[:max(0, config.SM_UNIVERSE - len(top))]]
         dfs = await asyncio.gather(*[self._klines(s) for s in syms])
 
         cands = []
@@ -158,7 +214,7 @@ class SmartMoneyLive:
         portfolio.last_universe_count = len(syms)
         portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + 1
         cands.sort(key=lambda c: (c["score"], c["atr"]), reverse=True)
-        print(f"🧭 [SM] BTC режим {btc_tr*100:+.2f}% ({'LONG' if btc_tr>0 else 'SHORT'}), монет {len(syms)}, кандидатов {len(cands)}", flush=True)
+        print(f"🧭 [SM] BTC режим {btc_tr*100:+.2f}% ({'LONG' if btc_tr>0 else 'SHORT'}), монет {len(syms)} (топ по обороту {len(top)}), кандидатов {len(cands)}", flush=True)
         for c in cands:
             await self._try_open(c, btc_tr)
 
@@ -189,17 +245,19 @@ class SmartMoneyLive:
             r1 = config.SM_TP1_R
             sgn = 1 if side == "LONG" else -1
             sl = config.round_price(price * (1 - sgn * sl_pct))
+            # Как в TG: TP1 = 1R (по нему закрываем всю позицию), TP2 = 1.6R, TP3 = 2.6R (показываются, но не исполняются), стоп = 1R
             tp1 = config.round_price(price * (1 + sgn * sl_pct * r1))
-            tp2 = config.round_price(price * (1 + sgn * sl_pct * r1 * 1.6))
-            tp3 = config.round_price(price * (1 + sgn * sl_pct * r1 * 2.6))
+            tp2 = config.round_price(price * (1 + sgn * sl_pct * 1.6))
+            tp3 = config.round_price(price * (1 + sgn * sl_pct * 2.6))
             ref_eq = max(10.0, portfolio.cash + sum(float(p.get("margin_usdt", 0.0) or 0.0) for p in portfolio.open_positions.values()))
             margin = round(min(ref_eq * config.SM_MARGIN_PCT, portfolio.cash * 0.5), 2)
             if margin < config.MIN_MARGIN_USDT:
                 skip = "маржа слишком мала"
             else:
+                safe_r = round(config.SM_SAFE_FRAC * r1, 4) if config.SM_SAFE_FRAC > 0 else 99.0   # "Сейф при 50% пути к TP1"
                 plan = {"profile": "SMART_MONEY_TG_SM15", "tp1_r": r1, "tp1_share": 1.0, "tp1_lock_r": 0.0,
-                        "tp2_r": r1 * 1.6, "tp2_share": 0.0, "tp2_lock_r": 0.0, "tp3_r": r1 * 2.6, "tp3_share": 0.0, "tp3_lock_r": 0.0,
-                        "trail_r": r1 * 2.6, "early_be_r": 99.0}
+                        "tp2_r": 1.6, "tp2_share": 0.0, "tp2_lock_r": 0.0, "tp3_r": 2.6, "tp3_share": 0.0, "tp3_lock_r": 0.0,
+                        "trail_r": 2.6, "early_be_r": safe_r}
                 ok = portfolio.open_position(
                     symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
                     groq_reason=f"SM15 score {c['score']}/7 | BTC {btc_tr*100:+.2f}% | ATR {c['atr']*100:.2f}%",

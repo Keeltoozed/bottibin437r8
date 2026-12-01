@@ -398,7 +398,7 @@ class BinanceClient:
                     req_params["contract"] = (s_val[:-4] + "_USDT") if (s_val.endswith("USDT") and "_" not in s_val) else s_val
                 if route_key == "klines":
                     if "limit" in req_params:
-                        req_params["limit"] = str(min(int(req_params["limit"]), 200))
+                        req_params["limit"] = str(min(int(req_params["limit"]), 1000))   # Gate отдаёт до 2000 точек за запрос
             elif m_name == "bitget":
                 req_params["productType"] = "USDT-FUTURES"
                 if route_key == "klines":
@@ -673,7 +673,7 @@ class BinanceClient:
                 self.active_mirror_idx = saved_idx
         return None
 
-    async def fetch_top_tickers(self, min_vol_usdt: float = config.MIN_24H_VOLUME_USDT, limit: int = config.SCAN_TICKERS_LIMIT) -> List[Dict[str, Any]]:
+    async def fetch_top_tickers(self, min_vol_usdt: float = config.MIN_24H_VOLUME_USDT, limit: int = config.SCAN_TICKERS_LIMIT, allow_tradfi: bool = False) -> List[Dict[str, Any]]:
         """
         Формирует профессиональный радар Охотника за Ракетами (Structural Rocket Radar):
         1. Автоматически адаптирует порог объема при работе через Spot-зеркало (data-api.binance.vision на US сервере Render),
@@ -709,10 +709,11 @@ class BinanceClient:
             hard_floor_vol = 150_000.0
             new_listing_floor = 80_000.0
 
-        valid_crypto_perps = await self.fetch_valid_crypto_perps() if m_name in ("fapi", "bybit", "bitget", "okx", "gate") else set()
+        # allow_tradfi=True (SM-движок): не фильтруем по "чистым крипто-перпам" и не вырезаем акции — берём весь список фьючерсов
+        valid_crypto_perps = set() if allow_tradfi else (await self.fetch_valid_crypto_perps() if m_name in ("fapi", "bybit", "bitget", "okx", "gate") else set())
         new_crypto_perps = self._new_crypto_perps.get(m_name, set())
-        excluded = getattr(config, "EXCLUDED_TICKERS", set())
-        stock_roots = getattr(config, "STOCK_TICKER_ROOTS", set())
+        excluded = getattr(config, "SM_HARD_EXCLUDED", set()) if allow_tradfi else getattr(config, "EXCLUDED_TICKERS", set())
+        stock_roots = set() if allow_tradfi else getattr(config, "STOCK_TICKER_ROOTS", set())
         strict = getattr(config, "STRICT_WHITELIST_ONLY", False)
         whitelist = set(getattr(config, "TOP_CRYPTO_UNIVERSE", []))
         max_24h_cap = float(getattr(config, "MAX_24H_CHANGE_CAP", 120.0))
@@ -740,7 +741,7 @@ class BinanceClient:
             base = sym[:-4]
             if base in fiat_commodities:
                 continue
-            if base in stock_roots or base.endswith("STOCK") or (is_spot_mirror and base.endswith("B") and base not in real_crypto_b and base[:-1] in stock_roots):
+            if base in stock_roots or ((not allow_tradfi) and base.endswith("STOCK")) or (is_spot_mirror and base.endswith("B") and base not in real_crypto_b and base[:-1] in stock_roots):
                 continue
             if strict and sym not in whitelist:
                 continue
