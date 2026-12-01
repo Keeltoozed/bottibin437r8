@@ -18,6 +18,16 @@ def _wilder(x, n):
     return pd.Series(x).ewm(alpha=1.0 / n, adjust=False).mean().values
 
 
+def hs_prev_max(h, n):
+    """Максимум high за n баров, НЕ включая текущий."""
+    return pd.Series(h).rolling(n).max().shift(1).values
+
+
+def hs_prev_min(l, n):
+    """Минимум low за n баров, НЕ включая текущий."""
+    return pd.Series(l).rolling(n).min().shift(1).values
+
+
 def compute_features(df: pd.DataFrame, btc: pd.DataFrame | None = None, bos_n=(12, 20, 32)) -> pd.DataFrame:
     o, h, l, c, v, qv = (df[k].values.astype(float) for k in ("open", "high", "low", "close", "volume", "quote_vol"))
     n = len(c)
@@ -70,6 +80,16 @@ def compute_features(df: pd.DataFrame, btc: pd.DataFrame | None = None, bos_n=(1
     for N in bos_n:
         f[f"bos_up{N}"] = (c > hs.rolling(N).max().shift(1).values).astype(int)
         f[f"bos_dn{N}"] = (c < ls.rolling(N).min().shift(1).values).astype(int)
+    # --- Качество пробоя (новые колонки, старые не менялись) ---
+    # squeeze: средний TR последних 6 баров ДО сигнальной свечи / средний TR за 48 баров. < 1 = перед пробоем было сжатие.
+    trs = pd.Series(tr)
+    f["squeeze"] = (trs.rolling(6).mean().shift(1) / trs.rolling(48).mean().shift(1)).values
+    # brk_up_atr / brk_dn_atr: насколько close ушёл за уровень пробоя N=20 в единицах ATR (0.25 = не "тычок", а уверенный выход)
+    atr_abs = np.where(atr == 0, 1e-12, atr)
+    f["brk_up_atr"] = (c - hs_prev_max(h, 20)) / atr_abs
+    f["brk_dn_atr"] = (hs_prev_min(l, 20) - c) / atr_abs
+    # base_atr: ширина 20-барной базы перед пробоем в ATR (узкая база = накопленная энергия, широкая = уже шумная болтанка)
+    f["base_atr"] = (hs_prev_max(h, 20) - hs_prev_min(l, 20)) / atr_abs
     # FVG в последних 6 барах (трёхсвечный гэп), не закрытый текущей ценой
     fv_up = np.zeros(n); fv_dn = np.zeros(n)
     fv_up[2:] = (l[2:] > h[:-2])

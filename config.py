@@ -398,10 +398,14 @@ SM_ENGINE_ENABLED = os.getenv("SM_ENGINE_ENABLED", "true").lower() == "true"
 SM_ENGINE_ONLY = os.getenv("SM_ENGINE_ONLY", "true").lower() == "true"     # true: старый сканер выключен, торгует только SM-движок
 SM_ALLOW_LIVE = os.getenv("SM_ALLOW_LIVE", "false").lower() == "true"      # без этого флага движок работает ТОЛЬКО при PAPER_TRADING=true
 SM_MARGIN_PCT = float(os.getenv("SM_MARGIN_PCT", "0.04"))                  # 4% депозита на сделку (маржа)
-SM_LEVERAGE = int(os.getenv("SM_LEVERAGE", "10"))                          # плечо SM-сделок (50x при SL 3% = -6% депо на стоп!)
+SM_LEVERAGE = int(os.getenv("SM_LEVERAGE", "75"))                          # плечо как в TG ("самое большое"). При SM_NOTIONAL_PCT размер позиции от плеча НЕ зависит: плечо влияет лишь на маржу и на % ROI в логе.
+# Размер ПОЗИЦИИ (нотионал) в % от депозита — как в TG ("заходим на $50 при депо $100", маржа = нотионал / плечо).
+# Доллары риска на стоп = нотионал * SL%. 0.40 = те же ~$40 позиции, что были при 4% маржи x10. НЕ поднимай вместе с плечом: 75x с маржой 4% = позиция $300 на депо $100.
+SM_NOTIONAL_PCT = float(os.getenv("SM_NOTIONAL_PCT", "0.40"))
+SM_MIN_MARGIN_USDT = float(os.getenv("SM_MIN_MARGIN_USDT", "0.05"))        # при 75x маржа ~$0.5; общий MIN_MARGIN_USDT=0.50 отсёк бы сделки
 SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS", "15"))                        # как в TG-канале: до 15 одновременных сделок
 SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP", "0.25"))                # пауза входов при просадке 25% от пика
-SM_MIN_SCORE = int(os.getenv("SM_MIN_SCORE", "3"))                         # TG-канал шлёт сигналы уже с 3/7 ("слабый")
+SM_MIN_SCORE = int(os.getenv("SM_MIN_SCORE", "4"))                         # TG-канал шлёт сигналы уже с 3/7 ("слабый")
 SM_MIN_ATR = float(os.getenv("SM_MIN_ATR", "0.008"))
 SM_MAX_ATR = float(os.getenv("SM_MAX_ATR", "0.05"))
 SM_MIN_QV24 = float(os.getenv("SM_MIN_QV24", "1000000"))                   # мин. оборот 24h ($1M): канал торгует и мелочью
@@ -415,6 +419,25 @@ SM_REGIME_DEAD = float(os.getenv("SM_REGIME_DEAD", "0.0"))                 # LON
 SM_MAX_DRIFT = float(os.getenv("SM_MAX_DRIFT", "0.01"))                    # не входить, если цена ушла >1% от закрытия сигнальной свечи
 SM_LOG_FILE = os.getenv("SM_LOG_FILE", "sm_signals_log.csv")
 SM_SAFE_FRAC = float(os.getenv("SM_SAFE_FRAC", "0.5"))                      # "Сейф": при проходе 50% пути к TP1 стоп -> безубыток (0 = выключить)
-SM_ALLOW_TRADFI = os.getenv("SM_ALLOW_TRADFI", "true").lower() == "true"    # true: берём и токенизированные акции (MSTR, TSLA, CRCL...), как канал
+SM_ALLOW_TRADFI = os.getenv("SM_ALLOW_TRADFI", "false").lower() == "true"    # true: берём и токенизированные акции (MSTR, TSLA, CRCL...), как канал
 # При SM_ALLOW_TRADFI=true исключаем только стейблы/фиат/золото/взломанные токены и индексы, а акции и мелочь оставляем
 SM_HARD_EXCLUDED = ((EXCLUDED_TICKERS - TRADFI_EXCLUSION_SET) - {"MEGAUSDT", "CRVUSDT"}) | {"BTCDOMUSDT", "DEFIUSDT"}
+
+
+# ------------------------------------------------------------------------------
+# 10. ФИЛЬТР КАЧЕСТВА ПРОБОЯ (SM15): ищем импульс из сжатия, а не касание уровня внутри боковика.
+# Все пороги — ГИПОТЕЗЫ, не проверенные бэктестом. Каждая причина отказа считается и печатается в логе скана — подгоняй по данным.
+# ------------------------------------------------------------------------------
+SM_BREAKOUT_STRICT = os.getenv("SM_BREAKOUT_STRICT", "true").lower() == "true"
+SM_MIN_CLV = float(os.getenv("SM_MIN_CLV", "0.70"))              # close в верхних 30% диапазона свечи (для SHORT — в нижних)
+SM_MIN_RANGE_ATR = float(os.getenv("SM_MIN_RANGE_ATR", "1.3"))   # размах сигнальной свечи >= 1.3 ATR (импульс)
+SM_MIN_BODY = float(os.getenv("SM_MIN_BODY", "0.50"))            # тело >= 50% размаха свечи
+SM_MAX_OPP_WICK = float(os.getenv("SM_MAX_OPP_WICK", "0.25"))    # встречный фитиль <= 25%
+SM_MIN_RVOL = float(os.getenv("SM_MIN_RVOL", "1.8"))             # объём сигнальной свечи >= 1.8x средней за 20
+SM_MIN_BRK_ATR = float(os.getenv("SM_MIN_BRK_ATR", "0.25"))      # close дальше уровня пробоя минимум на 0.25 ATR
+SM_MAX_SQUEEZE = float(os.getenv("SM_MAX_SQUEEZE", "0.85"))      # перед пробоем TR последних 6 баров <= 0.85 от TR за 48 (было сжатие)
+SM_MAX_BASE_ATR = float(os.getenv("SM_MAX_BASE_ATR", "9.0"))     # ширина 20-барной базы <= 9 ATR (не пилит по широкому коридору)
+
+# Выход по "зависанию на нуле": через SM_STAG_MINUTES, если цена так и не дошла до SM_STAG_MFE_R * R в нашу сторону и TP1 не взят — закрываем и освобождаем слот. 0 = выкл.
+SM_STAG_MINUTES = int(os.getenv("SM_STAG_MINUTES", "120"))
+SM_STAG_MFE_R = float(os.getenv("SM_STAG_MFE_R", "0.30"))

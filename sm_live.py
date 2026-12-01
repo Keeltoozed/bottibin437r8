@@ -18,7 +18,8 @@ from smart_money_engine import compute_features, side_flags, sl_pct_for
 
 BAR = 900
 LOG_FIELDS = ["ts", "symbol", "side", "score", "atr_pct", "rsi", "adx", "rvol", "alpha4", "btc_tr", "close", "entry", "sl_pct",
-              "tp1", "taker_delta4", "funding", "open_interest", "opened", "skip_reason"]
+              "tp1", "taker_delta4", "funding", "open_interest", "opened", "skip_reason",
+              "clv", "range_atr", "brk_atr", "squeeze", "base_atr"]
 
 
 _SHORT = {"n": 0}   # сколько монет пропущено за проход из-за короткой истории (молодые листинги)
@@ -142,9 +143,40 @@ class SmartMoneyLive:
 
     # ------------------------------------------------------------ правило сигнала
     @staticmethod
-    def evaluate(f: pd.DataFrame, btc_tr: float) -> List[Dict[str, Any]]:
-        """Сигналы на ПОСЛЕДНЕЙ закрытой свече. Та же логика, что в sm_backtest.gen_signals."""
+    def breakout_quality(f: pd.DataFrame, i: int, side: int) -> Optional[str]:
+        """Фильтр "настоящий пробой, а не касание уровня в боковике". Возвращает причину отказа или None, если пробой годный.
+        Все пороги — config.SM_* (гипотезы, не проверены бэктестом)."""
+        g = lambda k: float(f[k].values[i])
+        clv = g("clv")
+        if (side > 0 and clv < config.SM_MIN_CLV) or (side < 0 and clv > 1.0 - config.SM_MIN_CLV):
+            return "clv"                                   # закрылись не у края свечи -> продавец/покупатель ещё в игре
+        if g("range_atr") < config.SM_MIN_RANGE_ATR:
+            return "range"                                 # свеча не импульсная
+        if g("body") < config.SM_MIN_BODY:
+            return "body"
+        opp = g("up_wick") if side > 0 else g("lo_wick")
+        if opp > config.SM_MAX_OPP_WICK:
+            return "wick"
+        if g("rvol") < config.SM_MIN_RVOL:
+            return "rvol"
+        brk = g("brk_up_atr") if side > 0 else g("brk_dn_atr")
+        if not brk >= config.SM_MIN_BRK_ATR:               # NaN тоже отсекается
+            return "brk_dist"
+        sq = g("squeeze")
+        if not sq <= config.SM_MAX_SQUEEZE:
+            return "no_squeeze"                            # перед пробоем не было сжатия -> уже шумная пила
+        if not g("base_atr") <= config.SM_MAX_BASE_ATR:
+            return "wide_base"
+        return None
+
+    @staticmethod
+    def evaluate(f: pd.DataFrame, btc_tr: float, rej: Optional[Dict[str, int]] = None) -> List[Dict[str, Any]]:
+        """Сигналы на ПОСЛЕДНЕЙ закрытой свече. Базовая логика как в sm_backtest.gen_signals + фильтр качества пробоя (SM_BREAKOUT_STRICT).
+        rej — счётчик причин отказа (для лога скана)."""
         out = []
+        def _rej(k):
+            if rej is not None:
+                rej[k] = rej.get(k, 0) + 1
         i = len(f) - 1
         if f["warm"].values[i] != 1:
             return out
@@ -152,8 +184,10 @@ class SmartMoneyLive:
             return out
         atr = f["atr_pct"].values[i]
         if not (config.SM_MIN_ATR <= atr <= config.SM_MAX_ATR):
+            _rej("atr")
             return out
         if abs(f["ext21"].values[i]) > 0.05:
+            _rej("ext21")
             return out
         for side in (1, -1):
             if side > 0 and not btc_tr > config.SM_REGIME_DEAD:
@@ -161,8 +195,18 @@ class SmartMoneyLive:
             if side < 0 and not btc_tr < -config.SM_REGIME_DEAD:
                 continue
             bos, score, parts = side_flags(f, side, 20)
-            if bos[i] and score[i] >= config.SM_MIN_SCORE:
-                out.append(dict(side=side, score=int(score[i]), atr=float(atr)))
+            if not bos[i]:
+                continue
+            if score[i] < config.SM_MIN_SCORE:
+                _rej("score")
+                continue
+            if config.SM_BREAKOUT_STRICT:
+                why = SmartMoneyLive.breakout_quality(f, i, side)
+                if why:
+                    _rej(why)
+                    continue
+            _rej("PASS")
+            out.append(dict(side=side, score=int(score[i]), atr=float(atr)))
         return out
 
     # ------------------------------------------------------------ лог
@@ -178,13 +222,13 @@ class SmartMoneyLive:
         except Exception as e:
             print(f"⚠️ [SM] не удалось записать лог: {e}", flush=True)
 
-    def _heavy(self, work, btc, btc_tr):
+    def _heavy(self, work, btc, btc_tr, rej=None):
         """Тяжёлая часть (pandas): признаки и оценка сигнала. Запускается в отдельном потоке, чтобы не блокировать heartbeat/ExitManager."""
         cands = []
         for s, df in work:
             try:
                 f = compute_features(df[["time_s", "open", "high", "low", "close", "volume", "quote_vol"]], btc)
-                for sg in self.evaluate(f, btc_tr):
+                for sg in self.evaluate(f, btc_tr, rej):
                     qv = df["quote_vol"].values; tb = df["tbq"].values
                     with np.errstate(all="ignore"):
                         dl = float(np.nanmean((2 * tb[-4:] - qv[-4:]) / np.where(qv[-4:] == 0, np.nan, qv[-4:]))) if not np.isnan(tb[-4:]).all() else float("nan")
@@ -244,7 +288,9 @@ class SmartMoneyLive:
                 continue
             if (long_ok and c[-1] > h[-21:-1].max()) or (short_ok and c[-1] < l[-21:-1].min()):
                 work.append((s, df))
-        cands = await asyncio.to_thread(self._heavy, work, btc, btc_tr)
+        rej: Dict[str, int] = {}
+        cands = await asyncio.to_thread(self._heavy, work, btc, btc_tr, rej)
+        print(f"🔎 [SM] отказы по фильтрам (BOS был на {len(work)} монетах): " + (", ".join(f"{k}={v}" for k, v in sorted(rej.items(), key=lambda kv: -kv[1])) or "нет"), flush=True)
         try:
             import resource
             rss = f" | память процесса ~{resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024} МБ (лимит Render free 512)"
@@ -268,7 +314,10 @@ class SmartMoneyLive:
         self.stats["signals"] += 1
         row = dict(ts=time.strftime("%Y-%m-%d %H:%M:%S"), symbol=sym, side=side, score=c["score"], atr_pct=round(c["atr"], 5),
                    rsi=round(float(f["rsi"].values[i]), 1), adx=round(float(f["adx"].values[i]), 1), rvol=round(float(f["rvol"].values[i]), 2),
-                   alpha4=round(float(f["alpha4"].values[i]), 5), btc_tr=round(btc_tr, 5), close=c["close"], taker_delta4=round(c["taker_delta4"], 4))
+                   alpha4=round(float(f["alpha4"].values[i]), 5), btc_tr=round(btc_tr, 5), close=c["close"], taker_delta4=round(c["taker_delta4"], 4),
+                   clv=round(float(f["clv"].values[i]), 3), range_atr=round(float(f["range_atr"].values[i]), 2),
+                   brk_atr=round(float(f["brk_up_atr"].values[i] if side_i > 0 else f["brk_dn_atr"].values[i]), 2),
+                   squeeze=round(float(f["squeeze"].values[i]), 3), base_atr=round(float(f["base_atr"].values[i]), 2))
         row.update(await self._extra(sym))
         skip = None
         bar = int(f["time_s"].values[i])
@@ -293,14 +342,17 @@ class SmartMoneyLive:
             tp2 = config.round_price(price * (1 + sgn * sl_pct * 1.6))
             tp3 = config.round_price(price * (1 + sgn * sl_pct * 2.6))
             ref_eq = max(10.0, portfolio.cash + sum(float(p.get("margin_usdt", 0.0) or 0.0) for p in portfolio.open_positions.values()))
-            margin = round(min(ref_eq * config.SM_MARGIN_PCT, portfolio.cash * 0.5), 2)
-            if margin < config.MIN_MARGIN_USDT:
+            # Как в TG: фиксированный нотионал (SM_NOTIONAL_PCT депо), маржа = нотионал / плечо. Плечо НЕ меняет доллары риска: риск на стоп = нотионал * sl_pct.
+            notional = ref_eq * config.SM_NOTIONAL_PCT
+            margin = round(min(notional / max(config.SM_LEVERAGE, 1), portfolio.cash * 0.5), 4)
+            if margin < config.SM_MIN_MARGIN_USDT:
                 skip = "маржа слишком мала"
             else:
                 safe_r = round(config.SM_SAFE_FRAC * r1, 4) if config.SM_SAFE_FRAC > 0 else 99.0   # "Сейф при 50% пути к TP1"
                 plan = {"profile": "SMART_MONEY_TG_SM15", "tp1_r": r1, "tp1_share": 1.0, "tp1_lock_r": 0.0,
                         "tp2_r": 1.6, "tp2_share": 0.0, "tp2_lock_r": 0.0, "tp3_r": 2.6, "tp3_share": 0.0, "tp3_lock_r": 0.0,
-                        "trail_r": 2.6, "early_be_r": safe_r}
+                        "trail_r": 2.6, "early_be_r": safe_r,
+                        "stag_min": config.SM_STAG_MINUTES, "stag_mfe_r": config.SM_STAG_MFE_R}
                 ok = portfolio.open_position(
                     symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
                     groq_reason=f"SM15 score {c['score']}/7 | BTC {btc_tr*100:+.2f}% | ATR {c['atr']*100:.2f}%",
@@ -326,7 +378,7 @@ class SmartMoneyLive:
             print("🛑 [SM] PAPER_TRADING=false и SM_ALLOW_LIVE не включён — движок НЕ запущен (стратегия не доказана).", flush=True)
             return
         self.is_running = True
-        print(f"🧠 [SM] Smart Money 15m запущен | маржа {config.SM_MARGIN_PCT*100:.1f}% x{config.SM_LEVERAGE} | слотов {config.SM_MAX_SLOTS} | "
+        print(f"🧠 [SM] Smart Money 15m запущен | позиция {config.SM_NOTIONAL_PCT*100:.0f}% депо, плечо x{config.SM_LEVERAGE} | слотов {config.SM_MAX_SLOTS} | строгий пробой {config.SM_BREAKOUT_STRICT} | "
               f"{'PAPER' if config.PAPER_TRADING else 'LIVE!'}", flush=True)
         while self.is_running:
             try:

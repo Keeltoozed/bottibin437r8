@@ -391,6 +391,17 @@ class ExitManager:
                             )
                             continue
 
+                        # SM15 stagnation: "болтается на нуле" — за stag_min минут цена не прошла stag_mfe_r*R в нашу сторону и TP1 не взят -> закрываем, освобождаем слот.
+                        _stag_min = int(ep.get("stag_min", 0) or 0) if is_tg_profile else 0
+                        if (_stag_min > 0 and not pos.get("tp1_hit") and elapsed_sec >= _stag_min * 60
+                                and mfe_r < float(ep.get("stag_mfe_r", 0.30))):
+                            portfolio.close_position(
+                                sym, cur_price,
+                                reason=f"⏱️ SM-Stagnation ({int(elapsed_sec//60)}м, MFE {mfe_r:.2f}R < {float(ep.get('stag_mfe_r', 0.30)):.2f}R)",
+                                partial_pct=1.0
+                            )
+                            continue
+
                         # Жесткий TTL (по умолчанию 24ч): закрывает зависшую без TP1/Shield сделку и освобождает слот для свежей ракеты!
                         if ttl_sec > 0 and (getattr(config, "HARD_TTL", True) or (not pos["tp1_hit"] and not pos.get("breakeven_set", False))) and elapsed_sec >= ttl_sec:
                             portfolio.close_position(
@@ -602,6 +613,17 @@ class ExitManager:
                             portfolio.close_position(
                                 sym, cur_price,
                                 reason=f"⏱️ Stagnation {stag_bars_s}b SHORT (MFE {mfe_r:.2f}R < {stag_min_mfe_r_s}R за {int(elapsed_sec//60)}м)",
+                                partial_pct=1.0
+                            )
+                            continue
+
+                        # SM15 stagnation: "болтается на нуле" — за stag_min минут цена не прошла stag_mfe_r*R в нашу сторону и TP1 не взят -> закрываем, освобождаем слот.
+                        _stag_min = int(ep.get("stag_min", 0) or 0) if is_tg_profile else 0
+                        if (_stag_min > 0 and not pos.get("tp1_hit") and elapsed_sec >= _stag_min * 60
+                                and mfe_r < float(ep.get("stag_mfe_r", 0.30))):
+                            portfolio.close_position(
+                                sym, cur_price,
+                                reason=f"⏱️ SM-Stagnation ({int(elapsed_sec//60)}м, MFE {mfe_r:.2f}R < {float(ep.get('stag_mfe_r', 0.30)):.2f}R)",
                                 partial_pct=1.0
                             )
                             continue
