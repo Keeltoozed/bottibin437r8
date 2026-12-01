@@ -406,6 +406,10 @@ SM_NOTIONAL_PCT = float(os.getenv("SM_NOTIONAL_PCT", "0.40"))
 # SM_NOTIONAL_USDT > 0 -> каждая сделка ровно на эту сумму (100 = $100 позиция при плече 75x = маржа ~$1.33). 0 -> брать % депозита (SM_NOTIONAL_PCT).
 # НЕ путай с маржой: маржа $100 при 75x = позиция $7500 на депо $100, ликвидация при движении ~1.3% против.
 SM_NOTIONAL_USDT = float(os.getenv("SM_NOTIONAL_USDT", "100"))
+# РЕИНВЕСТ: true -> SM_NOTIONAL_USDT это размер сделки при СТАРТОВОМ депозите (INITIAL_BALANCE), дальше позиция растёт и падает вместе с депозитом
+# (баланс $100 -> $100, $150 -> $150, $70 -> $70; прибыль и убытки реинвестируются). false -> всегда ровно SM_NOTIONAL_USDT.
+# В TG размер тоже растёт с депозитом (админ: депо $100 -> позиция $50, депо $150 -> $100). Реинвест ускоряет и рост, и просадки.
+SM_REINVEST = os.getenv("SM_REINVEST", "true").lower() == "true"
 SM_MIN_MARGIN_USDT = float(os.getenv("SM_MIN_MARGIN_USDT", "0.05"))        # при 75x маржа ~$0.5; общий MIN_MARGIN_USDT=0.50 отсёк бы сделки
 SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS", "15"))                        # как в TG-канале: до 15 одновременных сделок
 SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP", "0.25"))                # пауза входов при просадке 25% от пика

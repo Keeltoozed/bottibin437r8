@@ -4,7 +4,7 @@ SMART MONEY 15m — живой цикл (бумага по умолчанию), 
 ликвидность 24h >= $1M, окно 08:00-24:00 Киев. Юниверс — ВЕСЬ список фьючерсов (вкл. мелочь и токенизированные акции).
 Выход как в канале: SL = 3*ATR (2%..8%), TP1 = 1R (закрываем всю позицию), TP2/TP3 = 1.6R/2.6R (справочно),
 "сейф" при 50% пути к TP1 (стоп в безубыток), TTL 24ч. До SM_MAX_SLOTS (15) позиций, маржа SM_MARGIN_PCT, плечо SM_LEVERAGE.
-Размер как в TG: фиксированная сделка SM_NOTIONAL_USDT ($100 позиции) при плече SM_LEVERAGE (75x) -> маржа ~$1.33.
+Размер как в TG: сделка SM_NOTIONAL_USDT ($100 позиции при стартовом депозите; SM_REINVEST=true -> растёт вместе с балансом) при плече SM_LEVERAGE (75x) -> маржа ~$1.33.
 ИИ-выход: каждые GEMINI_EXIT_INTERVAL_MIN минут (40) Gemini пересматривает ОТКРЫТЫЕ позиции и может закрыть раньше (review_exits). Решения пишутся в GEMINI_EXIT_LOG_FILE.
 Это ФОРВАРД-ТЕСТ, не обещание прибыли. Каждый сигнал пишется в SM_LOG_FILE вместе с funding/OI/CVD.
 """
@@ -391,6 +391,9 @@ class SmartMoneyLive:
             # Как в TG: фиксированный нотионал (SM_NOTIONAL_PCT депо), маржа = нотионал / плечо. Плечо НЕ меняет доллары риска: риск на стоп = нотионал * sl_pct.
             # SM_NOTIONAL_USDT > 0 -> фиксированная сумма позиции (в TG: "заходим на $100"), иначе % депозита.
             notional = config.SM_NOTIONAL_USDT if config.SM_NOTIONAL_USDT > 0 else ref_eq * config.SM_NOTIONAL_PCT
+            if config.SM_NOTIONAL_USDT > 0 and config.SM_REINVEST:
+                # Реинвест: $100 = размер при стартовом депозите, дальше растёт/падает вместе с реализованным балансом (кэш + маржа в позициях).
+                notional *= ref_eq / max(config.INITIAL_BALANCE, 1.0)
             margin = round(min(notional / max(config.SM_LEVERAGE, 1), portfolio.cash * 0.5), 4)
             if margin < config.SM_MIN_MARGIN_USDT:
                 skip = "маржа слишком мала"
@@ -537,7 +540,7 @@ class SmartMoneyLive:
             print("🛑 [SM] PAPER_TRADING=false и SM_ALLOW_LIVE не включён — движок НЕ запущен (стратегия не доказана).", flush=True)
             return
         self.is_running = True
-        size_txt = f"${config.SM_NOTIONAL_USDT:.0f} на сделку (маржа ~${config.SM_NOTIONAL_USDT / max(config.SM_LEVERAGE, 1):.2f})" if config.SM_NOTIONAL_USDT > 0 else f"{config.SM_NOTIONAL_PCT*100:.0f}% депо"
+        size_txt = f"${config.SM_NOTIONAL_USDT:.0f} на сделку{' + реинвест (растёт с балансом)' if config.SM_REINVEST else ' (фикс.)'}, маржа ~${config.SM_NOTIONAL_USDT / max(config.SM_LEVERAGE, 1):.2f}" if config.SM_NOTIONAL_USDT > 0 else f"{config.SM_NOTIONAL_PCT*100:.0f}% депо"
         print(f"🧠 [SM] Smart Money 15m запущен | позиция {size_txt}, плечо x{config.SM_LEVERAGE} | слотов {config.SM_MAX_SLOTS} | ИИ-выход {('каждые ' + str(config.GEMINI_EXIT_INTERVAL_MIN) + ' мин') if config.GEMINI_EXIT_ENABLED and gemini_gate.enabled else 'выкл'} | строгий пробой {config.SM_BREAKOUT_STRICT} | "
               f"{'PAPER' if config.PAPER_TRADING else 'LIVE!'}", flush=True)
         while self.is_running:
