@@ -21,23 +21,43 @@ LOG_FIELDS = ["ts", "symbol", "side", "score", "atr_pct", "rsi", "adx", "rvol", 
               "tp1", "taker_delta4", "funding", "open_interest", "opened", "skip_reason"]
 
 
-def _df_from_klines(raw: List[Any]) -> Optional[pd.DataFrame]:
-    rows = []
-    now_ms = int(time.time() * 1000)
+_SHORT = {"n": 0}   # сколько монет пропущено за проход из-за короткой истории (молодые листинги)
+
+
+def _to_arr(raw: List[Any]) -> np.ndarray:
+    """Свечи биржи -> компактный float64-массив [open_ms, o, h, l, c, vol, quote_vol, taker_buy_quote]. Экономит память кэша в ~10 раз."""
+    out = []
     for c in raw or []:
         try:
-            # Время закрытия считаем сами: у Bybit/других зеркал c[6] = время ОТКРЫТИЯ, и формирующаяся свеча считалась закрытой.
-            close_ms = int(c[0]) + BAR * 1000 - 1
-            if close_ms >= now_ms:      # формирующаяся свеча — пропускаем, только закрытые
-                continue
             tbq = float(c[10]) if len(c) > 10 else np.nan
-            rows.append([int(c[0]) // 1000, float(c[1]), float(c[2]), float(c[3]), float(c[4]), float(c[5]), float(c[7]), tbq])
+            out.append((float(int(c[0])), float(c[1]), float(c[2]), float(c[3]), float(c[4]), float(c[5]), float(c[7]), tbq))
         except (ValueError, IndexError, TypeError):
             continue
-    if len(rows) < 900:
-        print(f"⚠️ [SM] мало свечей: {len(rows)} < 900 (зеркало {binance_client.active_mirror_name}) — данных недостаточно для EMA480/признаков", flush=True)
+    return np.array(out, dtype=np.float64).reshape(-1, 8)
+
+
+def _merge(old: np.ndarray, new: np.ndarray) -> np.ndarray:
+    """Объединяет массивы свечей по времени открытия; при совпадении побеждает новая запись."""
+    a = np.vstack([old, new])
+    a = a[np.argsort(a[:, 0], kind="stable")]
+    keep = np.r_[a[1:, 0] != a[:-1, 0], True]
+    return a[keep]
+
+
+def _df_from_arr(a: np.ndarray) -> Optional[pd.DataFrame]:
+    if a is None or len(a) == 0:
         return None
-    return pd.DataFrame(rows, columns=["time_s", "open", "high", "low", "close", "volume", "quote_vol", "tbq"])
+    # Время закрытия считаем сами: у Bybit/других зеркал c[6] = время ОТКРЫТИЯ, и формирующаяся свеча считалась закрытой.
+    closed = a[(a[:, 0] + BAR * 1000 - 1) < time.time() * 1000]
+    if len(closed) < 900:
+        _SHORT["n"] += 1
+        return None
+    return pd.DataFrame({"time_s": (closed[:, 0] // 1000).astype(np.int64), "open": closed[:, 1], "high": closed[:, 2], "low": closed[:, 3],
+                         "close": closed[:, 4], "volume": closed[:, 5], "quote_vol": closed[:, 6], "tbq": closed[:, 7]})
+
+
+def _df_from_klines(raw: List[Any]) -> Optional[pd.DataFrame]:
+    return _df_from_arr(_to_arr(raw))
 
 
 class SmartMoneyLive:
@@ -55,56 +75,52 @@ class SmartMoneyLive:
     _PAGE_PARAM = {"bitget": ("endTime", -1), "okx": ("after", 0), "bybit": ("end", -1)}
     KEEP_BARS = 1100
 
-    async def _full_history(self, sym: str, mirror: str) -> Optional[Dict[int, Any]]:
+    async def _full_history(self, sym: str, mirror: str) -> Optional[np.ndarray]:
         """Полная история 15m (>= 950 баров). Если зеркало отдаёт максимум 200-300 за запрос — докачиваем страницами."""
         raw = await binance_client._request_with_fallback("klines", params={"symbol": sym, "interval": "15m", "limit": 1000})
         if not raw:
             return None
-        rows = {int(c[0]): c for c in raw}
-        if len(rows) < 950 and binance_client.active_mirror_name == mirror and mirror in self._PAGE_PARAM:
+        arr = _to_arr(raw)
+        if len(arr) < 950 and binance_client.active_mirror_name == mirror and mirror in self._PAGE_PARAM:
             pname, shift = self._PAGE_PARAM[mirror]
             for _ in range(8):                              # до 8 доп. страниц
-                if len(rows) >= 950:
+                if len(arr) >= 950:
                     break
                 page = await binance_client._request_with_fallback(
-                    "klines", params={"symbol": sym, "interval": "15m", "limit": 1000, pname: min(rows) + shift})
+                    "klines", params={"symbol": sym, "interval": "15m", "limit": 1000, pname: int(arr[:, 0].min()) + shift})
                 if not page or binance_client.active_mirror_name != mirror:
                     break
-                before = len(rows)
-                for c in page:
-                    rows.setdefault(int(c[0]), c)
-                if len(rows) == before:                     # история закончилась
+                before = len(arr)
+                arr = _merge(arr, _to_arr(page))
+                if len(arr) == before:                      # история закончилась (молодая монета)
                     break
-        return rows
+        return arr
 
     async def _klines(self, sym: str) -> Optional[pd.DataFrame]:
-        """15m свечи с запасом >= 900 баров. Первый проход качает полную историю, дальше докачиваем только свежие бары (кэш)."""
+        """15m свечи. Первый проход качает полную историю, дальше докачиваем только свежие бары (кэш в компактных массивах)."""
         async with self._sem:
             try:
                 mirror = binance_client.active_mirror_name
-                rows: Optional[Dict[int, Any]] = None
+                arr: Optional[np.ndarray] = None
                 cached = self._kcache.get(sym)
-                if cached and cached[0] == mirror and cached[1]:
-                    last_open = max(cached[1])
+                if cached and cached[0] == mirror and len(cached[1]):
+                    last_open = int(cached[1][-1, 0])
                     need = int((time.time() * 1000 - last_open) // (BAR * 1000)) + 2
                     if need <= 150:
                         page = await binance_client._request_with_fallback("klines", params={"symbol": sym, "interval": "15m", "limit": max(need, 5)})
-                        if page and binance_client.active_mirror_name == mirror and min(int(c[0]) for c in page) <= last_open:
-                            rows = cached[1]
-                            for c in page:
-                                rows[int(c[0])] = c         # перезаписываем: формировавшаяся свеча получает итоговые значения
-                if rows is None:
-                    rows = await self._full_history(sym, mirror)
-                    if rows is None:
+                        if page and binance_client.active_mirror_name == mirror:
+                            new = _to_arr(page)
+                            if len(new) and new[:, 0].min() <= last_open:
+                                arr = _merge(cached[1], new)   # новая запись перезаписывает формировавшуюся свечу
+                if arr is None:
+                    arr = await self._full_history(sym, mirror)
+                    if arr is None or len(arr) == 0:
                         return None
-                if len(rows) > self.KEEP_BARS:
-                    for k in sorted(rows)[:len(rows) - self.KEEP_BARS]:
-                        del rows[k]
-                self._kcache[sym] = (mirror, rows)
-                raw = [rows[k] for k in sorted(rows)]
+                arr = arr[-self.KEEP_BARS:]
+                self._kcache[sym] = (mirror, arr)
             except Exception:
                 return None
-        return _df_from_klines(raw) if raw else None
+        return _df_from_arr(arr)
 
     async def _extra(self, sym: str) -> Dict[str, float]:
         """funding и OI — только для лога/накопления данных (в решении не участвуют)."""
@@ -162,6 +178,22 @@ class SmartMoneyLive:
         except Exception as e:
             print(f"⚠️ [SM] не удалось записать лог: {e}", flush=True)
 
+    def _heavy(self, work, btc, btc_tr):
+        """Тяжёлая часть (pandas): признаки и оценка сигнала. Запускается в отдельном потоке, чтобы не блокировать heartbeat/ExitManager."""
+        cands = []
+        for s, df in work:
+            try:
+                f = compute_features(df[["time_s", "open", "high", "low", "close", "volume", "quote_vol"]], btc)
+                for sg in self.evaluate(f, btc_tr):
+                    qv = df["quote_vol"].values; tb = df["tbq"].values
+                    with np.errstate(all="ignore"):
+                        dl = float(np.nanmean((2 * tb[-4:] - qv[-4:]) / np.where(qv[-4:] == 0, np.nan, qv[-4:]))) if not np.isnan(tb[-4:]).all() else float("nan")
+                    cands.append(dict(sym=s, f=f, close=float(df["close"].values[-1]), taker_delta4=dl, **sg))
+            except Exception as e:
+                self.stats["errors"] += 1
+                print(f"⚠️ [SM] {s}: {type(e).__name__}: {e}", flush=True)
+        return cands
+
     # ------------------------------------------------------------ один проход по закрытию 15m бара
     async def scan_once(self):
         self.stats["scans"] += 1
@@ -193,22 +225,33 @@ class SmartMoneyLive:
         top_set = {t["symbol"] for t in top}
         rest = [t for t in ok if t["symbol"] not in top_set]
         syms = [t["symbol"] for t in top] + [t["symbol"] for t in rest[:max(0, config.SM_UNIVERSE - len(top))]]
+        _SHORT["n"] = 0
         dfs = await asyncio.gather(*[self._klines(s) for s in syms])
 
-        cands = []
+        # Дешёвый предфильтр (numpy): тяжёлые признаки считаем только для монет с BOS(20) на последней свече в разрешённую сторону
+        # и оборотом >= порога. Раньше признаки считались для ВСЕХ монет подряд и на слабом CPU Render блокировали цикл на минуты.
         bar_t = int(btc["time_s"].values[-1])
+        long_ok, short_ok = btc_tr > config.SM_REGIME_DEAD, btc_tr < -config.SM_REGIME_DEAD
+        work, stale = [], 0
         for s, df in zip(syms, dfs):
-            if df is None or int(df["time_s"].values[-1]) != bar_t:
+            if df is None:
                 continue
-            try:
-                f = compute_features(df[["time_s", "open", "high", "low", "close", "volume", "quote_vol"]], btc)
-                for sg in self.evaluate(f, btc_tr):
-                    qv = df["quote_vol"].values; tb = df["tbq"].values
-                    dl = float(np.nanmean((2 * tb[-4:] - qv[-4:]) / np.where(qv[-4:] == 0, np.nan, qv[-4:])))
-                    cands.append(dict(sym=s, f=f, close=float(df["close"].values[-1]), taker_delta4=dl, **sg))
-            except Exception as e:
-                self.stats["errors"] += 1
-                print(f"⚠️ [SM] {s}: {type(e).__name__}: {e}", flush=True)
+            if int(df["time_s"].values[-1]) != bar_t:
+                stale += 1
+                continue
+            c = df["close"].values; h = df["high"].values; l = df["low"].values
+            if float(df["quote_vol"].values[-96:].sum()) < config.SM_MIN_QV24:
+                continue
+            if (long_ok and c[-1] > h[-21:-1].max()) or (short_ok and c[-1] < l[-21:-1].min()):
+                work.append((s, df))
+        cands = await asyncio.to_thread(self._heavy, work, btc, btc_tr)
+        try:
+            import resource
+            rss = f" | память процесса ~{resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024} МБ (лимит Render free 512)"
+        except Exception:
+            rss = ""
+        print(f"📥 [SM] данные: {len(syms)} монет, коротких историй (молодые листинги) {_SHORT['n']}, не на текущем баре {stale}, "
+              f"пробой BOS на последней свече {len(work)}{rss}", flush=True)
 
         # Чтобы в HEARTBEAT/дашборде не было "Радар: 0 пар" (эти счётчики раньше обновлял только отключённый старый сканер)
         portfolio.last_universe_count = len(syms)
