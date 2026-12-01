@@ -180,7 +180,11 @@ with st.sidebar:
         with st.spinner("Сканирование рынка Binance Futures..."):
             try:
                 loop = asyncio.new_event_loop()
-                loop.run_until_complete(market_scanner.scan_market_once(force=True))
+                if getattr(config, "SM_ENGINE_ENABLED", False) and getattr(config, "SM_ENGINE_ONLY", False):
+                    from sm_live import sm_live
+                    loop.run_until_complete(sm_live.scan_once())
+                else:
+                    loop.run_until_complete(market_scanner.scan_market_once(force=True))
                 loop.close()
                 st.success("Сканирование завершено!")
             except Exception as e:

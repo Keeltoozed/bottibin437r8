@@ -84,3 +84,66 @@ services:
       # ── EXHAUST GUARD: блок climax-свечей RVOL > 6.5x (OOS +$23, нет проигрыша) ──
       - key: MAX_RVOL_EXHAUST_V3
         value: "6.5"
+      # ── SMART MONEY 15m v5: BOS48 + EMA21_PB + 1h EMA200 (9/9 режимов, +$536.8, PF 1.38) ──
+      - key: SM_ENGINE_ENABLED
+        value: "true"
+      - key: SM_ENGINE_ONLY
+        value: "true"
+      - key: SM_LEVERAGE_V5
+        value: "50"
+      - key: SM_RISK_PCT_V5
+        value: "0.015"
+      - key: SM_MAX_NOTIONAL_PCT_V5
+        value: "0.80"
+      - key: SM_NOTIONAL_USDT_V5
+        value: "0"
+      - key: SM_MAX_SLOTS_V5
+        value: "12"
+      - key: SM_MAX_SAME_SIDE_V5
+        value: "6"
+      - key: SM_MAX_PER_BAR_V5
+        value: "2"
+      - key: SM_COOLDOWN_BARS_V5
+        value: "8"
+      - key: SM_USE_BTC_REGIME_V5
+        value: "false"
+      - key: SM_BOS_N_V5
+        value: "48"
+      - key: SM_MIN_SCORE_V5
+        value: "5"
+      - key: SM_BOS_MIN_RVOL_V5
+        value: "1.8"
+      - key: SM_BOS_MIN_ADX_V5
+        value: "20.0"
+      - key: SM_BOS_MIN_CLV_V5
+        value: "0.65"
+      - key: SM_BOS_MAX_EXT21_V5
+        value: "0.05"
+      - key: SM_ENABLE_PULLBACK_V5
+        value: "true"
+      - key: SM_PB_MIN_RVOL_V5
+        value: "1.2"
+      - key: SM_PB_MIN_ADX_V5
+        value: "22.0"
+      - key: SM_PB_MIN_CLV_V5
+        value: "0.65"
+      - key: SM_ALLOW_TRADFI_V5
+        value: "false"
+      - key: SM_SL_ATR_V5
+        value: "2.8"
+      - key: SM_SL_MIN_V5
+        value: "0.02"
+      - key: SM_SL_MAX_V5
+        value: "0.055"
+      - key: SM_TP1_R_V5
+        value: "3.0"
+      - key: SM_BE_TRIGGER_R_V5
+        value: "1.6"
+      - key: SM_SAFE_LOCK_R_V5
+        value: "0.25"
+      - key: SM_SAFE_BUFFER_PCT_V5
+        value: "0.0020"
+      - key: SM_SAFE_FRAC_V5
+        value: "0.0"
+      - key: SM_TTL_HOURS_V5
+        value: "48"

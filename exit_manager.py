@@ -291,9 +291,8 @@ class ExitManager:
                         ):
                             if is_tg_profile:
                                 # TG-сейф: переносим SL в реальный плюс, но НЕ выше уже пройденной цены.
-                                # FIX: "Сейф" = безубыток + комиссия. Раньше стоп ставился на (mfe_r-0.05)R, т.е. вплотную под цену -> выбивало в +0.45R.
-                                safe_lock_r = float(getattr(config, "SMART_MONEY_TG_SAFE_LOCK_R", 0.0))
-                                safe_buf = float(getattr(config, "SMART_MONEY_TG_SAFE_BUFFER_PCT", 0.0012))
+                                safe_lock_r = float(ep.get("safe_lock_r", getattr(config, "SMART_MONEY_TG_SAFE_LOCK_R", 0.0)))
+                                safe_buf = float(ep.get("safe_buf_pct", getattr(config, "SMART_MONEY_TG_SAFE_BUFFER_PCT", 0.0012)))
                                 safe_r_actual = min(safe_lock_r, max(0.0, mfe_r - 0.30))
                                 be_price = config.round_price(entry + max(entry * safe_buf, safe_r_actual * risk_dist))
                             else:
@@ -402,11 +401,12 @@ class ExitManager:
                             )
                             continue
 
-                        # Жесткий TTL (по умолчанию 24ч): закрывает зависшую без TP1/Shield сделку и освобождает слот для свежей ракеты!
-                        if ttl_sec > 0 and (getattr(config, "HARD_TTL", True) or (not pos["tp1_hit"] and not pos.get("breakeven_set", False))) and elapsed_sec >= ttl_sec:
+                        # Жесткий TTL (по умолчанию 24ч, или 48ч для SM15): закрывает зависшую сделку и освобождает слот!
+                        pos_ttl_sec = int(ep.get("ttl_hours", getattr(config, "TTL_HOURS", 24)) or 24) * 3600
+                        if pos_ttl_sec > 0 and (getattr(config, "HARD_TTL", True) or (not pos["tp1_hit"] and not pos.get("breakeven_set", False))) and elapsed_sec >= pos_ttl_sec:
                             portfolio.close_position(
                                 sym, cur_price,
-                                reason=f"⏱️ TTL {int(ttl_sec//3600)}ч (высвобождение слота)",
+                                reason=f"⏱️ TTL {int(pos_ttl_sec//3600)}ч (высвобождение слота)",
                                 partial_pct=1.0
                             )
                             continue
@@ -519,8 +519,8 @@ class ExitManager:
                             (early_be_pct < 5.0 and mfe_pct >= early_be_pct) or (eff_early_be_r < 90.0 and mfe_r >= eff_early_be_r)
                         ):
                             if is_tg_profile:
-                                safe_lock_r = float(getattr(config, "SMART_MONEY_TG_SAFE_LOCK_R", 0.0))
-                                safe_buf = float(getattr(config, "SMART_MONEY_TG_SAFE_BUFFER_PCT", 0.0012))
+                                safe_lock_r = float(ep.get("safe_lock_r", getattr(config, "SMART_MONEY_TG_SAFE_LOCK_R", 0.0)))
+                                safe_buf = float(ep.get("safe_buf_pct", getattr(config, "SMART_MONEY_TG_SAFE_BUFFER_PCT", 0.0012)))
                                 safe_r_actual = min(safe_lock_r, max(0.0, mfe_r - 0.30))
                                 be_price = config.round_price(entry - max(entry * safe_buf, safe_r_actual * risk_dist))
                             else:
@@ -628,10 +628,11 @@ class ExitManager:
                             )
                             continue
 
-                        if ttl_sec > 0 and (getattr(config, "HARD_TTL", True) or (not pos["tp1_hit"] and not pos.get("breakeven_set", False))) and elapsed_sec >= ttl_sec:
+                        pos_ttl_sec_s = int(ep.get("ttl_hours", getattr(config, "TTL_HOURS", 24)) or 24) * 3600
+                        if pos_ttl_sec_s > 0 and (getattr(config, "HARD_TTL", True) or (not pos["tp1_hit"] and not pos.get("breakeven_set", False))) and elapsed_sec >= pos_ttl_sec_s:
                             portfolio.close_position(
                                 sym, cur_price,
-                                reason=f"⏱️ TTL {int(ttl_sec//3600)}ч (высвобождение слота)",
+                                reason=f"⏱️ TTL {int(pos_ttl_sec_s//3600)}ч (высвобождение слота)",
                                 partial_pct=1.0
                             )
                             continue

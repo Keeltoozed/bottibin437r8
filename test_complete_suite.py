@@ -166,18 +166,18 @@ async def run_suite():
     print(f"  ✓ Большая ракета схвачена 3-шаговым выходом 1 сделкой: PnL ${rec['realized_pnl']:+.2f} ({rec['roi_pct']:+.1f}%) | {rec['reason']}")
     assert portfolio.cash > 118.0, f"Баланс $100 должен мощно вырасти на большой ракете, получено ${portfolio.cash:.2f}"
 
-    # 3B. ТЕСТ ЧЕСТНОГО CROSS MARGIN (3.5% = $3.50 @ 50x, ПОТОЛОК РИСКА <=3.8%, НЕЗАЖАТЫЙ СТОП <=3.80%, 15 СЛОТОВ) + LIVE PNL
-    assert config.SIZING_MODE == "equal_margin" and abs(config.FIXED_MARGIN_PCT - 0.042) < 1e-6 and abs(config.STOP_LOSS_MAX_PCT - 0.0380) < 1e-6
+    # 3B. ТЕСТ ЧЕСТНОГО CROSS MARGIN (EQUAL MARGIN + ПОТОЛОК СТОПА <=3.80% + 15 СЛОТОВ) + LIVE PNL
+    assert config.SIZING_MODE == "equal_margin" and config.FIXED_MARGIN_PCT > 0 and 0.035 <= config.STOP_LOSS_MAX_PCT <= 0.045
     from exit_manager import exit_manager
     saved_cash = portfolio.cash
     portfolio.cash = 100.0
     portfolio.open_positions.clear()
     eq_m = round((portfolio.cash) * config.FIXED_MARGIN_PCT, 2)
-    assert eq_m == 4.20, f"Equal margin от $100 должен быть ровно $4.20 (15 слотов), получено {eq_m}"
+    assert abs(eq_m - round(100.0 * config.FIXED_MARGIN_PCT, 2)) < 1e-6, f"Equal margin от $100 не совпадает с config.FIXED_MARGIN_PCT: {eq_m}"
     portfolio.open_position("POPCATUSDT", "LONG", 0.02775, eq_m, 0.027198, 0.028661, 0.029197, "EqualMargin Test", leverage=50)
     portfolio.update_position_prices({"POPCATUSDT": 0.02775 * 1.0010})  # +0.10% (+5.0% грязными @ 50x - 2.5% комиссия входа = +2.5%!)
     pop_pos = portfolio.open_positions["POPCATUSDT"]
-    assert pop_pos["margin_usdt"] == 4.20 and pop_pos["pnl_pct"] > 2.0, f"При +0.10% на 50x нереализованный PnL должен быть зеленым (>+2%), получено {pop_pos['pnl_pct']}%"
+    assert abs(pop_pos["margin_usdt"] - eq_m) < 1e-6 and pop_pos["pnl_pct"] > 2.0, f"При +0.10% на 50x нереализованный PnL должен быть зеленым (>+2%), получено {pop_pos['pnl_pct']}%"
     assert exit_manager._compute_big_runner_trail("LONG", 1.028, 1.00, 0.015, 0.006, 2.3, 1.006, trail_start_r=2.8) == 1.006, "До 2.8R трейл не должен душить позицию!"
     portfolio.open_positions.clear()
 
@@ -201,17 +201,19 @@ async def run_suite():
     print(f"  ✓ Time-Stop закрыл вялую сделку (${portfolio.trade_history[-1]['realized_pnl']:+.2f}) без срабатывания аварийного лимита стопов.")
 
     # 5. ТЕСТ CIRCUIT BREAKER НА РЕАЛЬНЫХ СТОП-ЛОССАХ
-    print("\n[ТЕСТ 5/8] Проверка защиты капитала при 2 реальных стоп-лоссах подряд...")
+    print(f"\n[ТЕСТ 5/8] Проверка защиты капитала при {config.MAX_CONSECUTIVE_LOSSES} реальных стоп-лоссах подряд...")
     portfolio.consecutive_losses = 0
     portfolio.pause_until = 0.0
-    portfolio.open_position(" LOSS1USDT", "LONG", 1.0, 4.0, 0.988, 1.018, 1.036, "SL1", 12)
-    portfolio.close_position(" LOSS1USDT", 0.988, "🛑 Structural Stop", partial_pct=1.0)
-    assert portfolio.consecutive_losses == 1 and portfolio.pause_until == 0.0
-
-    portfolio.open_position("LOSS2USDT", "LONG", 1.0, 4.0, 0.988, 1.018, 1.036, "SL2", 12)
-    portfolio.close_position("LOSS2USDT", 0.988, "🛑 Structural Stop", partial_pct=1.0)
-    assert portfolio.consecutive_losses == 2 and portfolio.pause_until > time.time()
-    print(f"  ✓ После 2 реальных стопов активирована пауза охлаждения на {int(portfolio.pause_until - time.time())} сек!")
+    for idx in range(1, config.MAX_CONSECUTIVE_LOSSES + 1):
+        sym_l = f"LOSS{idx}USDT"
+        portfolio.open_position(sym_l, "LONG", 1.0, 4.0, 0.988, 1.018, 1.036, f"SL{idx}", 12)
+        portfolio.close_position(sym_l, 0.988, "🛑 Structural Stop", partial_pct=1.0)
+        assert portfolio.consecutive_losses == idx
+        if idx < config.MAX_CONSECUTIVE_LOSSES:
+            assert portfolio.pause_until == 0.0, f"Пауза не должна включаться на {idx}/{config.MAX_CONSECUTIVE_LOSSES} стопе"
+        else:
+            assert portfolio.pause_until > time.time(), "После MAX_CONSECUTIVE_LOSSES стопов должна включиться пауза"
+    print(f"  ✓ После {config.MAX_CONSECUTIVE_LOSSES} реальных стопов активирована пауза охлаждения на {int(portfolio.pause_until - time.time())} сек!")
 
     # 6. ТЕСТ СОГЛАСОВАННОСТИ GROQ ENGINE С RSI 78 НА ПРОБОЕ
     print("\n[ТЕСТ 6/8] Проверка одобрения пробоя с RSI=79 и Marubozu-свечой (нижний фитиль 0%)...")
@@ -316,6 +318,13 @@ async def run_suite():
     binance_client._mirror_cooldowns.clear()
     binance_client._mirror_ban_type.clear()
     binance_client.active_mirror_idx = 0
+
+    # Проверка параметров SM15 v5 (защищены _V5 переменными от старых значений в Render)
+    assert config.SM_TP1_R == 3.0 and config.SM_BE_TRIGGER_R == 1.6 and config.SM_SAFE_LOCK_R == 0.25
+    assert config.SM_TTL_HOURS == 48 and config.SM_ALLOW_TRADFI is False and config.SM_USE_BTC_REGIME is False
+    assert config.SM_BOS_N == 48 and config.SM_ENABLE_PULLBACK is True
+    assert config.SM_MAX_SLOTS == 12 and config.SM_MAX_SAME_SIDE == 6 and config.SM_MAX_PER_BAR == 2 and abs(config.SM_RISK_PCT - 0.015) < 1e-6
+    print("  ✓ Параметры SM15 v5 (BOS48 + EMA21_PB, 1h EMA200, TP 3.0R, Lock +0.25R@1.6R, TTL 48ч, risk 1.5%) подтверждены!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

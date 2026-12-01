@@ -28,7 +28,7 @@ def hs_prev_min(l, n):
     return pd.Series(l).rolling(n).min().shift(1).values
 
 
-def compute_features(df: pd.DataFrame, btc: pd.DataFrame | None = None, bos_n=(12, 20, 32), warm_bars: int = 850) -> pd.DataFrame:
+def compute_features(df: pd.DataFrame, btc: pd.DataFrame | None = None, bos_n=(12, 20, 32, 48), warm_bars: int = 850) -> pd.DataFrame:
     o, h, l, c, v, qv = (df[k].values.astype(float) for k in ("open", "high", "low", "close", "volume", "quote_vol"))
     n = len(c)
     f = pd.DataFrame({"time_s": df["time_s"].values.astype(np.int64)})
@@ -58,7 +58,8 @@ def compute_features(df: pd.DataFrame, btc: pd.DataFrame | None = None, bos_n=(1
     # EMAs
     # HTF EMA200 (1h) ~ EMA(800) на 15m. У молодых монет (< 850 баров) 800 не прогреть -> берём EMA покороче от доступной истории.
     htf_span = 800 if n >= 850 else max(96, n // 2)
-    e21, e50, e63, e800 = _ema(c, 21), _ema(c, 50), _ema(c, 63), _ema(c, htf_span)
+    e21, e50, e63, e200, e800 = _ema(c, 21), _ema(c, 50), _ema(c, 63), _ema(c, 200), _ema(c, htf_span)
+    f["e21"], f["e50"], f["e200"] = e21, e50, e200
     f["ext21"] = (c - e21) / c
     f["htf_dist"] = (c - e800) / c
     f["ema_up"] = ((e21 > e50)).astype(int)

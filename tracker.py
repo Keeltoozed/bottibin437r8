@@ -165,7 +165,9 @@ class PortfolioTracker:
         margin_usdt = round(size_usdt, 4)
         notional_value = round(margin_usdt * leverage, 4)
         coins_qty = round(notional_value / max(entry_price, 1e-9), 6)
-        risk_dist = max(abs(entry_price - wick_sl), entry_price * config.STOP_LOSS_MIN_PCT)
+        _is_sm = str((exit_plan or {}).get("profile", "")).startswith("SMART_MONEY_TG")
+        _sl_floor = float(getattr(config, "SM_SL_MIN", 0.02)) if _is_sm else config.STOP_LOSS_MIN_PCT
+        risk_dist = max(abs(entry_price - wick_sl), entry_price * _sl_floor)
 
         self.cash -= margin_usdt
 
