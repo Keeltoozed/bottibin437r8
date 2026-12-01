@@ -15,11 +15,12 @@ import config
 from binance_client import binance_client
 from tracker import portfolio
 from smart_money_engine import compute_features, side_flags, sl_pct_for
+from gemini_gate import gemini_gate
 
 BAR = 900
 LOG_FIELDS = ["ts", "symbol", "side", "score", "atr_pct", "rsi", "adx", "rvol", "alpha4", "btc_tr", "close", "entry", "sl_pct",
               "tp1", "taker_delta4", "funding", "open_interest", "opened", "skip_reason",
-              "clv", "range_atr", "brk_atr", "squeeze", "base_atr"]
+              "clv", "range_atr", "brk_atr", "squeeze", "base_atr", "ai_p", "ai_why"]
 
 
 _SHORT = {"n": 0}   # сколько монет пропущено за проход из-за короткой истории (молодые листинги)
@@ -304,8 +305,42 @@ class SmartMoneyLive:
         portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + 1
         cands.sort(key=lambda c: (c["score"], c["atr"]), reverse=True)
         print(f"🧭 [SM] BTC режим {btc_tr*100:+.2f}% ({'LONG' if btc_tr>0 else 'SHORT'}), монет {len(syms)} (топ по обороту {len(top)}), кандидатов {len(cands)}", flush=True)
+        await self._ai_review(cands, btc_tr)
         for c in cands:
             await self._try_open(c, btc_tr)
+
+    async def _ai_review(self, cands: List[Dict[str, Any]], btc_tr: float):
+        """Gemini оценивает только тех, кого бот реально открыл бы (не открыты, нет кулдауна, есть слоты). Один батч-запрос на скан."""
+        if not cands or not gemini_gate.enabled:
+            return
+        free = config.SM_MAX_SLOTS - len(portfolio.open_positions)
+        todo = []
+        for c in cands:
+            f = c["f"]; bar = int(f["time_s"].values[-1])
+            if c["sym"] in portfolio.open_positions or bar - self.last_signal_bar.get(c["sym"], 0) < 4 * BAR:
+                continue
+            c["sl_pct"] = sl_pct_for(c["atr"], config.SM_SL_ATR, config.SM_SL_MIN, config.SM_SL_MAX)
+            todo.append(c)
+        todo = todo[:max(0, min(len(todo), config.GEMINI_MAX_CANDIDATES, max(free, 0) + 3))]
+        if not todo:
+            return
+        res = await gemini_gate.review(todo, btc_tr)
+        if res is None:
+            for c in todo:
+                c["ai_status"] = "down"
+            print(f"⚠️ [SM] ИИ недоступен ({gemini_gate.last_error}) -> " + ("вход по правилам" if config.GEMINI_FAIL_OPEN else "входы пропущены"), flush=True)
+            return
+        for i, c in enumerate(todo):
+            r = res.get(i)
+            if r is None:
+                c["ai_status"] = "down"
+                continue
+            c["ai_p"], c["ai_why"] = r["p"], r["w"]
+            c["ai_status"] = "ok" if r["p"] >= config.GEMINI_MIN_PROB else "reject"
+        # лучшие по вероятности открываем первыми (если слотов меньше, чем кандидатов)
+        cands.sort(key=lambda c: (c.get("ai_p", 0.0), c["score"]), reverse=True)
+        ok_n = sum(1 for c in todo if c.get("ai_status") == "ok")
+        print(f"🤖 [SM] ИИ: из {len(todo)} кандидатов одобрено {ok_n} (порог p>={config.GEMINI_MIN_PROB})", flush=True)
 
     async def _try_open(self, c: Dict[str, Any], btc_tr: float):
         sym, side_i = c["sym"], c["side"]
@@ -319,6 +354,8 @@ class SmartMoneyLive:
                    brk_atr=round(float(f["brk_up_atr"].values[i] if side_i > 0 else f["brk_dn_atr"].values[i]), 2),
                    squeeze=round(float(f["squeeze"].values[i]), 3), base_atr=round(float(f["base_atr"].values[i]), 2))
         row.update(await self._extra(sym))
+        if c.get("ai_p") is not None:
+            row.update(ai_p=round(c["ai_p"], 2), ai_why=c.get("ai_why", ""))
         skip = None
         bar = int(f["time_s"].values[i])
         if sym in portfolio.open_positions:
@@ -327,6 +364,10 @@ class SmartMoneyLive:
             skip = "кулдаун 1ч"
         elif len(portfolio.open_positions) >= config.SM_MAX_SLOTS:
             skip = "слоты заняты"
+        elif c.get("ai_status") == "reject":
+            skip = f"ИИ отказ p={c['ai_p']:.2f}: {c.get('ai_why', '')}"
+        elif c.get("ai_status") == "down" and not config.GEMINI_FAIL_OPEN:
+            skip = "ИИ недоступен (fail-closed)"
         price = None
         if not skip:
             price = await binance_client.fetch_price(sym)
@@ -355,7 +396,8 @@ class SmartMoneyLive:
                         "stag_min": config.SM_STAG_MINUTES, "stag_mfe_r": config.SM_STAG_MFE_R}
                 ok = portfolio.open_position(
                     symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
-                    groq_reason=f"SM15 score {c['score']}/7 | BTC {btc_tr*100:+.2f}% | ATR {c['atr']*100:.2f}%",
+                    groq_reason=f"SM15 score {c['score']}/7 | BTC {btc_tr*100:+.2f}% | ATR {c['atr']*100:.2f}%"
+                                + (f" | ИИ p={c['ai_p']:.2f}: {c.get('ai_why', '')}" if c.get("ai_p") is not None else ""),
                     leverage=config.SM_LEVERAGE, atr_pct=c["atr"],
                     risk_usd=round(margin * config.SM_LEVERAGE * sl_pct, 3), exit_plan=plan)
                 if ok:

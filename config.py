@@ -439,5 +439,21 @@ SM_MAX_SQUEEZE = float(os.getenv("SM_MAX_SQUEEZE", "0.85"))      # перед п
 SM_MAX_BASE_ATR = float(os.getenv("SM_MAX_BASE_ATR", "9.0"))     # ширина 20-барной базы <= 9 ATR (не пилит по широкому коридору)
 
 # Выход по "зависанию на нуле": через SM_STAG_MINUTES, если цена так и не дошла до SM_STAG_MFE_R * R в нашу сторону и TP1 не взят — закрываем и освобождаем слот. 0 = выкл.
-SM_STAG_MINUTES = int(os.getenv("SM_STAG_MINUTES", "120"))
+SM_STAG_MINUTES = int(os.getenv("SM_STAG_MINUTES", "0"))   # 0 = выкл: как в TG, сделка живёт до TP1/стопа/TTL 24ч
 SM_STAG_MFE_R = float(os.getenv("SM_STAG_MFE_R", "0.30"))
+
+
+# ------------------------------------------------------------------------------
+# 11. GEMINI-ФИЛЬТР SM15 (gemini_gate.py): ИИ оценивает вероятность дойти до TP1 раньше стопа. Один батч-запрос на закрытие 15m свечи.
+# Ключ: переменная GEMINI_API_KEY в Render. Без ключа бот работает по правилам (как раньше).
+# ------------------------------------------------------------------------------
+GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip().strip('"').strip("'")
+GEMINI_GATE_ENABLED = os.getenv("GEMINI_GATE_ENABLED", "true").lower() == "true"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+GEMINI_FALLBACK_MODELS = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.6-flash,gemini-3.5-flash").strip()   # если основной ID недоступен (404) — пробуем дальше по списку
+GEMINI_MIN_PROB = float(os.getenv("GEMINI_MIN_PROB", "0.52"))   # вход, если p >= порога (безубыток при 1R:1R и комиссиях ~0.52)
+GEMINI_FAIL_OPEN = os.getenv("GEMINI_FAIL_OPEN", "true").lower() == "true"   # ИИ недоступен -> входим по правилам (false = не входим)
+GEMINI_THINKING = os.getenv("GEMINI_THINKING", "low").strip()    # уровень "мышления" (экономия токенов); "" = не передавать параметр
+GEMINI_TIMEOUT = float(os.getenv("GEMINI_TIMEOUT", "25"))
+GEMINI_MAX_CANDIDATES = int(os.getenv("GEMINI_MAX_CANDIDATES", "15"))
+GEMINI_DAILY_CALL_CAP = int(os.getenv("GEMINI_DAILY_CALL_CAP", "100"))   # страховка расходов: максимум батч-вызовов в сутки (окно 08-24 = ~64 скана)
