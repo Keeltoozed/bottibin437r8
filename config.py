@@ -405,7 +405,7 @@ SM_NOTIONAL_PCT = float(os.getenv("SM_NOTIONAL_PCT", "0.40"))
 SM_MIN_MARGIN_USDT = float(os.getenv("SM_MIN_MARGIN_USDT", "0.05"))        # при 75x маржа ~$0.5; общий MIN_MARGIN_USDT=0.50 отсёк бы сделки
 SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS", "15"))                        # как в TG-канале: до 15 одновременных сделок
 SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP", "0.25"))                # пауза входов при просадке 25% от пика
-SM_MIN_SCORE = int(os.getenv("SM_MIN_SCORE", "4"))                         # TG-канал шлёт сигналы уже с 3/7 ("слабый")
+SM_MIN_SCORE = int(os.getenv("SM_MIN_SCORE", "3"))                         # TG-канал шлёт сигналы уже с 3/7 ("слабый")
 SM_MIN_ATR = float(os.getenv("SM_MIN_ATR", "0.008"))
 SM_MAX_ATR = float(os.getenv("SM_MAX_ATR", "0.05"))
 SM_MIN_QV24 = float(os.getenv("SM_MIN_QV24", "1000000"))                   # мин. оборот 24h ($1M): канал торгует и мелочью
@@ -428,7 +428,7 @@ SM_HARD_EXCLUDED = ((EXCLUDED_TICKERS - TRADFI_EXCLUSION_SET) - {"MEGAUSDT", "CR
 # 10. ФИЛЬТР КАЧЕСТВА ПРОБОЯ (SM15): ищем импульс из сжатия, а не касание уровня внутри боковика.
 # Все пороги — ГИПОТЕЗЫ, не проверенные бэктестом. Каждая причина отказа считается и печатается в логе скана — подгоняй по данным.
 # ------------------------------------------------------------------------------
-SM_BREAKOUT_STRICT = os.getenv("SM_BREAKOUT_STRICT", "true").lower() == "true"
+SM_BREAKOUT_STRICT = os.getenv("SM_BREAKOUT_STRICT", "false").lower() == "true"   # false = пороги как в TG (BOS + оценка >= 3/7, без доп. фильтров). true = строгий фильтр импульса ниже.
 SM_MIN_CLV = float(os.getenv("SM_MIN_CLV", "0.70"))              # close в верхних 30% диапазона свечи (для SHORT — в нижних)
 SM_MIN_RANGE_ATR = float(os.getenv("SM_MIN_RANGE_ATR", "1.3"))   # размах сигнальной свечи >= 1.3 ATR (импульс)
 SM_MIN_BODY = float(os.getenv("SM_MIN_BODY", "0.50"))            # тело >= 50% размаха свечи
