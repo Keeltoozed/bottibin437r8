@@ -4,6 +4,8 @@ SMART MONEY 15m — живой цикл (бумага по умолчанию), 
 ликвидность 24h >= $1M, окно 08:00-24:00 Киев. Юниверс — ВЕСЬ список фьючерсов (вкл. мелочь и токенизированные акции).
 Выход как в канале: SL = 3*ATR (2%..8%), TP1 = 1R (закрываем всю позицию), TP2/TP3 = 1.6R/2.6R (справочно),
 "сейф" при 50% пути к TP1 (стоп в безубыток), TTL 24ч. До SM_MAX_SLOTS (15) позиций, маржа SM_MARGIN_PCT, плечо SM_LEVERAGE.
+Размер как в TG: фиксированная сделка SM_NOTIONAL_USDT ($100 позиции) при плече SM_LEVERAGE (75x) -> маржа ~$1.33.
+ИИ-выход: каждые GEMINI_EXIT_INTERVAL_MIN минут (40) Gemini пересматривает ОТКРЫТЫЕ позиции и может закрыть раньше (review_exits). Решения пишутся в GEMINI_EXIT_LOG_FILE.
 Это ФОРВАРД-ТЕСТ, не обещание прибыли. Каждый сигнал пишется в SM_LOG_FILE вместе с funding/OI/CVD.
 """
 from __future__ import annotations
@@ -22,6 +24,8 @@ LOG_FIELDS = ["ts", "symbol", "side", "score", "atr_pct", "rsi", "adx", "rvol", 
               "tp1", "taker_delta4", "funding", "open_interest", "opened", "skip_reason",
               "clv", "range_atr", "brk_atr", "squeeze", "base_atr", "ai_p", "ai_why"]
 
+
+EXIT_LOG_FIELDS = ["ts", "symbol", "side", "age_min", "r_now", "mfe_r", "mae_r", "stop_r", "safe", "ai_p", "ai_action", "ai_why", "closed"]
 
 _SHORT = {"n": 0}   # сколько монет пропущено за проход из-за короткой истории (молодые листинги)
 
@@ -70,6 +74,7 @@ class SmartMoneyLive:
         self.paused_dd = False
         self.stats = {"scans": 0, "signals": 0, "opened": 0, "errors": 0}
         self._sem = asyncio.Semaphore(6)
+        self._last_exit_review = 0.0           # время последнего пересмотра позиций ИИ (таймер GEMINI_EXIT_INTERVAL_MIN)
         self._kcache: Dict[str, Any] = {}      # sym -> (зеркало, {open_ms: свеча}) — инкрементальная подгрузка баров
 
     # ------------------------------------------------------------ данные
@@ -384,7 +389,8 @@ class SmartMoneyLive:
             tp3 = config.round_price(price * (1 + sgn * sl_pct * 2.6))
             ref_eq = max(10.0, portfolio.cash + sum(float(p.get("margin_usdt", 0.0) or 0.0) for p in portfolio.open_positions.values()))
             # Как в TG: фиксированный нотионал (SM_NOTIONAL_PCT депо), маржа = нотионал / плечо. Плечо НЕ меняет доллары риска: риск на стоп = нотионал * sl_pct.
-            notional = ref_eq * config.SM_NOTIONAL_PCT
+            # SM_NOTIONAL_USDT > 0 -> фиксированная сумма позиции (в TG: "заходим на $100"), иначе % депозита.
+            notional = config.SM_NOTIONAL_USDT if config.SM_NOTIONAL_USDT > 0 else ref_eq * config.SM_NOTIONAL_PCT
             margin = round(min(notional / max(config.SM_LEVERAGE, 1), portfolio.cash * 0.5), 4)
             if margin < config.SM_MIN_MARGIN_USDT:
                 skip = "маржа слишком мала"
@@ -411,6 +417,117 @@ class SmartMoneyLive:
         row.update(opened=int(skip is None), skip_reason=skip or "")
         self._log(row)
 
+    # ------------------------------------------------------------ ИИ-выход
+    @staticmethod
+    def _exit_log(row: Dict[str, Any]):
+        try:
+            new = not os.path.exists(config.GEMINI_EXIT_LOG_FILE)
+            with open(config.GEMINI_EXIT_LOG_FILE, "a", newline="", encoding="utf-8") as fp:
+                w = csv.DictWriter(fp, fieldnames=EXIT_LOG_FIELDS)
+                if new:
+                    w.writeheader()
+                w.writerow({k: row.get(k, "") for k in EXIT_LOG_FIELDS})
+        except Exception as e:
+            print(f"⚠️ [SM-EXIT] не удалось записать лог: {e}", flush=True)
+
+    @staticmethod
+    def _position_snapshot(sym: str, pos: Dict[str, Any], now: float) -> Dict[str, Any]:
+        """Снимок позиции в R (R = исходная дистанция до стопа). Все значения ориентированы по сделке: плюс = в нашу пользу."""
+        entry = float(pos["entry_price"])
+        cur = float(pos.get("current_price") or entry)
+        rd = max(float(pos.get("risk_dist") or abs(entry - float(pos.get("original_sl", pos["wick_sl"])))), entry * 0.005)
+        sg = 1 if pos.get("side", "LONG") == "LONG" else -1
+        hi = float(pos.get("highest_price", entry))
+        lo = float(pos.get("lowest_price", entry))
+        r_now = sg * (cur - entry) / rd
+        mfe = max(0.0, (hi - entry) / rd) if sg > 0 else max(0.0, (entry - lo) / rd)
+        mae = -max(0.0, (entry - lo) / rd) if sg > 0 else -max(0.0, (hi - entry) / rd)
+        stop_r = sg * (float(pos["wick_sl"]) - entry) / rd
+        tp1_r = float((pos.get("exit_plan") or {}).get("tp1_r", config.SM_TP1_R))
+        elapsed = now - float(pos.get("opened_at", now))
+        return dict(sym=sym, id=pos.get("id"), side=sg, age_min=elapsed / 60.0, ttl_left_h=max(0.0, config.TTL_HOURS - elapsed / 3600.0),
+                    r=r_now, mfe=mfe, mae=mae, tp_left=tp1_r - r_now, stop_r=stop_r,
+                    safe=bool(pos.get("breakeven_set") or stop_r > -0.5), price=cur)
+
+    @staticmethod
+    def _exit_features(work, btc):
+        """Тяжёлая часть (pandas) в отдельном потоке: признаки по каждой открытой позиции."""
+        out = []
+        for snap, df in work:
+            try:
+                f = compute_features(df[["time_s", "open", "high", "low", "close", "volume", "quote_vol"]], btc)
+                out.append(dict(snap, f=f))
+            except Exception as e:
+                print(f"⚠️ [SM-EXIT] {snap['sym']}: признаки: {type(e).__name__}: {e}", flush=True)
+        return out
+
+    async def review_exits(self):
+        """Gemini пересматривает ОТКРЫТЫЕ позиции SM15 и может закрыть раньше TP1/стопа. Работает 24/7 (позиции сопровождаются круглосуточно).
+        Закрываем, только если ИИ сказал CLOSE И p(TP1 раньше стопа) <= GEMINI_EXIT_MAX_P. ИИ недоступен -> ничего не делаем (HOLD)."""
+        if not (config.GEMINI_EXIT_ENABLED and gemini_gate.enabled):
+            return
+        now = time.time()
+        min_age = config.GEMINI_EXIT_MIN_AGE_MIN * 60
+        snaps = []
+        for sym, pos in list(portfolio.open_positions.items()):
+            if not str((pos.get("exit_plan") or {}).get("profile", "")).startswith("SMART_MONEY_TG"):
+                continue
+            if now - float(pos.get("opened_at", now)) < min_age:
+                continue
+            snaps.append(self._position_snapshot(sym, pos, now))
+        snaps = snaps[:max(1, config.GEMINI_EXIT_MAX_POSITIONS)]
+        if not snaps:
+            return
+        btc = await self._klines("BTCUSDT")
+        if btc is None:
+            return
+        bc = pd.Series(btc["close"].values)
+        btc_tr = float(bc.ewm(span=96, adjust=False).mean().values[-1] / bc.ewm(span=480, adjust=False).mean().values[-1] - 1)
+        dfs = await asyncio.gather(*[self._klines(sn["sym"]) for sn in snaps])
+        work = [(sn, df) for sn, df in zip(snaps, dfs) if df is not None]
+        if not work:
+            return
+        items = await asyncio.to_thread(self._exit_features, work, btc)
+        if not items:
+            return
+        res = await gemini_gate.review_exits(items, btc_tr)
+        if res is None:
+            print(f"⚠️ [SM-EXIT] ИИ недоступен ({gemini_gate.last_error}) -> позиции живут по правилам", flush=True)
+            return
+        closed_n = 0
+        for i, it in enumerate(items):
+            r = res.get(i)
+            if r is None:
+                continue
+            sym = it["sym"]
+            want_close = r["a"] == "C" and r["p"] <= config.GEMINI_EXIT_MAX_P
+            did = 0
+            if want_close:
+                pos = portfolio.open_positions.get(sym)
+                # Пока ждали ответ ИИ, ExitManager мог закрыть позицию по стопу/TP1 (или она закрыта и открыта заново) — проверяем, что это та же сделка.
+                if pos is not None and pos.get("id") == it["id"]:
+                    px = float(pos.get("current_price") or it["price"])
+                    portfolio.close_position(sym, px, reason=f"🤖 ИИ-выход ({it['r']:+.2f}R, p={r['p']:.2f}): {r['w']}", partial_pct=1.0)
+                    did = 1
+                    closed_n += 1
+                    self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
+            self._exit_log(dict(ts=time.strftime("%Y-%m-%d %H:%M:%S"), symbol=sym, side="LONG" if it["side"] > 0 else "SHORT",
+                                age_min=int(it["age_min"]), r_now=round(it["r"], 2), mfe_r=round(it["mfe"], 2), mae_r=round(it["mae"], 2),
+                                stop_r=round(it["stop_r"], 2), safe=int(it["safe"]), ai_p=round(r["p"], 2), ai_action=r["a"], ai_why=r["w"], closed=did))
+        print(f"🤖 [SM-EXIT] ИИ пересмотрел {len(items)} позиций, закрыто досрочно {closed_n} (порог p<={config.GEMINI_EXIT_MAX_P})", flush=True)
+
+    async def maybe_review_exits(self):
+        """Запускает ИИ-пересмотр позиций не чаще, чем раз в GEMINI_EXIT_INTERVAL_MIN минут. Ошибки ИИ-выхода не должны ронять цикл сканера."""
+        now = time.time()
+        if now - self._last_exit_review < config.GEMINI_EXIT_INTERVAL_MIN * 60:
+            return
+        self._last_exit_review = now
+        try:
+            await self.review_exits()
+        except Exception as e:
+            self.stats["errors"] += 1
+            print(f"⚠️ [SM-EXIT] ошибка ИИ-выхода: {type(e).__name__}: {e}", flush=True)
+
     # ------------------------------------------------------------ главный цикл
     async def run_loop(self):
         if not config.SM_ENGINE_ENABLED:
@@ -420,7 +537,8 @@ class SmartMoneyLive:
             print("🛑 [SM] PAPER_TRADING=false и SM_ALLOW_LIVE не включён — движок НЕ запущен (стратегия не доказана).", flush=True)
             return
         self.is_running = True
-        print(f"🧠 [SM] Smart Money 15m запущен | позиция {config.SM_NOTIONAL_PCT*100:.0f}% депо, плечо x{config.SM_LEVERAGE} | слотов {config.SM_MAX_SLOTS} | строгий пробой {config.SM_BREAKOUT_STRICT} | "
+        size_txt = f"${config.SM_NOTIONAL_USDT:.0f} на сделку (маржа ~${config.SM_NOTIONAL_USDT / max(config.SM_LEVERAGE, 1):.2f})" if config.SM_NOTIONAL_USDT > 0 else f"{config.SM_NOTIONAL_PCT*100:.0f}% депо"
+        print(f"🧠 [SM] Smart Money 15m запущен | позиция {size_txt}, плечо x{config.SM_LEVERAGE} | слотов {config.SM_MAX_SLOTS} | ИИ-выход {('каждые ' + str(config.GEMINI_EXIT_INTERVAL_MIN) + ' мин') if config.GEMINI_EXIT_ENABLED and gemini_gate.enabled else 'выкл'} | строгий пробой {config.SM_BREAKOUT_STRICT} | "
               f"{'PAPER' if config.PAPER_TRADING else 'LIVE!'}", flush=True)
         while self.is_running:
             try:
@@ -430,6 +548,7 @@ class SmartMoneyLive:
                 if self.last_bar != cur_bar and now >= cur_bar + 6:
                     self.last_bar = cur_bar
                     await self.scan_once()
+                await self.maybe_review_exits()        # 24/7 по своему таймеру (раз в 40 мин), независимо от окна входов 08-24
                 await asyncio.sleep(max(2.0, min(30.0, nxt - time.time())))
             except Exception as e:
                 self.stats["errors"] += 1

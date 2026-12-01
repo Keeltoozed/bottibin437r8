@@ -3,6 +3,8 @@ Gemini-фильтр для сигналов SM15. ОДИН запрос на з�
 ИИ оценивает вероятность p, что цена дойдёт до TP1 (1R) раньше стопа. Решает бот: p >= GEMINI_MIN_PROB -> вход.
 Токены (оценка по длине текста): системный промпт ~500 ток., ~95 ток. на кандидата на входе, ~25 на выходе, мышление минимальное (GEMINI_THINKING=low). 15 кандидатов = ~1.9k in.
 Если ключа нет / сеть упала / лимит вызовов исчерпан -> по умолчанию вход по правилам (GEMINI_FAIL_OPEN=true), бот не встаёт.
+ВЫХОД: review_exits() — один батч-запрос раз в GEMINI_EXIT_INTERVAL_MIN минут (40) по ВСЕМ открытым позициям: ИИ оценивает p (TP1 раньше стопа) и говорит HOLD/CLOSE.
+ИИ может только закрыть раньше; если он недоступен — позиция живёт по обычным правилам (стоп/TP1/сейф/TTL).
 ВАЖНО: p от LLM по числам индикаторов — не доказанный предсказатель. Поэтому p пишется в sm_signals_log.csv для ВСЕХ кандидатов
 (и принятых, и отклонённых) — через 1-2 недели можно честно сравнить, лучше ли отобранные ИИ сделки отклонённых.
 """
@@ -63,27 +65,65 @@ def build_candidate(i: int, c: Dict[str, Any], btc_tr: float) -> Dict[str, Any]:
     }
 
 
+EXIT_SYSTEM_PROMPT = """You are an exit manager for a 15-minute crypto-futures breakout bot (Binance perpetuals).
+Each item is an OPEN position that was entered after a mechanical breakout. The plan is fixed: ONE take-profit at TP1 (+1R from entry), hard stop at the stop level, forced close after 24h.
+"Safe" rule: once price covered 50% of the way to TP1 the stop is moved to break-even (+fees); safe=1 means the stop is already there, so the downside is about 0 and the position costs nothing to keep.
+TASK: for each position estimate p = probability that TP1 is hit BEFORE the current stop, starting NOW, using ONLY the numbers given (no news). Then decide a = "H" (hold) or "C" (close now at market).
+Close ("C") ONLY when the breakout has clearly failed or momentum is clearly exhausted, so that waiting has negative expectancy: for example price back inside the base with a weak/negative bar, volume dying, BTC turning against the trade, long time open with no progress and trend indicators fading. Normal pullbacks to the entry or the broken level are EXPECTED and are NOT a reason to close. Do not close just because r is slightly negative. If safe=1 prefer "H" unless the reversal is obvious. If TP1 is close (tp small) and the last bars still push toward it, hold.
+All signed fields are oriented to the trade: positive = in the trade direction (shorts are flipped), so r>0 is profit.
+Fields: age minutes open; ttl hours left until forced close; r current result in R (R = the original stop distance; -1 = original stop); mfe best result so far in R; mae worst result so far in R (negative); tp R still needed to reach TP1; stop result in R at the current stop (-1 = original stop, ~0 = break-even);
+safe 1 if the stop is at break-even; atr 15m ATR%; rsi (oriented: 100-rsi for shorts); adx; di (+DI minus -DI, oriented; positive = trend direction dominates); rvol last closed bar volume vs 20-bar avg;
+clv close location in last bar (1 = at the extreme in trade direction); ext close distance from EMA21 %; r1 last bar return %; r4 1h return %; btc BTC trend % (oriented); c last 12 closes in % relative to the latest close (oriented, oldest first).
+CALIBRATION: with TP1 = 1R and the stop at -1R, a fresh position has p about 0.50. Use p<=0.30 only for clear failure. Most positions should be p 0.35-0.60 and "H".
+Return ONLY JSON, no markdown: {"r":[{"i":0,"p":0.45,"a":"H","w":"<=8 words in Russian"}]} - one item per position, same i."""
+
+
+def build_position(i: int, s: Dict[str, Any], f, btc_tr: float) -> Dict[str, Any]:
+    """Компактная запись открытой позиции + текущие признаки рынка. Знаковые признаки ориентированы по направлению сделки."""
+    k = len(f) - 1
+    sg = 1.0 if s["side"] > 0 else -1.0
+    v = lambda name: float(f[name].values[k])
+    close = f["close"].values.astype(float)
+    shape = [round(sg * (x / close[-1] - 1.0) * 100.0, 1) for x in close[-12:]]
+    clv = v("clv") if sg > 0 else 1.0 - v("clv")
+    rsi = v("rsi") if sg > 0 else 100.0 - v("rsi")
+    return {
+        "i": i, "s": s["sym"].replace("USDT", ""), "d": "L" if sg > 0 else "S",
+        "age": int(s["age_min"]), "ttl": _r(s["ttl_left_h"], 1),
+        "r": _r(s["r"]), "mfe": _r(s["mfe"]), "mae": _r(s["mae"]), "tp": _r(s["tp_left"]), "stop": _r(s["stop_r"]), "safe": int(bool(s["safe"])),
+        "atr": _r(v("atr_pct") * 100, 2), "rsi": _r(rsi, 0), "adx": _r(v("adx"), 0), "di": _r(sg * (v("pdi") - v("mdi")), 0),
+        "rvol": _r(v("rvol"), 1), "clv": _r(clv, 2), "ext": _r(sg * v("ext21") * 100, 1),
+        "r1": _r(sg * v("ret1") * 100, 2), "r4": _r(sg * v("ret4") * 100, 1),
+        "btc": _r(sg * btc_tr * 100, 2), "c": shape,
+    }
+
+
 class GeminiGate:
     def __init__(self):
         self.models: List[str] = [m.strip() for m in ([config.GEMINI_MODEL] + config.GEMINI_FALLBACK_MODELS.split(",")) if m.strip()]
         self.model_idx = 0
         self._day = ""
         self.calls_today = 0
+        self.exit_calls_today = 0
         self.tokens_today = {"in": 0, "out": 0}
         self.last_error = ""
+        self._exhausted_at = 0.0
 
     @property
     def enabled(self) -> bool:
         return bool(config.GEMINI_API_KEY) and config.GEMINI_GATE_ENABLED
 
-    def _budget_ok(self) -> bool:
+    def _budget_ok(self, kind: str = "entry") -> bool:
         day = time.strftime("%Y-%m-%d")
         if day != self._day:
-            self._day, self.calls_today, self.tokens_today = day, 0, {"in": 0, "out": 0}
+            self._day, self.calls_today, self.exit_calls_today, self.tokens_today = day, 0, 0, {"in": 0, "out": 0}
+        if kind == "exit":
+            return self.exit_calls_today < config.GEMINI_EXIT_DAILY_CALL_CAP
         return self.calls_today < config.GEMINI_DAILY_CALL_CAP
 
     @staticmethod
-    def _parse(text: str, n: int) -> Optional[Dict[int, Dict[str, Any]]]:
+    def _load_items(text: str) -> Optional[List[Any]]:
+        """Достаёт список элементов {"r":[...]} из ответа модели (с запасом на ```json и мусор вокруг)."""
         if not text:
             return None
         t = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.MULTILINE)
@@ -100,7 +140,28 @@ class GeminiGate:
         if obj is None:
             return None
         items = obj.get("r") if isinstance(obj, dict) else obj
-        if not isinstance(items, list):
+        return items if isinstance(items, list) else None
+
+    @staticmethod
+    def _parse_exit(text: str, n: int) -> Optional[Dict[int, Dict[str, Any]]]:
+        items = GeminiGate._load_items(text)
+        if items is None:
+            return None
+        out: Dict[int, Dict[str, Any]] = {}
+        for it in items:
+            try:
+                idx, p = int(it["i"]), float(it["p"])
+                a = str(it.get("a", "H")).strip().upper()[:1]
+                if 0 <= idx < n and 0.0 <= p <= 1.0 and a in ("H", "C"):
+                    out[idx] = {"p": p, "a": a, "w": str(it.get("w", ""))[:60]}
+            except Exception:
+                continue
+        return out or None
+
+    @staticmethod
+    def _parse(text: str, n: int) -> Optional[Dict[int, Dict[str, Any]]]:
+        items = GeminiGate._load_items(text)
+        if items is None:
             return None
         out: Dict[int, Dict[str, Any]] = {}
         for it in items:
@@ -124,22 +185,31 @@ class GeminiGate:
                     data = {}
                 return {"status": r.status, "data": data}
 
-    async def review(self, cands: List[Dict[str, Any]], btc_tr: float) -> Optional[Dict[int, Dict[str, Any]]]:
-        """Возвращает {индекс кандидата: {"p": вероятность, "w": причина}} или None, если ИИ недоступен (тогда решает fail-open/closed)."""
-        if not cands:
-            return {}
+    async def _ask(self, system_prompt: str, payload: str, n: int, parser, kind: str) -> Optional[Dict[int, Dict[str, Any]]]:
+        """Один батч-запрос к Gemini с перебором моделей. kind: "entry" (фильтр входа) или "exit" (разбор открытых позиций) — у каждого свой дневной лимит."""
         if not self.enabled:
             return None
-        if not self._budget_ok():
-            self.last_error = f"дневной лимит вызовов {config.GEMINI_DAILY_CALL_CAP}"
+        if not self._budget_ok(kind):
+            cap = config.GEMINI_EXIT_DAILY_CALL_CAP if kind == "exit" else config.GEMINI_DAILY_CALL_CAP
+            self.last_error = f"дневной лимит вызовов {cap} ({kind})"
             return None
-        payload = json.dumps([build_candidate(i, c, btc_tr) for i, c in enumerate(cands)], ensure_ascii=False, separators=(",", ":"))
-        gen = {"temperature": 0.2, "maxOutputTokens": 600 + 50 * len(cands), "responseMimeType": "application/json"}
+        # Раньше после 404 на всех моделях ИИ оставался \"недоступен\" до перезапуска бота. Теперь через 30 минут пробуем список заново.
+        if self.model_idx >= len(self.models):
+            if not self._exhausted_at:
+                self._exhausted_at = time.time()
+            if time.time() - self._exhausted_at < 1800:
+                self.last_error = "все модели Gemini из списка вернули ошибку (повтор через 30 мин)"
+                return None
+            self.model_idx, self._exhausted_at = 0, 0.0
+        gen = {"temperature": 0.2, "maxOutputTokens": 600 + 50 * n, "responseMimeType": "application/json"}
         if config.GEMINI_THINKING:
             gen["thinkingConfig"] = {"thinkingLevel": config.GEMINI_THINKING}
-        body = {"systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        body = {"systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": [{"role": "user", "parts": [{"text": payload}]}], "generationConfig": gen}
-        self.calls_today += 1
+        if kind == "exit":
+            self.exit_calls_today += 1
+        else:
+            self.calls_today += 1
         tried_no_think = False
         attempts = 0
         while attempts < 6 and self.model_idx < len(self.models):
@@ -158,9 +228,9 @@ class GeminiGate:
                 tin, tout = int(um.get("promptTokenCount", 0)), int(um.get("candidatesTokenCount", 0)) + int(um.get("thoughtsTokenCount", 0))
                 self.tokens_today["in"] += tin
                 self.tokens_today["out"] += tout
-                print(f"🤖 [Gemini] {model}: {len(cands)} канд., токены in {tin} / out {tout} | за сутки: вызовов {self.calls_today}, "
+                print(f"🤖 [Gemini/{kind}] {model}: {n} шт., токены in {tin} / out {tout} | за сутки: вызовов вход {self.calls_today} / выход {self.exit_calls_today}, "
                       f"in {self.tokens_today['in']} / out {self.tokens_today['out']}", flush=True)
-                parsed = self._parse(text, len(cands))
+                parsed = parser(text, n)
                 if parsed is None:
                     self.last_error = "ответ не разобран"
                 return parsed
@@ -180,6 +250,25 @@ class GeminiGate:
             print(f"⚠️ [Gemini] {self.last_error}", flush=True)
             return None
         return None
+
+    async def review(self, cands: List[Dict[str, Any]], btc_tr: float) -> Optional[Dict[int, Dict[str, Any]]]:
+        """Возвращает {индекс кандидата: {"p": вероятность, "w": причина}} или None, если ИИ недоступен (тогда решает fail-open/closed)."""
+        if not cands:
+            return {}
+        if not self.enabled:
+            return None
+        payload = json.dumps([build_candidate(i, c, btc_tr) for i, c in enumerate(cands)], ensure_ascii=False, separators=(",", ":"))
+        return await self._ask(SYSTEM_PROMPT, payload, len(cands), self._parse, "entry")
+
+    async def review_exits(self, items: List[Dict[str, Any]], btc_tr: float) -> Optional[Dict[int, Dict[str, Any]]]:
+        """items: [{sym, side(+1/-1), age_min, ttl_left_h, r, mfe, mae, tp_left, stop_r, safe, f(DataFrame признаков)}].
+        Возвращает {индекс: {"p": p(TP1 раньше стопа), "a": "H"|"C", "w": причина}} или None, если ИИ недоступен (тогда позиции просто живут по правилам)."""
+        if not items:
+            return {}
+        if not self.enabled:
+            return None
+        payload = json.dumps([build_position(i, it, it["f"], btc_tr) for i, it in enumerate(items)], ensure_ascii=False, separators=(",", ":"))
+        return await self._ask(EXIT_SYSTEM_PROMPT, payload, len(items), self._parse_exit, "exit")
 
 
 gemini_gate = GeminiGate()

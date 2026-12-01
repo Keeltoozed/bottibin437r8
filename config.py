@@ -402,6 +402,10 @@ SM_LEVERAGE = int(os.getenv("SM_LEVERAGE", "75"))                          # п�
 # Размер ПОЗИЦИИ (нотионал) в % от депозита — как в TG ("заходим на $50 при депо $100", маржа = нотионал / плечо).
 # Доллары риска на стоп = нотионал * SL%. 0.40 = те же ~$40 позиции, что были при 4% маржи x10. НЕ поднимай вместе с плечом: 75x с маржой 4% = позиция $300 на депо $100.
 SM_NOTIONAL_PCT = float(os.getenv("SM_NOTIONAL_PCT", "0.40"))
+# КАК В TG: "У вас депозит 100$ ... заходим на 50$ ... в сделке ваших денег примерно 1$" -> $ в TG это РАЗМЕР ПОЗИЦИИ (нотионал), а не маржа.
+# SM_NOTIONAL_USDT > 0 -> каждая сделка ровно на эту сумму (100 = $100 позиция при плече 75x = маржа ~$1.33). 0 -> брать % депозита (SM_NOTIONAL_PCT).
+# НЕ путай с маржой: маржа $100 при 75x = позиция $7500 на депо $100, ликвидация при движении ~1.3% против.
+SM_NOTIONAL_USDT = float(os.getenv("SM_NOTIONAL_USDT", "100"))
 SM_MIN_MARGIN_USDT = float(os.getenv("SM_MIN_MARGIN_USDT", "0.05"))        # при 75x маржа ~$0.5; общий MIN_MARGIN_USDT=0.50 отсёк бы сделки
 SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS", "15"))                        # как в TG-канале: до 15 одновременных сделок
 SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP", "0.25"))                # пауза входов при просадке 25% от пика
@@ -457,3 +461,16 @@ GEMINI_THINKING = os.getenv("GEMINI_THINKING", "low").strip()    # уровен�
 GEMINI_TIMEOUT = float(os.getenv("GEMINI_TIMEOUT", "25"))
 GEMINI_MAX_CANDIDATES = int(os.getenv("GEMINI_MAX_CANDIDATES", "15"))
 GEMINI_DAILY_CALL_CAP = int(os.getenv("GEMINI_DAILY_CALL_CAP", "100"))   # страховка расходов: максимум батч-вызовов в сутки (окно 08-24 = ~64 скана)
+
+# ------------------------------------------------------------------------------
+# 12. GEMINI-ВЫХОД (sm_live.review_exits): ИИ пересматривает ОТКРЫТЫЕ позиции каждые GEMINI_EXIT_INTERVAL_MIN минут (40) и может закрыть раньше TP1/стопа.
+# Как в TG ("они закрывают позицию раньше"). ИИ только ЗАКРЫВАЕТ раньше; стоп/TP1/TTL/сейф остаются как страховка, ИИ их не отодвигает.
+# ИИ недоступен -> ничего не происходит, позиция живёт по правилам. Каждое решение (и HOLD, и CLOSE) пишется в GEMINI_EXIT_LOG_FILE.
+# ------------------------------------------------------------------------------
+GEMINI_EXIT_ENABLED = os.getenv("GEMINI_EXIT_ENABLED", "true").lower() == "true"
+GEMINI_EXIT_INTERVAL_MIN = int(os.getenv("GEMINI_EXIT_INTERVAL_MIN", "40"))    # как часто ИИ пересматривает открытые позиции (минуты)
+GEMINI_EXIT_MAX_P = float(os.getenv("GEMINI_EXIT_MAX_P", "0.35"))              # закрыть, только если ИИ сказал CLOSE И p(TP1 раньше стопа) <= порога
+GEMINI_EXIT_MIN_AGE_MIN = int(os.getenv("GEMINI_EXIT_MIN_AGE_MIN", "15"))      # не трогать позицию моложе N минут (даём пережить первый ретест)
+GEMINI_EXIT_MAX_POSITIONS = int(os.getenv("GEMINI_EXIT_MAX_POSITIONS", "20"))  # макс. позиций в одном батч-запросе
+GEMINI_EXIT_DAILY_CALL_CAP = int(os.getenv("GEMINI_EXIT_DAILY_CALL_CAP", "40"))   # позиции живут 24/7 -> при интервале 40 мин это максимум 36 проверок в сутки
+GEMINI_EXIT_LOG_FILE = os.getenv("GEMINI_EXIT_LOG_FILE", "sm_exit_ai_log.csv")
