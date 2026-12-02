@@ -319,12 +319,12 @@ async def run_suite():
     binance_client._mirror_ban_type.clear()
     binance_client.active_mirror_idx = 0
 
-    # Проверка параметров SM15 v5 (защищены _V5 переменными от старых значений в Render)
-    assert config.SM_TP1_R == 3.0 and config.SM_BE_TRIGGER_R == 1.6 and config.SM_SAFE_LOCK_R == 0.25
-    assert config.SM_TTL_HOURS == 48 and config.SM_ALLOW_TRADFI is False and config.SM_USE_BTC_REGIME is False
-    assert config.SM_BOS_N == 48 and config.SM_ENABLE_PULLBACK is True
-    assert config.SM_MAX_SLOTS == 12 and config.SM_MAX_SAME_SIDE == 6 and config.SM_MAX_PER_BAR == 2 and abs(config.SM_RISK_PCT - 0.015) < 1e-6
-    print("  ✓ Параметры SM15 v5 (BOS48 + EMA21_PB, 1h EMA200, TP 3.0R, Lock +0.25R@1.6R, TTL 48ч, risk 1.5%) подтверждены!")
+    # Проверка параметров SM 1H Don48 v6 (защищены _V6 переменными от старых значений в Render)
+    assert config.SM_TIMEFRAME == "1h" and config.SM_DON_N == 48 and config.SM_TRADE_24H is True
+    assert config.SM_TP1_R == 4.0 and config.SM_BE_TRIGGER_R == 99.0 and config.SM_TTL_HOURS == 0
+    assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.020) < 1e-6
+    assert config.SM_MAX_SLOTS == 10 and config.SM_MAX_SAME_SIDE == 6 and config.SM_MAX_PER_BAR == 2
+    print("  ✓ Параметры SM 1H Don48 v6 (TP 4.0R, без раннего БУ и TTL, риск 2.0%, 24/7, 10 слотов) подтверждены!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

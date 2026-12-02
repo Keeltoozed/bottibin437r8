@@ -401,8 +401,9 @@ class ExitManager:
                             )
                             continue
 
-                        # Жесткий TTL (по умолчанию 24ч, или 48ч для SM15): закрывает зависшую сделку и освобождает слот!
-                        pos_ttl_sec = int(ep.get("ttl_hours", getattr(config, "TTL_HOURS", 24)) or 24) * 3600
+                        # Жесткий TTL (по умолчанию 24ч, или из exit_plan; 0 = TTL отключён для 1H Don48):
+                        _ep_ttl = ep.get("ttl_hours", None)
+                        pos_ttl_sec = int(getattr(config, "TTL_HOURS", 24) if _ep_ttl is None else _ep_ttl) * 3600
                         if pos_ttl_sec > 0 and (getattr(config, "HARD_TTL", True) or (not pos["tp1_hit"] and not pos.get("breakeven_set", False))) and elapsed_sec >= pos_ttl_sec:
                             portfolio.close_position(
                                 sym, cur_price,
@@ -628,7 +629,8 @@ class ExitManager:
                             )
                             continue
 
-                        pos_ttl_sec_s = int(ep.get("ttl_hours", getattr(config, "TTL_HOURS", 24)) or 24) * 3600
+                        _ep_ttl_s = ep.get("ttl_hours", None)
+                        pos_ttl_sec_s = int(getattr(config, "TTL_HOURS", 24) if _ep_ttl_s is None else _ep_ttl_s) * 3600
                         if pos_ttl_sec_s > 0 and (getattr(config, "HARD_TTL", True) or (not pos["tp1_hit"] and not pos.get("breakeven_set", False))) and elapsed_sec >= pos_ttl_sec_s:
                             portfolio.close_position(
                                 sym, cur_price,

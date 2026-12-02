@@ -183,3 +183,49 @@ def simulate_trade(H, L, O, C, i0, side, entry, sl_pct, tps, shares, safe_frac=0
                 stop = be if d > 0 and be > stop or d < 0 and be < stop else stop
     j = end - 1
     return pnl + rem * d * (C[j] / entry - 1), j, "TTL"
+
+
+def compute_1h_donchian_features(df: pd.DataFrame, don_n: int = 48, warm_bars: int = 205) -> pd.DataFrame:
+    """Точный 1-в-1 расчёт признаков для 1H Donchian Breakout (совпадает с backtest_4m_exact.py)."""
+    o = df["open"].astype(float)
+    h = df["high"].astype(float)
+    l = df["low"].astype(float)
+    c = df["close"].astype(float)
+    qv = df["quote_vol"].astype(float)
+    n = len(c)
+
+    prev_c = c.shift(1)
+    tr = np.maximum(h - l, np.maximum((h - prev_c).abs(), (l - prev_c).abs()))
+    atr14 = tr.ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    atr_pct = atr14 / c
+
+    e20 = c.ewm(span=20, adjust=False).mean()
+    e50 = c.ewm(span=50, adjust=False).mean()
+    e200 = c.ewm(span=200, adjust=False).mean()
+
+    rvol = qv / qv.rolling(20).mean().shift(1)
+    qv24 = qv.rolling(24).sum()
+    rng = np.where((h.values - l.values) == 0, 1e-12, h.values - l.values)
+    clv = (c.values - l.values) / rng
+
+    don_hi = h.rolling(don_n).max().shift(1)
+    don_lo = l.rolling(don_n).min().shift(1)
+
+    return pd.DataFrame({
+        "time_s": df["time_s"].values.astype(np.int64),
+        "open": o.values,
+        "high": h.values,
+        "low": l.values,
+        "close": c.values,
+        "quote_vol": qv.values,
+        "atr_pct": atr_pct.values,
+        "e20": e20.values,
+        "e50": e50.values,
+        "e200": e200.values,
+        "rvol": rvol.values,
+        "qv24": qv24.values,
+        "clv": clv,
+        "don_hi": don_hi.values,
+        "don_lo": don_lo.values,
+        "warm": (np.arange(n) >= warm_bars).astype(int),
+    })

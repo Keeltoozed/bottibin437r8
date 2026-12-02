@@ -390,61 +390,66 @@ RENDER = bool(os.getenv("RENDER"))
 
 
 # ==============================================================================
-# 9. SMART MONEY 15m ENGINE v5 (sm_live.py) — BOS48 + EMA21_PB HTF COMBO (9/9 режимов, +$536.8, PF 1.38)
-# Используем _V5 ключи, чтобы устаревшие переменные в Render Dashboard не перебили параметры.
+# 9. SMART MONEY 1H ENGINE v6 (sm_live.py) — 1H Don48 + EMA20/50/200 + TP 4.0R (дин. Топ-100: $100 -> $363, DD 34.5%, OOS +32.1%)
+# Используем _V6 ключи, чтобы устаревшие переменные в Render Dashboard не перебили параметры.
 # ==============================================================================
 SM_ENGINE_ENABLED = os.getenv("SM_ENGINE_ENABLED", "true").lower() == "true"
 SM_ENGINE_ONLY = os.getenv("SM_ENGINE_ONLY", "true").lower() == "true"     # true: старый сканер выключен, торгует только SM-движок
 SM_ALLOW_LIVE = os.getenv("SM_ALLOW_LIVE", "false").lower() == "true"      # без этого флага движок работает ТОЛЬКО при PAPER_TRADING=true
-SM_MARGIN_PCT = float(os.getenv("SM_MARGIN_PCT", "0.04"))                  # (устаревшее, при risk-normalized сайзинге не используется)
-SM_LEVERAGE = int(os.getenv("SM_LEVERAGE_V5", "50"))                       # 50x Cross: долларовый риск определяется нотионалом, а не плечом
-# Risk-normalized sizing: равный долларовый риск на каждый полный стоп (1.5% депо) независимо от ширины SL.
-SM_RISK_PCT = float(os.getenv("SM_RISK_PCT_V5", "0.015"))                  # 1.5% депозита риска на 1 полный SL
-SM_NOTIONAL_PCT = float(os.getenv("SM_NOTIONAL_PCT_V5", "0.50"))           # совместимость
-SM_MAX_NOTIONAL_PCT = float(os.getenv("SM_MAX_NOTIONAL_PCT_V5", "0.80"))   # потолок нотионала на одну сделку (80% депо)
-SM_NOTIONAL_USDT = float(os.getenv("SM_NOTIONAL_USDT_V5", "0"))            # 0 = риск-нормализованный сайзинг
+SM_TIMEFRAME = os.getenv("SM_TIMEFRAME_V6", "1h").strip().lower()          # основной таймфрейм 1H (часовые свечи)
+SM_TRADE_24H = os.getenv("SM_TRADE_24H_V6", "true").lower() == "true"      # true: торговля 24/7 без ночного пропуска
+SM_MARGIN_PCT = float(os.getenv("SM_MARGIN_PCT", "0.04"))                  # совместимость
+SM_LEVERAGE = int(os.getenv("SM_LEVERAGE_V6", "50"))                       # 50x Cross Margin
+# Risk-normalized sizing: 2.0% риска депозита на полный стоп (мин. просадка: дин. Топ-100 $100 -> $363, Max DD 34.5%, OOS +32.1%, 0 ликвидаций).
+SM_RISK_PCT = float(os.getenv("SM_RISK_PCT_V6", "0.020"))                  # 2.0% депозита риска на 1 полный SL
+SM_NOTIONAL_PCT = float(os.getenv("SM_NOTIONAL_PCT_V6", "0.50"))           # совместимость
+SM_MAX_NOTIONAL_PCT = float(os.getenv("SM_MAX_NOTIONAL_PCT_V6", "2.00"))   # потолок нотионала на 1 сделку (2.0x депозита)
+SM_NOTIONAL_USDT = float(os.getenv("SM_NOTIONAL_USDT_V6", "0"))            # 0 = риск-нормализованный сайзинг
 SM_REINVEST = os.getenv("SM_REINVEST", "true").lower() == "true"
 SM_MIN_MARGIN_USDT = float(os.getenv("SM_MIN_MARGIN_USDT", "0.05"))
-SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS_V5", "12"))                     # макс. 12 одновременных позиций
-SM_MAX_SAME_SIDE = int(os.getenv("SM_MAX_SAME_SIDE_V5", "6"))              # макс. 6 позиций в одну сторону (анти-корреляция)
-SM_MAX_PER_BAR = int(os.getenv("SM_MAX_PER_BAR_V5", "2"))                  # макс. 2 новых входа в одну сторону на одной 15m свече
-SM_COOLDOWN_BARS = int(os.getenv("SM_COOLDOWN_BARS_V5", "8"))              # 8 x 15m = 2 часа кулдаун по монете
-SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP", "0.25"))                # пауза входов при просадке 25% от пика
+SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS_V6", "10"))                     # макс. 10 одновременных позиций
+SM_MAX_SAME_SIDE = int(os.getenv("SM_MAX_SAME_SIDE_V6", "6"))              # макс. 6 позиций в одну сторону (анти-корреляция)
+SM_MAX_PER_BAR = int(os.getenv("SM_MAX_PER_BAR_V6", "2"))                  # макс. 2 новых входа в одну сторону на одной 1H свече
+SM_COOLDOWN_BARS = int(os.getenv("SM_COOLDOWN_BARS_V6", "4"))              # 4 x 1H = 4 часа кулдаун по монете
+SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP_V6", "0.0"))              # 0.0 = выкл (чтобы рабочая просадка не замораживала входы)
 
-# Параметры входа (BOS48 + EMA21_PB по 1h EMA200 самой монеты):
-SM_USE_BTC_REGIME = os.getenv("SM_USE_BTC_REGIME_V5", "false").lower() == "true"  # false: вместо запаздывающего BTC EMA96/480 используем 1h EMA200 самой монеты (htf_dist)
-SM_BOS_N = int(os.getenv("SM_BOS_N_V5", "48"))                             # 48 x 15m = 12ч структурный пробой
-SM_MIN_SCORE = int(os.getenv("SM_MIN_SCORE_V5", "5"))                      # минимум 5/7 факторов для BOS48
-SM_BOS_MIN_RVOL = float(os.getenv("SM_BOS_MIN_RVOL_V5", "1.8"))            # всплеск объёма >= 1.8x
-SM_BOS_MIN_ADX = float(os.getenv("SM_BOS_MIN_ADX_V5", "20.0"))             # сила тренда ADX >= 20
-SM_BOS_MIN_CLV = float(os.getenv("SM_BOS_MIN_CLV_V5", "0.65"))             # сильное закрытие свечи >= 0.65
-SM_BOS_MAX_EXT21 = float(os.getenv("SM_BOS_MAX_EXT21_V5", "0.05"))         # макс. удаление от EMA21 <= 5%
-SM_ENABLE_PULLBACK = os.getenv("SM_ENABLE_PULLBACK_V5", "true").lower() == "true"  # второй сетап: откат к EMA21 в тренде (e21>e50>e200)
+# Параметры входа (1H Donchian 48 + EMA20/50/200 + RVOL >= 1.5 + CLV >= 0.55):
+SM_DON_N = int(os.getenv("SM_DON_N_V6", "48"))                             # пробой 48-часового максимума/минимума
+SM_DON_MIN_RVOL = float(os.getenv("SM_DON_MIN_RVOL_V6", "1.5"))            # всплеск объёма >= 1.5x от средней за 20ч
+SM_DON_MIN_CLV = float(os.getenv("SM_DON_MIN_CLV_V6", "0.55"))             # плотное закрытие свечи >= 0.55
+SM_USE_BTC_REGIME = os.getenv("SM_USE_BTC_REGIME_V6", "false").lower() == "true"
+SM_BOS_N = int(os.getenv("SM_BOS_N_V5", "48"))
+SM_MIN_SCORE = int(os.getenv("SM_MIN_SCORE_V5", "5"))
+SM_BOS_MIN_RVOL = float(os.getenv("SM_BOS_MIN_RVOL_V5", "1.8"))
+SM_BOS_MIN_ADX = float(os.getenv("SM_BOS_MIN_ADX_V5", "20.0"))
+SM_BOS_MIN_CLV = float(os.getenv("SM_BOS_MIN_CLV_V5", "0.65"))
+SM_BOS_MAX_EXT21 = float(os.getenv("SM_BOS_MAX_EXT21_V5", "0.05"))
+SM_ENABLE_PULLBACK = os.getenv("SM_ENABLE_PULLBACK_V5", "true").lower() == "true"
 SM_PB_MIN_RVOL = float(os.getenv("SM_PB_MIN_RVOL_V5", "1.2"))
 SM_PB_MIN_ADX = float(os.getenv("SM_PB_MIN_ADX_V5", "22.0"))
 SM_PB_MIN_CLV = float(os.getenv("SM_PB_MIN_CLV_V5", "0.65"))
 
 SM_MIN_ATR = float(os.getenv("SM_MIN_ATR", "0.008"))
 SM_MAX_ATR = float(os.getenv("SM_MAX_ATR", "0.05"))
-SM_MIN_QV24 = float(os.getenv("SM_MIN_QV24", "1000000"))                   # мин. оборот 24h ($1M)
+SM_MIN_QV24 = float(os.getenv("SM_MIN_QV24_V6", "2000000"))                # мин. оборот 24h ($2M)
 
-# Стоп / Тейк / Замок прибыли / TTL:
-SM_SL_ATR = float(os.getenv("SM_SL_ATR_V5", "2.8"))                        # 2.8 * ATR14
-SM_SL_MIN = float(os.getenv("SM_SL_MIN_V5", "0.02"))                       # мин. 2.0%
-SM_SL_MAX = float(os.getenv("SM_SL_MAX_V5", "0.055"))                      # макс. 5.5%
-SM_TP1_R = float(os.getenv("SM_TP1_R_V5", "3.0"))                          # асимметричный TP = 3.0R (100% позиции)
-SM_BE_TRIGGER_R = float(os.getenv("SM_BE_TRIGGER_R_V5", "1.6"))            # перенос стопа в плюс при достижении +1.6R
-SM_SAFE_LOCK_R = float(os.getenv("SM_SAFE_LOCK_R_V5", "0.25"))             # замок +0.25R (после комиссий чистый плюс)
-SM_SAFE_BUFFER_PCT = float(os.getenv("SM_SAFE_BUFFER_PCT_V5", "0.0020"))   # мин. буфер +0.20% (покрывает комиссии)
-SM_SAFE_FRAC = float(os.getenv("SM_SAFE_FRAC_V5", "0.0"))                  # отключён; используется явный SM_BE_TRIGGER_R
-SM_TTL_HOURS = int(os.getenv("SM_TTL_HOURS_V5", "48"))                     # TTL для SM15 = 48 часов
+# Стоп / Тейк / Замок прибыли / TTL (чистый асимметричный выход SL + TP 4.0R без раннего БУ и без TTL):
+SM_SL_ATR = float(os.getenv("SM_SL_ATR_V6", "2.5"))                        # 2.5 * ATR14 (1H)
+SM_SL_MIN = float(os.getenv("SM_SL_MIN_V6", "0.025"))                      # мин. 2.5%
+SM_SL_MAX = float(os.getenv("SM_SL_MAX_V6", "0.10"))                       # макс. 10.0%
+SM_TP1_R = float(os.getenv("SM_TP1_R_V6", "4.0"))                          # тейк-профит 4.0R (100% позиции)
+SM_BE_TRIGGER_R = float(os.getenv("SM_BE_TRIGGER_R_V6", "99.0"))           # 99.0 = ранний БУ выключен (ухудшал 4М результат)
+SM_SAFE_LOCK_R = float(os.getenv("SM_SAFE_LOCK_R_V6", "0.0"))
+SM_SAFE_BUFFER_PCT = float(os.getenv("SM_SAFE_BUFFER_PCT_V6", "0.0020"))
+SM_SAFE_FRAC = float(os.getenv("SM_SAFE_FRAC_V6", "0.0"))                  # отключён
+SM_TTL_HOURS = int(os.getenv("SM_TTL_HOURS_V6", "0"))                      # 0 = TTL отключён (держим до SL или TP 4.0R)
 
-SM_UNIVERSE = int(os.getenv("SM_UNIVERSE", "600"))                         # 600 = весь список крипто-фьючерсов биржи
-SM_TOP_N = int(os.getenv("SM_TOP_N", "60"))
+SM_UNIVERSE = int(os.getenv("SM_UNIVERSE_V6", "200"))                      # топ-200 ликвидных крипто-перпов биржи
+SM_TOP_N = int(os.getenv("SM_TOP_N_V6", "100"))
 SM_REGIME_DEAD = float(os.getenv("SM_REGIME_DEAD", "0.0"))
-SM_MAX_DRIFT = float(os.getenv("SM_MAX_DRIFT", "0.015"))
+SM_MAX_DRIFT = float(os.getenv("SM_MAX_DRIFT_V6", "0.025"))                # макс. дрифт цены до 2.5% на 1H свече
 SM_LOG_FILE = os.getenv("SM_LOG_FILE", "sm_signals_log.csv")
-SM_ALLOW_TRADFI = os.getenv("SM_ALLOW_TRADFI_V5", "false").lower() == "true"  # false: только чистые крипто-фьючерсы (без акций COHR/ANT и др.)
+SM_ALLOW_TRADFI = os.getenv("SM_ALLOW_TRADFI_V6", "false").lower() == "true"  # false: только чистые крипто-фьючерсы (без акций)
 # При SM_ALLOW_TRADFI=true исключаем только стейблы/фиат/золото/взломанные токены и индексы, а акции и мелочь оставляем
 SM_HARD_EXCLUDED = ((EXCLUDED_TICKERS - TRADFI_EXCLUSION_SET) - {"MEGAUSDT", "CRVUSDT"}) | {"BTCDOMUSDT", "DEFIUSDT"}
 
@@ -473,7 +478,7 @@ SM_STAG_MFE_R = float(os.getenv("SM_STAG_MFE_R", "0.30"))
 # Ключ: переменная GEMINI_API_KEY в Render. Без ключа бот работает по правилам (как раньше).
 # ------------------------------------------------------------------------------
 GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip().strip('"').strip("'")
-GEMINI_GATE_ENABLED = os.getenv("GEMINI_GATE_ENABLED", "false").lower() == "true"
+GEMINI_GATE_ENABLED = os.getenv("GEMINI_GATE_ENABLED_V6", "false").lower() == "true"
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
 GEMINI_FALLBACK_MODELS = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.6-flash,gemini-3.5-flash").strip()   # если основной ID недоступен (404) — пробуем дальше по списку
 GEMINI_MIN_PROB = float(os.getenv("GEMINI_MIN_PROB", "0.52"))   # вход, если p >= порога (безубыток при 1R:1R и комиссиях ~0.52)
@@ -488,7 +493,7 @@ GEMINI_DAILY_CALL_CAP = int(os.getenv("GEMINI_DAILY_CALL_CAP", "100"))   # ст�
 # Как в TG ("они закрывают позицию раньше"). ИИ только ЗАКРЫВАЕТ раньше; стоп/TP1/TTL/сейф остаются как страховка, ИИ их не отодвигает.
 # ИИ недоступен -> ничего не происходит, позиция живёт по правилам. Каждое решение (и HOLD, и CLOSE) пишется в GEMINI_EXIT_LOG_FILE.
 # ------------------------------------------------------------------------------
-GEMINI_EXIT_ENABLED = os.getenv("GEMINI_EXIT_ENABLED", "false").lower() == "true"
+GEMINI_EXIT_ENABLED = os.getenv("GEMINI_EXIT_ENABLED_V6", "false").lower() == "true"
 GEMINI_EXIT_INTERVAL_MIN = int(os.getenv("GEMINI_EXIT_INTERVAL_MIN", "40"))    # как часто ИИ пересматривает открытые позиции (минуты)
 GEMINI_EXIT_MAX_P = float(os.getenv("GEMINI_EXIT_MAX_P", "0.35"))              # закрыть, только если ИИ сказал CLOSE И p(TP1 раньше стопа) <= порога
 GEMINI_EXIT_MIN_AGE_MIN = int(os.getenv("GEMINI_EXIT_MIN_AGE_MIN", "15"))      # не трогать позицию моложе N минут (даём пережить первый ретест)
