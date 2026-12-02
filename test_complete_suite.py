@@ -321,20 +321,23 @@ async def run_suite():
 
     # Проверка параметров SM 1H Don24 + Dual-ML v7 (защищены _V6/_V7 переменными от старых значений в Render)
     assert config.SM_TIMEFRAME == "1h" and config.SM_DON_N == 24 and config.SM_TRADE_24H is True
-    assert config.SM_TP1_R == 4.0 and config.SM_BE_TRIGGER_R == 99.0 and config.SM_TTL_HOURS == 0
+    assert config.SM_TP1_R == 4.0 and abs(config.SM_BE_TRIGGER_R - 1.0) < 1e-6 and abs(config.SM_SAFE_LOCK_R - 0.10) < 1e-6 and config.SM_TTL_HOURS == 0
     assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.080) < 1e-6
     assert abs(config.SM_MAX_NOTIONAL_PCT - 4.0) < 1e-6
     assert config.SM_MAX_SLOTS == 10 and config.SM_MAX_SAME_SIDE == 6 and config.SM_MAX_PER_BAR == 2
     assert config.SM_UNIVERSE == 100 and config.SM_TOP_N == 100
     assert config.SM_ML_V7_ENABLED is True and abs(config.SM_ML_V7_MIN_PROB - 0.22) < 1e-6
     assert config.SM_EXIT_ML_ENABLED is True
+    assert abs(config.SM_EXIT_ML_CUT_R - (-0.15)) < 1e-6 and abs(config.SM_EXIT_ML_MIN_AGE_H - 1.0) < 1e-6
+    assert config.SM_EXIT_ML_INTERVAL_MIN == 15
     from sm_ml_v7 import sm_ml_v7
     from sm_exit_ml_v7 import sm_exit_ml_v7
     _v7_bundle = sm_ml_v7.load()
     _v7_exit_bundle = sm_exit_ml_v7.load()
-    assert _v7_bundle is not None and "xgb" in _v7_bundle and "hgb" in _v7_bundle
-    assert _v7_exit_bundle is not None and "xgb" in _v7_exit_bundle and "hgb" in _v7_exit_bundle
-    print("  ✓ Параметры SM 1H Don24 + Dual-ML v7 (Entry+Exit, TP 4R/7R, риск разгона 8.0%, 24/7, топ-100) подтверждены!")
+    assert _v7_bundle is not None and _v7_bundle.get("format") == "xgb_json_v1" and len(_v7_bundle.get("boosters", [])) == 2
+    assert _v7_exit_bundle is not None and _v7_exit_bundle.get("format") == "xgb_json_v1" and len(_v7_exit_bundle.get("boosters", [])) == 2
+    assert sm_ml_v7.status_summary()[0] is True and sm_exit_ml_v7.status_summary()[0] is True
+    print("  ✓ Параметры SM 1H Don24 + Dual-ML v7 JSON (Entry+Exit 15m/1h, TP 4R/7R, риск разгона 8.0%, 24/7, топ-100) подтверждены!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

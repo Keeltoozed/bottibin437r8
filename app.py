@@ -25,6 +25,12 @@ from binance_client import binance_client
 from scanner import market_scanner
 from obsidian_vault import obsidian_vault
 from ml_engine import ml_engine
+try:
+    from sm_ml_v7 import sm_ml_v7
+    from sm_exit_ml_v7 import sm_exit_ml_v7
+except Exception:
+    sm_ml_v7 = None
+    sm_exit_ml_v7 = None
 
 def fmt_price(val: float) -> str:
     """Точное форматирование цены под любой номинал (от $0.000012 мемов до $90000 BTC)."""
@@ -269,9 +275,15 @@ with st.sidebar:
         st.text(f"Лимит стопов: Отключён (стопов за день: {portfolio.daily_losses_count})")
     _full_mkt = max(getattr(binance_client, "last_full_market_count", 0), getattr(portfolio, "last_universe_count", 0), config.SCAN_TICKERS_LIMIT)
     st.text(f"Радар рынка: 🚀 {_full_mkt} пар → {config.SCAN_TICKERS_LIMIT} в разборе")
-    st.text(f"Модель Groq: {config.GROQ_PRIMARY_MODEL}")
-    has_key = bool(config.GROQ_API_KEY)
-    st.text(f"ИИ Статус: {'🟢 Активен (Groq Cloud)' if has_key else '🟡 Резервный (Institutional)'}")
+    if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_exit_ml_v7 is not None:
+        _, _st_en = sm_ml_v7.status_summary()
+        _, _st_ex = sm_exit_ml_v7.status_summary()
+        st.text(f"Bot #1 Entry-ML: {_st_en}")
+        st.text(f"Bot #2 Exit-ML: {_st_ex}")
+    else:
+        st.text(f"Модель Groq: {config.GROQ_PRIMARY_MODEL}")
+        has_key = bool(config.GROQ_API_KEY)
+        st.text(f"ИИ Статус: {'🟢 Активен (Groq Cloud)' if has_key else '🟡 Резервный (Institutional)'}")
 
     st.divider()
     if st.button(f"🔄 Сбросить портфель к ${config.INITIAL_BALANCE:.2f}"):
@@ -302,7 +314,12 @@ st.title("🚀 Binance Autonomous Groq Trader (Rocket Hunter Engine)")
 last_scan_info = getattr(portfolio, "last_scan_str", "Ожидание...")
 btc_regime_info = getattr(portfolio, "btc_regime_str", "🟡 Анализ Bitcoin...")
 active_mirror_info = binance_client.active_mirror_name.upper()
-st.caption(f"🌍 **Макро-щит (Защита от пролива/выноса BTC):** {btc_regime_info} | 🌐 Биржа: **{active_mirror_info}** | ⏱️ Аптайм сервера: **{format_uptime()}**")
+_ai_badges = ""
+if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_exit_ml_v7 is not None:
+    _ok_en, _txt_en = sm_ml_v7.status_summary()
+    _ok_ex, _txt_ex = sm_exit_ml_v7.status_summary()
+    _ai_badges = f" | 🧠 **Entry-ML:** {'🟢' if _ok_en else '🔴'} **Exit-ML:** {'🟢' if _ok_ex else '🔴'}"
+st.caption(f"🌍 **Макро-щит (Защита от пролива/выноса BTC):** {btc_regime_info} | 🌐 Биржа: **{active_mirror_info}**{_ai_badges} | ⏱️ Аптайм сервера: **{format_uptime()}**")
 st.caption(f"Конвейер Alpha Rocket + SmartMoney FVG: Радар до {config.SCAN_TICKERS_LIMIT} крипто-фьючерсов (+ новые листинги) → 15m MTF + 3H/80м Пробой + BOS/FVG/ADX + Alpha RS vs BTC → ML + Groq AI → Динамический 3-Stage TP1/TP2 + Trail | Режим: {'🧪 Paper Trading' if config.PAPER_TRADING else '⚡ Live Trading'} | Последний скан: {last_scan_info}")
 
 # Оповещение и ручной сброс Circuit Breaker (если включен)
@@ -433,6 +450,20 @@ with tab_pos:
                         portfolio.close_position(sym, pos.get('current_price', 0.0), "Ручное закрытие из интерфейса")
                         st.rerun()
                 st.caption(f"🧠 Логика Groq: {pos.get('groq_reason', 'N/A')}")
+                if pos.get("ml_exit_pred") is not None:
+                    st.caption(
+                        f"🤖 Bot #2 Exit-ML ({pos.get('ml_exit_ts', '')}): "
+                        f"прогноз E={float(pos['ml_exit_pred']):+.2f}R "
+                        f"(при R={float(pos.get('ml_exit_r_now', 0.0)):+.2f}) → {pos.get('ml_exit_verdict', '🛡️ Держим')}"
+                    )
+                elif str((pos.get("exit_plan") or {}).get("profile", "")).startswith("SMART_MONEY_TG"):
+                    _age_m = int(max(0.0, (time.time() - float(pos.get("opened_at", time.time()))) / 60.0))
+                    _min_a = float(getattr(config, "SM_EXIT_ML_MIN_AGE_H", 1.0))
+                    _iv_m = int(getattr(config, "SM_EXIT_ML_INTERVAL_MIN", 15))
+                    if _age_m < int(_min_a * 60):
+                        st.caption(f"🤖 Bot #2 Exit-ML: ждёт {_min_a:.1f}ч возраста (прошло {_age_m}м, проверки каждые {_iv_m}м)")
+                    else:
+                        st.caption(f"🤖 Bot #2 Exit-ML: ожидает плановую 15-мин проверку (прошло {_age_m}м)")
                 st.divider()
 
     # --------------------------------------------------------------------------

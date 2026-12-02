@@ -1,20 +1,19 @@
 """
-Smart Money v7 — Sign-Invariant Quant ML Ensemble (XGBoost + HistGradientBoosting).
+Smart Money v7 — Sign-Invariant Quant ML Ensemble (Pure Native XGBoost JSON).
 
 Обучен на 3-летней истории Binance Futures (2024–2026, ~120 монет, >2.1M 1H-свечей),
-проверен 23-месячным строгим Walk-Forward OOS (2025-01..2026-11):
-  - Don24 без ML: -59% ($100 -> $40.9)
-  - Don24 + v7 Sym-ML (p >= 0.22, риск 1.5%): $100 -> $528.3 (+428%), DD 48.5%, 4/4 полугодий в плюсе!
+сохраняется в нативный кросс-версионный JSON (Dual XGBoost: depthwise + lossguide),
+независимый от версий Python / NumPy / scikit-learn / joblib на Render.
 """
 from __future__ import annotations
 
+import json
 import os
 import pickle
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-import joblib
 import numpy as np
 import pandas as pd
 
@@ -230,42 +229,81 @@ def extract_last_feature_vec(
 
 
 class SmMlV7Ensemble:
-    """Ленивая обёртка для инференса ансамбля XGBoost + HistGradientBoosting (SM v7)."""
+    """Ленивая обёртка для инференса кросс-версионного ансамбля Dual-XGBoost JSON (SM v7)."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._bundle: Optional[Dict[str, Any]] = None
         self._loaded_path: Optional[str] = None
         self._warned_missing = False
+        self.last_error: Optional[str] = None
+        self.loaded_file: Optional[str] = None
 
     def load(self, path: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        target = path or getattr(config, "SM_ML_V7_MODEL_PATH", "models/sm_1h_v7_ensemble.joblib")
+        target = path or getattr(config, "SM_ML_V7_MODEL_PATH", "models/sm_1h_v7_xgb.json")
         if self._bundle is not None and self._loaded_path == target:
             return self._bundle
         with self._lock:
             if self._bundle is not None and self._loaded_path == target:
                 return self._bundle
-            resolved = target if (target and os.path.exists(target)) else (os.path.basename(target) if target and os.path.exists(os.path.basename(target)) else None)
+            resolved = target if (target and os.path.exists(target)) else (
+                os.path.basename(target) if target and os.path.exists(os.path.basename(target)) else None
+            )
             if not resolved:
+                self.last_error = f"Файл не найден: {target}"
+                self.loaded_file = None
                 if not self._warned_missing:
                     self._warned_missing = True
                     print(f"⚠️ [SM-ML v7] Файл модели не найден ({target}) — вход по правилам.", flush=True)
                 return None
             try:
-                bundle = joblib.load(resolved)
-                if not isinstance(bundle, dict) or "xgb" not in bundle or "hgb" not in bundle:
+                import xgboost as xgb
+
+                with open(resolved, "r", encoding="utf-8") as fp:
+                    data = json.load(fp)
+                if not isinstance(data, dict) or data.get("format") != "xgb_json_v1" or not data.get("models"):
+                    self.last_error = f"Неверный формат модели в {resolved}"
+                    self.loaded_file = None
                     return None
-                self._bundle = bundle
+                boosters = []
+                for raw_str in data["models"]:
+                    b = xgb.Booster()
+                    b.load_model(bytearray(raw_str.encode("utf-8")))
+                    boosters.append(b)
+                self._bundle = {
+                    "format": "xgb_json_v1",
+                    "boosters": boosters,
+                    "features": data.get("features", FEAT_NAMES),
+                    "n_samples": data.get("n_samples", "?"),
+                    "base_wr": data.get("base_wr", 0.0),
+                    "don_n": data.get("don_n", 24),
+                    "tp_r": data.get("tp_r", 4.0),
+                    "trained_at": data.get("trained_at", ""),
+                }
                 self._loaded_path = target
+                self.loaded_file = resolved
+                self.last_error = None
                 print(
-                    f"🧠 [SM-ML v7] Загружен 3-летний ансамбль XGB+HGB ({resolved}, "
-                    f"обучен на {bundle.get('n_samples', '?')} сигналах Don{bundle.get('don_n', 24)})",
+                    f"🧠 [SM-ML v7] Загружен 3-летний ансамбль Dual-XGBoost JSON ({resolved}, "
+                    f"{len(boosters)} бустера, обучен на {self._bundle['n_samples']} сигналах Don{self._bundle['don_n']})",
                     flush=True,
                 )
                 return self._bundle
             except Exception as e:
-                print(f"⚠️ [SM-ML v7] Ошибка загрузки модели ({resolved}): {e}", flush=True)
+                self.last_error = f"{type(e).__name__}: {e}"
+                self.loaded_file = None
+                print(f"⚠️ [SM-ML v7] Ошибка загрузки модели ({resolved}): {self.last_error}", flush=True)
                 return None
+
+    def status_summary(self) -> Tuple[bool, str]:
+        """Возвращает (is_ok, человекочитаемый статус для UI)."""
+        if self._bundle is None:
+            self.load()
+        if self._bundle is not None:
+            n_m = len(self._bundle.get("boosters", []))
+            fname = os.path.basename(self.loaded_file or self._loaded_path or "sm_1h_v7_xgb.json")
+            return True, f"🟢 Активен ({fname}, {n_m}x XGB JSON)"
+        return False, f"🔴 Ошибка: {self.last_error or 'модель не загружена'}"
 
     def predict_proba(
         self, df: pd.DataFrame, btc_df: pd.DataFrame, side: int, mkt_breadth: float = 0.5
@@ -276,10 +314,11 @@ class SmMlV7Ensemble:
         vec = extract_last_feature_vec(df, btc_df, side, mkt_breadth)
         if vec is None:
             return None
-        X = vec.reshape(1, -1)
-        p_xgb = float(bundle["xgb"].predict_proba(X)[0, 1])
-        p_hgb = float(bundle["hgb"].predict_proba(X)[0, 1])
-        p = 0.5 * p_xgb + 0.5 * p_hgb
+        import xgboost as xgb
+
+        dm = xgb.DMatrix(vec.reshape(1, -1))
+        preds = [float(b.predict(dm)[0]) for b in bundle["boosters"]]
+        p = float(np.mean(preds))
         return p if np.isfinite(p) else None
 
 
@@ -316,11 +355,10 @@ def _label_outcome(arrs: Dict[str, np.ndarray], idx: int, side: int, tp_r: float
 
 def train_from_cache(
     cache_path: str = "/tmp/binance_3y_1h.pkl",
-    out_path: str = "models/sm_1h_v7_ensemble.joblib",
+    out_path: str = "models/sm_1h_v7_xgb.json",
 ) -> Dict[str, Any]:
-    """Обучает финальный 3-летний ансамбль XGBoost + HistGradientBoosting (2024–2026) и сохраняет на диск."""
+    """Обучает финальный 3-летний ансамбль Dual-XGBoost (depthwise + lossguide, 2024–2026) и сохраняет в кросс-версионный JSON."""
     import xgboost as xgb
-    from sklearn.ensemble import HistGradientBoostingClassifier
 
     t0 = time.time()
     with open(cache_path, "rb") as f:
@@ -380,21 +418,26 @@ def train_from_cache(
     y = np.array(y_rows, dtype=np.int32)
     print(f"🧠 [SM-ML v7] Обучение на {len(y):,} сигналах Don24 (2024–2026), базовая WR={y.mean()*100:.2f}%...", flush=True)
 
-    m_xgb = xgb.XGBClassifier(
+    m_dw = xgb.XGBClassifier(
         n_estimators=250, max_depth=3, learning_rate=0.03, subsample=0.8, colsample_bytree=0.7,
-        min_child_weight=100, reg_lambda=15.0, eval_metric="logloss", n_jobs=4, random_state=42,
+        min_child_weight=100, reg_lambda=15.0, tree_method="hist", eval_metric="logloss", n_jobs=4, random_state=42,
     )
-    m_xgb.fit(X, y)
+    m_dw.fit(X, y)
 
-    m_hgb = HistGradientBoostingClassifier(
-        max_iter=200, max_depth=3, learning_rate=0.03, min_samples_leaf=80, l2_regularization=10.0, random_state=42,
+    m_lg = xgb.XGBClassifier(
+        n_estimators=220, max_depth=0, max_leaves=7, grow_policy="lossguide", tree_method="hist",
+        learning_rate=0.03, subsample=0.8, colsample_bytree=0.75, min_child_weight=80, reg_lambda=12.0,
+        eval_metric="logloss", n_jobs=4, random_state=99,
     )
-    m_hgb.fit(X, y)
+    m_lg.fit(X, y)
 
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     bundle = {
-        "xgb": m_xgb,
-        "hgb": m_hgb,
+        "format": "xgb_json_v1",
+        "models": [
+            bytes(m_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+            bytes(m_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+        ],
         "features": FEAT_NAMES,
         "n_samples": int(len(y)),
         "base_wr": float(y.mean()),
@@ -402,7 +445,8 @@ def train_from_cache(
         "tp_r": 4.0,
         "trained_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
     }
-    joblib.dump(bundle, out_path, compress=3)
+    with open(out_path, "w", encoding="utf-8") as fp:
+        json.dump(bundle, fp, ensure_ascii=False)
     sz_kb = os.path.getsize(out_path) / 1024.0
     print(f"💾 [SM-ML v7] Сохранено в {out_path} ({sz_kb:.1f} КБ) за {time.time()-t0:.1f}с", flush=True)
     return bundle
@@ -414,7 +458,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="SM v7 Quant ML Ensemble")
     parser.add_argument("--train", action="store_true", help="Обучить 3-летнюю модель из /tmp/binance_3y_1h.pkl")
     parser.add_argument("--cache", default="/tmp/binance_3y_1h.pkl")
-    parser.add_argument("--out", default="models/sm_1h_v7_ensemble.joblib")
+    parser.add_argument("--out", default="models/sm_1h_v7_xgb.json")
     args = parser.parse_args()
     if args.train:
         train_from_cache(args.cache, args.out)

@@ -121,12 +121,12 @@ services:
         value: "true"
       - key: SM_ML_V7_MIN_PROB
         value: "0.22"
-      - key: SM_ML_V7_MODEL_PATH
-        value: "models/sm_1h_v7_ensemble.joblib"
+      - key: SM_ML_V7_MODEL_PATH_JSON
+        value: "models/sm_1h_v7_xgb.json"
       - key: SM_EXIT_ML_ENABLED
         value: "true"
-      - key: SM_EXIT_ML_CUT_R
-        value: "-0.20"
+      - key: SM_EXIT_ML_CUT_R_V7B
+        value: "-0.15"
       - key: SM_EXIT_ML_EXTEND_R
         value: "0.15"
       - key: SM_EXIT_ML_EXTEND_TRIGGER_R
@@ -135,10 +135,12 @@ services:
         value: "3.20"
       - key: SM_EXIT_ML_EXTEND_TP_R
         value: "7.0"
-      - key: SM_EXIT_ML_MIN_AGE_H
-        value: "2.0"
-      - key: SM_EXIT_ML_MODEL_PATH
-        value: "models/sm_1h_exit_v7.joblib"
+      - key: SM_EXIT_ML_MIN_AGE_H_V7B
+        value: "1.0"
+      - key: SM_EXIT_ML_INTERVAL_MIN_V7B
+        value: "15"
+      - key: SM_EXIT_ML_MODEL_PATH_JSON
+        value: "models/sm_1h_exit_v7_xgb.json"
       - key: SM_MIN_QV24_V6
         value: "2000000"
       - key: SM_ALLOW_TRADFI_V6
@@ -157,10 +159,10 @@ services:
         value: "0.10"
       - key: SM_TP1_R_V6
         value: "4.0"
-      - key: SM_BE_TRIGGER_R_V6
-        value: "99.0"
-      - key: SM_SAFE_LOCK_R_V6
-        value: "0.0"
+      - key: SM_BE_TRIGGER_R_V7B
+        value: "1.0"
+      - key: SM_SAFE_LOCK_R_V7B
+        value: "0.10"
       - key: SM_TTL_HOURS_V6
         value: "0"
       - key: GEMINI_GATE_ENABLED_V6

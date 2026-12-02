@@ -87,7 +87,9 @@ class SmartMoneyLive:
         self.paused_dd = False
         self.stats = {"scans": 0, "signals": 0, "opened": 0, "errors": 0}
         self._sems: Dict[int, asyncio.Semaphore] = {}
-        self._last_exit_review = 0.0           # время последнего пересмотра позиций ИИ (таймер GEMINI_EXIT_INTERVAL_MIN)
+        self._last_exit_review = 0.0           # время последнего пересмотра позиций Gemini (таймер GEMINI_EXIT_INTERVAL_MIN)
+        self._last_exit_ml_review = 0.0        # время последнего пересмотра позиций Bot #2 Exit-ML (каждые 15 мин)
+        self._last_mkt_breadth = 0.5
         self._kcache: Dict[str, Any] = {}      # sym -> (зеркало, {open_ms: свеча}) — инкрементальная подгрузка баров
 
     def _get_sem(self) -> asyncio.Semaphore:
@@ -465,8 +467,10 @@ class SmartMoneyLive:
                     ab_cnt += 1
                 ab_tot += 1
         mkt_breadth = ab_cnt / max(ab_tot, 1) if ab_tot > 0 else 0.5
+        self._last_mkt_breadth = mkt_breadth
 
         # Bot #2 (Exit-ML v7): сопровождает открытые позиции до открытия новых кандидатов (высвобождая слоты)
+        self._last_exit_ml_review = time.time()
         await self.review_exits_ml_v7(btc, mkt_breadth)
 
         # Очистка старых счётчиков bar_opened (старше 2 баров)
@@ -591,7 +595,7 @@ class SmartMoneyLive:
         if c.get("ai_p") is not None:
             row.update(ai_p=round(c["ai_p"], 2), ai_why=c.get("ai_why", ""))
         elif c.get("ml_p") is not None:
-            row.update(ai_p=round(c["ml_p"], 3), ai_why="SM-ML v7 XGB+HGB")
+            row.update(ai_p=round(c["ml_p"], 3), ai_why="SM-ML v7 Dual-XGB (JSON)")
         skip = None
         bar = int(f["time_s"].values[i])
         cd_bars = int(getattr(config, "SM_COOLDOWN_BARS", 4))
@@ -663,9 +667,10 @@ class SmartMoneyLive:
                 rvol_val = float(c.get("rvol", _fv("rvol")))
                 clv_val = float(c.get("clv", _fv("clv")))
                 ml_tag = f" | ML {c['ml_p']*100:.1f}%" if c.get("ml_p") is not None else ""
+                be_tag = f" | БУ @{safe_r:.1f}R" if safe_r < 90.0 else ""
                 ok = portfolio.open_position(
                     symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
-                    groq_reason=f"1H DON{don_n}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R (риск {config.SM_RISK_PCT*100:.1f}%)"
+                    groq_reason=f"1H DON{don_n}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R{be_tag} (риск {config.SM_RISK_PCT*100:.1f}%)"
                                 + (f" | ИИ p={c['ai_p']:.2f}: {c.get('ai_why', '')}" if c.get("ai_p") is not None else ""),
                     leverage=config.SM_LEVERAGE, atr_pct=c["atr"],
                     risk_usd=round(margin * config.SM_LEVERAGE * sl_pct, 3), exit_plan=plan)
@@ -688,7 +693,7 @@ class SmartMoneyLive:
             "decision": dec_lbl,
             "confidence": ml_v,
             "ml_prob": round(ml_v * 100.0, 1) if ml_v > 0 else None,
-            "model": "SM-ML v7 XGB+HGB",
+            "model": "SM-ML v7 Dual-XGB (JSON)",
             "surge": round(float(c.get("rvol", _fv("rvol"))), 2),
             "pullback": 0.0,
             "reason": f"1H Don{int(getattr(config, 'SM_DON_N', 24))} | " + ("Вход открыт" if skip is None else f"Пропуск: {skip}"),
@@ -801,15 +806,15 @@ class SmartMoneyLive:
                                 stop_r=round(it["stop_r"], 2), safe=int(it["safe"]), ai_p=round(r["p"], 2), ai_action=r["a"], ai_why=r["w"], closed=did))
         print(f"🤖 [SM-EXIT] ИИ пересмотрел {len(items)} позиций, закрыто досрочно {closed_n} (порог p<={config.GEMINI_EXIT_MAX_P})", flush=True)
 
-    async def review_exits_ml_v7(self, btc: pd.DataFrame, mkt_breadth: float = 0.5):
-        """Bot #2 (Exit-ML v7): раз в час оценивает каждую открытую сделку — режет безнадёжные убытки и тянет ракеты до 7R."""
-        if BAR != 3600 or not getattr(config, "SM_EXIT_ML_ENABLED", True) or not portfolio.open_positions:
+    async def review_exits_ml_v7(self, btc: Optional[pd.DataFrame], mkt_breadth: float = 0.5):
+        """Bot #2 (Exit-ML v7): каждые 15 мин оценивает открытые сделки — режет безнадёжные убытки и тянет ракеты до 7R."""
+        if BAR != 3600 or not getattr(config, "SM_EXIT_ML_ENABLED", True) or not portfolio.open_positions or btc is None:
             return
         if sm_exit_ml_v7.load() is None:
             return
         now = time.time()
-        min_age_h = float(getattr(config, "SM_EXIT_ML_MIN_AGE_H", 2.0))
-        cut_thr = float(getattr(config, "SM_EXIT_ML_CUT_R", -0.20))
+        min_age_h = float(getattr(config, "SM_EXIT_ML_MIN_AGE_H", 1.0))
+        cut_thr = float(getattr(config, "SM_EXIT_ML_CUT_R", -0.15))
         ext_trig_r = float(getattr(config, "SM_EXIT_ML_EXTEND_TRIGGER_R", 3.50))
         ext_min_gain = float(getattr(config, "SM_EXIT_ML_EXTEND_R", 0.15))
         ext_lock_r = float(getattr(config, "SM_EXIT_ML_EXTEND_LOCK_R", 3.20))
@@ -818,6 +823,7 @@ class SmartMoneyLive:
         checked = 0
         cut_n = 0
         ext_n = 0
+        need_save = False
         for sym, pos in list(portfolio.open_positions.items()):
             ep = pos.get("exit_plan") or {}
             if not str(ep.get("profile", "")).startswith("SMART_MONEY_TG"):
@@ -844,11 +850,16 @@ class SmartMoneyLive:
             mfe_r = max(0.0, (hi - entry) / risk_dist) if sg > 0 else max(0.0, (entry - lo) / risk_dist)
             mae_r = -max(0.0, (entry - lo) / risk_dist) if sg > 0 else -max(0.0, (hi - entry) / risk_dist)
 
-            rh = cur_pos.setdefault("ml_r_hist", [])
-            rh.append(float(r_now))
-            if len(rh) > 8:
-                del rh[:-8]
-            r_vel3 = r_now - (rh[-4] if len(rh) >= 4 else 0.0)
+            rh = cur_pos.setdefault("ml_r_ts_hist", [])
+            rh.append([float(now), float(r_now)])
+            if len(rh) > 40:
+                del rh[:-40]
+            r_ref = 0.0
+            if age_h >= 3.5:
+                for ts_item in rh:
+                    if now - float(ts_item[0]) >= 10500.0:
+                        r_ref = float(ts_item[1])
+            r_vel3 = r_now - r_ref
 
             pred_gain = await asyncio.to_thread(
                 sm_exit_ml_v7.predict_hold_gain,
@@ -862,7 +873,15 @@ class SmartMoneyLive:
             if cur_pos is None or cur_pos.get("id") != pos_id:
                 continue
 
-            if r_now < 0.0 and pred_gain < cut_thr:
+            will_cut = (r_now < 0.0 and pred_gain < cut_thr)
+            will_ext = (not cur_pos.get("ml_extended")) and r_now >= ext_trig_r and pred_gain > ext_min_gain
+            cur_pos["ml_exit_pred"] = round(float(pred_gain), 3)
+            cur_pos["ml_exit_ts"] = time.strftime("%H:%M:%S")
+            cur_pos["ml_exit_r_now"] = round(float(r_now), 2)
+            cur_pos["ml_exit_verdict"] = "✂️ Срез" if will_cut else ("🚀 Продление 7R" if will_ext else "🛡️ Держим")
+            need_save = True
+
+            if will_cut:
                 portfolio.close_position(
                     sym, cur_px,
                     reason=f"🤖 Exit-ML срез ({r_now:+.2f}R, E={pred_gain:+.2f}R)",
@@ -870,7 +889,7 @@ class SmartMoneyLive:
                 )
                 cut_n += 1
                 self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
-            elif (not cur_pos.get("ml_extended")) and r_now >= ext_trig_r and pred_gain > ext_min_gain:
+            elif will_ext:
                 new_sl = config.round_price(entry + sg * risk_dist * ext_lock_r)
                 old_sl = float(cur_pos["wick_sl"])
                 if (sg > 0 and new_sl > old_sl) or (sg < 0 and new_sl < old_sl):
@@ -882,13 +901,32 @@ class SmartMoneyLive:
                     cur_pos["exit_plan"]["tp1_r"] = ext_tp_r
                 cur_pos.setdefault("partial_notes", []).append(f"🚀 Exit-ML({ext_tp_r:.0f}R, lock +{ext_lock_r:.1f}R)")
                 portfolio.save()
+                need_save = False
                 ext_n += 1
                 print(
                     f"🚀 [SM-EXIT ML v7] {sym} продлён до {ext_tp_r:.0f}R (замок SL +{ext_lock_r:.1f}R={cur_pos['wick_sl']}, E={pred_gain:+.2f}R)",
                     flush=True,
                 )
+        if need_save:
+            portfolio.save()
         if checked > 0:
             print(f"🤖 [SM-EXIT ML v7] проверено {checked} позиций | срезано {cut_n} | продлено до {ext_tp_r:.0f}R: {ext_n}", flush=True)
+
+    async def maybe_review_exits_ml_v7(self):
+        """Каждые SM_EXIT_ML_INTERVAL_MIN минут (15м) проверяет открытые сделки через Bot #2 Exit-ML на живой цене."""
+        if BAR != 3600 or not getattr(config, "SM_EXIT_ML_ENABLED", True) or not portfolio.open_positions:
+            return
+        now = time.time()
+        interval_sec = max(60, int(getattr(config, "SM_EXIT_ML_INTERVAL_MIN", 15)) * 60)
+        if now - self._last_exit_ml_review < interval_sec:
+            return
+        self._last_exit_ml_review = now
+        try:
+            btc = await self._klines("BTCUSDT")
+            await self.review_exits_ml_v7(btc, self._last_mkt_breadth)
+        except Exception as e:
+            self.stats["errors"] += 1
+            print(f"⚠️ [SM-EXIT ML v7] ошибка пересмотра: {type(e).__name__}: {e}", flush=True)
 
     async def maybe_review_exits(self):
         """Запускает ИИ-пересмотр позиций не чаще, чем раз в GEMINI_EXIT_INTERVAL_MIN минут. Ошибки ИИ-выхода не должны ронять цикл сканера."""
@@ -911,6 +949,11 @@ class SmartMoneyLive:
             print("🛑 [SM] PAPER_TRADING=false и SM_ALLOW_LIVE не включён — движок НЕ запущен (стратегия не доказана).", flush=True)
             return
         self.is_running = True
+        if BAR == 3600:
+            if getattr(config, "SM_ML_V7_ENABLED", True):
+                sm_ml_v7.load()
+            if getattr(config, "SM_EXIT_ML_ENABLED", True):
+                sm_exit_ml_v7.load()
         size_txt = (f"риск {config.SM_RISK_PCT*100:.1f}%/стоп (потолок {config.SM_MAX_NOTIONAL_PCT*100:.0f}%)"
                     if config.SM_NOTIONAL_USDT <= 0 else f"${config.SM_NOTIONAL_USDT:.0f}/сделка")
         ttl_txt = "выкл" if config.SM_TTL_HOURS <= 0 else f"{config.SM_TTL_HOURS}ч"
@@ -926,6 +969,7 @@ class SmartMoneyLive:
                 if self.last_bar != cur_bar and now >= cur_bar + 6:
                     self.last_bar = cur_bar
                     await self.scan_once()
+                await self.maybe_review_exits_ml_v7()
                 await self.maybe_review_exits()        # 24/7 по своему таймеру (раз в 40 мин), независимо от окна входов 08-24
                 await asyncio.sleep(max(2.0, min(30.0, nxt - time.time())))
             except Exception as e:

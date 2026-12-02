@@ -419,19 +419,20 @@ SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP_V6", "0.0"))              # 0.0
 SM_DON_N = int(os.getenv("SM_DON_N_V7", "24"))                             # пробой 24-часового максимума/минимума
 SM_DON_MIN_RVOL = float(os.getenv("SM_DON_MIN_RVOL_V6", "1.5"))            # всплеск объёма >= 1.5x от средней за 20ч
 SM_DON_MIN_CLV = float(os.getenv("SM_DON_MIN_CLV_V6", "0.55"))             # плотное закрытие свечи >= 0.55
-SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot #1: 3-летний ансамбль XGB+HGB на 38 признаках
+SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot #1: 3-летний Dual-XGBoost JSON на 38 признаках
 SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB", "0.22"))          # порог вероятности TP 4.0R (отсекает ложные пробои)
-SM_ML_V7_MODEL_PATH = os.getenv("SM_ML_V7_MODEL_PATH", "models/sm_1h_v7_ensemble.joblib")
+SM_ML_V7_MODEL_PATH = os.getenv("SM_ML_V7_MODEL_PATH_JSON", "models/sm_1h_v7_xgb.json")
 
-# Bot #2: Exit-ML v7 (XGBRegressor + HistGradientBoostingRegressor на 500k снимках сделок):
+# Bot #2: Exit-ML v7 (Dual-XGBoost JSON на 3-летних снимках сделок):
 SM_EXIT_ML_ENABLED = os.getenv("SM_EXIT_ML_ENABLED", "true").lower() == "true"
-SM_EXIT_ML_CUT_R = float(os.getenv("SM_EXIT_ML_CUT_R", "-0.20"))                 # резать минус до полного SL, если E[gain] < -0.20R
+SM_EXIT_ML_CUT_R = float(os.getenv("SM_EXIT_ML_CUT_R_V7B", "-0.15"))            # резать минус до полного SL, если E[gain] < -0.15R
 SM_EXIT_ML_EXTEND_R = float(os.getenv("SM_EXIT_ML_EXTEND_R", "0.15"))            # тянуть до 7R, если E[gain] > +0.15R
 SM_EXIT_ML_EXTEND_TRIGGER_R = float(os.getenv("SM_EXIT_ML_EXTEND_TRIGGER_R", "3.50"))
 SM_EXIT_ML_EXTEND_LOCK_R = float(os.getenv("SM_EXIT_ML_EXTEND_LOCK_R", "3.20"))  # замок профита +3.2R при продлении
 SM_EXIT_ML_EXTEND_TP_R = float(os.getenv("SM_EXIT_ML_EXTEND_TP_R", "7.0"))       # новая цель ранера +7.0R
-SM_EXIT_ML_MIN_AGE_H = float(os.getenv("SM_EXIT_ML_MIN_AGE_H", "2.0"))           # не трогаем сделки моложе 2ч
-SM_EXIT_ML_MODEL_PATH = os.getenv("SM_EXIT_ML_MODEL_PATH", "models/sm_1h_exit_v7.joblib")
+SM_EXIT_ML_MIN_AGE_H = float(os.getenv("SM_EXIT_ML_MIN_AGE_H_V7B", "1.0"))       # проверяем сделки начиная с 1ч возраста
+SM_EXIT_ML_INTERVAL_MIN = int(os.getenv("SM_EXIT_ML_INTERVAL_MIN_V7B", "15"))    # пересмотр каждые 15 мин на свежей цене
+SM_EXIT_ML_MODEL_PATH = os.getenv("SM_EXIT_ML_MODEL_PATH_JSON", "models/sm_1h_exit_v7_xgb.json")
 SM_USE_BTC_REGIME = os.getenv("SM_USE_BTC_REGIME_V6", "false").lower() == "true"
 SM_BOS_N = int(os.getenv("SM_BOS_N_V5", "48"))
 SM_MIN_SCORE = int(os.getenv("SM_MIN_SCORE_V5", "5"))
@@ -453,8 +454,8 @@ SM_SL_ATR = float(os.getenv("SM_SL_ATR_V6", "2.5"))                        # 2.5
 SM_SL_MIN = float(os.getenv("SM_SL_MIN_V6", "0.025"))                      # мин. 2.5%
 SM_SL_MAX = float(os.getenv("SM_SL_MAX_V6", "0.10"))                       # макс. 10.0%
 SM_TP1_R = float(os.getenv("SM_TP1_R_V6", "4.0"))                          # тейк-профит 4.0R (100% позиции)
-SM_BE_TRIGGER_R = float(os.getenv("SM_BE_TRIGGER_R_V6", "99.0"))           # 99.0 = ранний БУ выключен (ухудшал 4М результат)
-SM_SAFE_LOCK_R = float(os.getenv("SM_SAFE_LOCK_R_V6", "0.0"))
+SM_BE_TRIGGER_R = float(os.getenv("SM_BE_TRIGGER_R_V7B", "1.0"))           # +1.0R -> перенос стопа в чистый плюс (+0.10R); на 23м OOS x2.5 к прибыли и -11.7% к просадке
+SM_SAFE_LOCK_R = float(os.getenv("SM_SAFE_LOCK_R_V7B", "0.10"))            # замок стопа на +0.10R (покрывает комиссии с запасом)
 SM_SAFE_BUFFER_PCT = float(os.getenv("SM_SAFE_BUFFER_PCT_V6", "0.0020"))
 SM_SAFE_FRAC = float(os.getenv("SM_SAFE_FRAC_V6", "0.0"))                  # отключён
 SM_TTL_HOURS = int(os.getenv("SM_TTL_HOURS_V6", "0"))                      # 0 = TTL отключён (держим до SL или TP 4.0R)

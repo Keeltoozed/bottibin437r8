@@ -1,21 +1,21 @@
 """
-Smart Money v7 Bot #2 — Exit-ML Ensemble (XGBRegressor + HistGradientBoostingRegressor).
+Smart Money v7 Bot #2 — Exit-ML Ensemble (Pure Native XGBoost JSON).
 
-Обучен на ~500,000 снимков открытых позиций за 3 года Binance Futures (2024–2026):
+Обучен на >600,000 снимков открытых позиций за 3 года Binance Futures (2024–2026):
 предсказывает ожидаемый остаточный прирост E[R_final - R_now] для живой позиции.
 Помогает в двух сценариях:
-  1) Если сделка в минусе (r_now < 0) и E < -0.20R — закрывает безнадёжную позу до полного стопа (+92% к прибыли на 23м WF!).
+  1) Если сделка в минусе (r_now < 0) и E < -0.15R — закрывает безнадёжную позу до полного стопа.
   2) Если ракета дошла до >= +3.5R и E > +0.15R — ставит замок +3.2R и продлевает тейк до +7.0R!
 """
 from __future__ import annotations
 
+import json
 import os
 import pickle
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-import joblib
 import numpy as np
 import pandas as pd
 
@@ -100,42 +100,79 @@ def extract_live_exit_vec(
 
 
 class SmExitMlV7:
-    """Ленивый инференс второго ИИ-бота сопровождения сделок (Exit-ML v7)."""
+    """Ленивый инференс второго ИИ-бота сопровождения сделок (Dual-XGBoost JSON Exit-ML v7)."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._bundle: Optional[Dict[str, Any]] = None
         self._loaded_path: Optional[str] = None
         self._warned_missing = False
+        self.last_error: Optional[str] = None
+        self.loaded_file: Optional[str] = None
 
     def load(self, path: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        target = path or getattr(config, "SM_EXIT_ML_MODEL_PATH", "models/sm_1h_exit_v7.joblib")
+        target = path or getattr(config, "SM_EXIT_ML_MODEL_PATH", "models/sm_1h_exit_v7_xgb.json")
         if self._bundle is not None and self._loaded_path == target:
             return self._bundle
         with self._lock:
             if self._bundle is not None and self._loaded_path == target:
                 return self._bundle
-            resolved = target if (target and os.path.exists(target)) else (os.path.basename(target) if target and os.path.exists(os.path.basename(target)) else None)
+            resolved = target if (target and os.path.exists(target)) else (
+                os.path.basename(target) if target and os.path.exists(os.path.basename(target)) else None
+            )
             if not resolved:
+                self.last_error = f"Файл не найден: {target}"
+                self.loaded_file = None
                 if not self._warned_missing:
                     self._warned_missing = True
                     print(f"⚠️ [SM-EXIT ML v7] Файл модели не найден ({target}) — сопровождение по SL/TP.", flush=True)
                 return None
             try:
-                bundle = joblib.load(resolved)
-                if not isinstance(bundle, dict) or "xgb" not in bundle or "hgb" not in bundle:
+                import xgboost as xgb
+
+                with open(resolved, "r", encoding="utf-8") as fp:
+                    data = json.load(fp)
+                if not isinstance(data, dict) or data.get("format") != "xgb_json_v1" or not data.get("models"):
+                    self.last_error = f"Неверный формат модели в {resolved}"
+                    self.loaded_file = None
                     return None
-                self._bundle = bundle
+                boosters = []
+                for raw_str in data["models"]:
+                    b = xgb.Booster()
+                    b.load_model(bytearray(raw_str.encode("utf-8")))
+                    boosters.append(b)
+                self._bundle = {
+                    "format": "xgb_json_v1",
+                    "boosters": boosters,
+                    "features": data.get("features", EXIT_FEAT_NAMES),
+                    "n_snapshots": data.get("n_snapshots", "?"),
+                    "n_trades": data.get("n_trades", "?"),
+                    "trained_at": data.get("trained_at", ""),
+                }
                 self._loaded_path = target
+                self.loaded_file = resolved
+                self.last_error = None
                 print(
-                    f"🤖 [SM-EXIT ML v7] Загружен 3-летний ансамбль сопровождения ({resolved}, "
-                    f"{bundle.get('n_snapshots', '?')} снимков сделок)",
+                    f"🤖 [SM-EXIT ML v7] Загружен 3-летний ансамбль сопровождения Dual-XGBoost JSON ({resolved}, "
+                    f"{len(boosters)} бустера, {self._bundle['n_snapshots']} снимков сделок)",
                     flush=True,
                 )
                 return self._bundle
             except Exception as e:
-                print(f"⚠️ [SM-EXIT ML v7] Ошибка загрузки ({resolved}): {e}", flush=True)
+                self.last_error = f"{type(e).__name__}: {e}"
+                self.loaded_file = None
+                print(f"⚠️ [SM-EXIT ML v7] Ошибка загрузки ({resolved}): {self.last_error}", flush=True)
                 return None
+
+    def status_summary(self) -> Tuple[bool, str]:
+        """Возвращает (is_ok, человекочитаемый статус для UI)."""
+        if self._bundle is None:
+            self.load()
+        if self._bundle is not None:
+            n_m = len(self._bundle.get("boosters", []))
+            fname = os.path.basename(self.loaded_file or self._loaded_path or "sm_1h_exit_v7_xgb.json")
+            return True, f"🟢 Активен ({fname}, {n_m}x XGB JSON)"
+        return False, f"🔴 Ошибка: {self.last_error or 'модель не загружена'}"
 
     def predict_hold_gain(
         self,
@@ -150,7 +187,7 @@ class SmExitMlV7:
         r_vel3: float,
         sl_pct: float,
     ) -> Optional[float]:
-        """Предсказывает E[R_final - R_now]. Отрицательное < -0.20R -> резать; > +0.15R у тейка -> тянуть 7R."""
+        """Предсказывает E[R_final - R_now]. Отрицательное < -0.15R -> резать; > +0.15R у тейка -> тянуть 7R."""
         bundle = self.load()
         if bundle is None:
             return None
@@ -159,10 +196,11 @@ class SmExitMlV7:
         )
         if vec is None:
             return None
-        X = vec.reshape(1, -1)
-        p_xgb = float(bundle["xgb"].predict(X)[0])
-        p_hgb = float(bundle["hgb"].predict(X)[0])
-        pred = 0.5 * p_xgb + 0.5 * p_hgb
+        import xgboost as xgb
+
+        dm = xgb.DMatrix(vec.reshape(1, -1))
+        preds = [float(b.predict(dm)[0]) for b in bundle["boosters"]]
+        pred = float(np.mean(preds))
         return pred if np.isfinite(pred) else None
 
 
@@ -171,11 +209,10 @@ sm_exit_ml_v7 = SmExitMlV7()
 
 def train_exit_model(
     cache_path: str = "/tmp/binance_3y_1h.pkl",
-    out_path: str = "models/sm_1h_exit_v7.joblib",
+    out_path: str = "models/sm_1h_exit_v7_xgb.json",
 ) -> Dict[str, Any]:
-    """Обучает финального Exit-ML бота на снимках всех сделок 2024–2026."""
+    """Обучает финального Exit-ML бота (Dual-XGBoost JSON) на снимках всех сделок 2024–2026."""
     import xgboost as xgb
-    from sklearn.ensemble import HistGradientBoostingRegressor
 
     t0 = time.time()
     with open(cache_path, "rb") as f:
@@ -260,7 +297,7 @@ def train_exit_model(
                 mae = min(mae, r_lo)
                 r_hist.append(r_now)
                 age = j - i
-                if age % 3 == 0 or (r_now >= 1.0 and age % 2 == 0):
+                if age in (1, 2) or age % 3 == 0 or (r_now >= 1.0 and age % 2 == 0):
                     r_vel3 = r_now - (r_hist[-4] if len(r_hist) >= 4 else 0.0)
                     mb = mkt_breadth.get(int(ts[j]), 0.5)
                     X_rows.append(build_exit_feature_vec(a, j, side, mb, r_now, mfe, mae, age, r_vel3, sl_pct))
@@ -270,27 +307,33 @@ def train_exit_model(
     y = np.array(y_rows, dtype=np.float32)
     print(f"🤖 [SM-EXIT ML v7] Обучение на {len(y):,} снимках позиций из {n_trades:,} сделок (2024–2026)...", flush=True)
 
-    em_xgb = xgb.XGBRegressor(
+    em_dw = xgb.XGBRegressor(
         n_estimators=200, max_depth=3, learning_rate=0.03, subsample=0.7, colsample_bytree=0.7,
-        min_child_weight=150, reg_lambda=20.0, n_jobs=4, random_state=42,
+        min_child_weight=150, reg_lambda=20.0, tree_method="hist", n_jobs=4, random_state=42,
     )
-    em_xgb.fit(X, y)
+    em_dw.fit(X, y)
 
-    em_hgb = HistGradientBoostingRegressor(
-        max_iter=150, max_depth=3, learning_rate=0.03, min_samples_leaf=120, l2_regularization=15.0, random_state=42,
+    em_lg = xgb.XGBRegressor(
+        n_estimators=180, max_depth=0, max_leaves=7, grow_policy="lossguide", tree_method="hist",
+        learning_rate=0.03, subsample=0.7, colsample_bytree=0.7, min_child_weight=150, reg_lambda=20.0,
+        n_jobs=4, random_state=99,
     )
-    em_hgb.fit(X, y)
+    em_lg.fit(X, y)
 
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     bundle = {
-        "xgb": em_xgb,
-        "hgb": em_hgb,
+        "format": "xgb_json_v1",
+        "models": [
+            bytes(em_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+            bytes(em_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+        ],
         "features": EXIT_FEAT_NAMES,
         "n_snapshots": int(len(y)),
         "n_trades": int(n_trades),
         "trained_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
     }
-    joblib.dump(bundle, out_path, compress=3)
+    with open(out_path, "w", encoding="utf-8") as fp:
+        json.dump(bundle, fp, ensure_ascii=False)
     sz_kb = os.path.getsize(out_path) / 1024.0
     print(f"💾 [SM-EXIT ML v7] Сохранено в {out_path} ({sz_kb:.1f} КБ) за {time.time()-t0:.1f}с", flush=True)
     return bundle
@@ -302,7 +345,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="SM v7 Bot #2 Exit-ML Ensemble")
     parser.add_argument("--train", action="store_true", help="Обучить 3-летнюю модель сопровождения")
     parser.add_argument("--cache", default="/tmp/binance_3y_1h.pkl")
-    parser.add_argument("--out", default="models/sm_1h_exit_v7.joblib")
+    parser.add_argument("--out", default="models/sm_1h_exit_v7_xgb.json")
     args = parser.parse_args()
     if args.train:
         train_exit_model(args.cache, args.out)
