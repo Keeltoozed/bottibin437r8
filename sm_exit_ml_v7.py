@@ -128,7 +128,7 @@ class SmExitMlV7:
 
                 with open(resolved, "r", encoding="utf-8") as fp:
                     data = json.load(fp)
-                if not isinstance(data, dict) or data.get("format") != "xgb_json_v1" or not data.get("models"):
+                if not isinstance(data, dict) or data.get("format") not in ("xgb_json_v1", "xgb_json_v2") or not data.get("models"):
                     self.last_error = f"Неверный формат модели в {resolved}"
                     self.loaded_file = None
                     return None
@@ -142,11 +142,18 @@ class SmExitMlV7:
                     b = xgb.Booster()
                     b.load_model(bytearray(raw_str.encode("utf-8")))
                     boosters.append(b)
+                peak_boosters = []
+                for raw_str in data.get("peak_models", []):
+                    b = xgb.Booster()
+                    b.load_model(bytearray(raw_str.encode("utf-8")))
+                    peak_boosters.append(b)
                 self._bundle = {
-                    "format": "xgb_json_v1",
+                    "format": data.get("format", "xgb_json_v1"),
                     "boosters": boosters,
+                    "peak_boosters": peak_boosters,
                     "features": data.get("features", EXIT_FEAT_NAMES),
                     "n_snapshots": data.get("n_snapshots", "?"),
+                    "n_win_snapshots": data.get("n_win_snapshots", 0),
                     "n_trades": data.get("n_trades", "?"),
                     "trained_at": data.get("trained_at", ""),
                 }
@@ -155,7 +162,7 @@ class SmExitMlV7:
                 self.last_error = None
                 print(
                     f"🤖 [SM-EXIT ML v7] Загружен 3-летний ансамбль сопровождения Dual-XGBoost JSON ({resolved}, "
-                    f"{len(boosters)} бустера, {self._bundle['n_snapshots']} снимков сделок)",
+                    f"loss={len(boosters)}/{self._bundle['n_snapshots']}, peak={len(peak_boosters)}/{self._bundle['n_win_snapshots']})",
                     flush=True,
                 )
                 return self._bundle
@@ -171,9 +178,43 @@ class SmExitMlV7:
             self.load()
         if self._bundle is not None:
             n_m = len(self._bundle.get("boosters", []))
+            n_p = len(self._bundle.get("peak_boosters", []))
             fname = os.path.basename(self.loaded_file or self._loaded_path or "sm_1h_exit_v7_xgb.json")
-            return True, f"🟢 Активен ({fname}, {n_m}x XGB JSON)"
+            mode_lbl = "Loss+Peak XGB JSON" if n_p > 0 else f"{n_m}x XGB JSON"
+            return True, f"🟢 Активен ({fname}, {mode_lbl})"
         return False, f"🔴 Ошибка: {self.last_error or 'модель не загружена'}"
+
+    def _predict_boosters(
+        self,
+        bundle_key: str,
+        df: pd.DataFrame,
+        btc_df: pd.DataFrame,
+        side: int,
+        mkt_breadth: float,
+        r_now: float,
+        mfe_r: float,
+        mae_r: float,
+        age_h: float,
+        r_vel3: float,
+        sl_pct: float,
+    ) -> Optional[float]:
+        bundle = self.load()
+        if bundle is None:
+            return None
+        boosters = bundle.get(bundle_key) or []
+        if not boosters:
+            return None
+        vec = extract_live_exit_vec(
+            df, btc_df, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct
+        )
+        if vec is None:
+            return None
+        import xgboost as xgb
+
+        dm = xgb.DMatrix(vec.reshape(1, -1))
+        preds = [float(b.predict(dm)[0]) for b in boosters]
+        pred = float(np.mean(preds))
+        return pred if np.isfinite(pred) else None
 
     def predict_hold_gain(
         self,
@@ -188,21 +229,28 @@ class SmExitMlV7:
         r_vel3: float,
         sl_pct: float,
     ) -> Optional[float]:
-        """Предсказывает E[R_final - R_now]. Отрицательное < -0.15R -> резать; > +0.15R у тейка -> тянуть 7R."""
-        bundle = self.load()
-        if bundle is None:
-            return None
-        vec = extract_live_exit_vec(
-            df, btc_df, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct
+        """Предсказывает E[R_final - R_now]. Отрицательное при r_now < 0 -> резать."""
+        return self._predict_boosters(
+            "boosters", df, btc_df, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct
         )
-        if vec is None:
-            return None
-        import xgboost as xgb
 
-        dm = xgb.DMatrix(vec.reshape(1, -1))
-        preds = [float(b.predict(dm)[0]) for b in bundle["boosters"]]
-        pred = float(np.mean(preds))
-        return pred if np.isfinite(pred) else None
+    def predict_tp_prob(
+        self,
+        df: pd.DataFrame,
+        btc_df: pd.DataFrame,
+        side: int,
+        mkt_breadth: float,
+        r_now: float,
+        mfe_r: float,
+        mae_r: float,
+        age_h: float,
+        r_vel3: float,
+        sl_pct: float,
+    ) -> Optional[float]:
+        """Предсказывает вероятность P(дойти до TP 4R раньше отката к БУ +0.25R)."""
+        return self._predict_boosters(
+            "peak_boosters", df, btc_df, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct
+        )
 
 
 sm_exit_ml_v7 = SmExitMlV7()
@@ -240,8 +288,10 @@ def train_exit_model(
 
     mkt_breadth = {t: v[0] / max(v[1], 1) for t, v in cs_above50.items()}
 
-    X_rows: List[np.ndarray] = []
-    y_rows: List[float] = []
+    X_loss_rows: List[np.ndarray] = []
+    y_loss_rows: List[float] = []
+    X_win_rows: List[np.ndarray] = []
+    y_win_rows: List[int] = []
     n_trades = 0
     for sym, a in coins_arrs.items():
         ts = a["ts"]
@@ -267,69 +317,99 @@ def train_exit_model(
             entry = float(O[i + 1]) * (1.0 + side * 0.0003)
             sl_pct = float(np.clip(2.5 * atr, 0.025, 0.10))
             sl = entry * (1.0 - side * sl_pct)
+            be_sl = entry * (1.0 + side * sl_pct * 0.25)
             tp4 = entry * (1.0 + side * sl_pct * 4.0)
             end = min(n, i + 241)
-            ex_j = end - 1
-            r_fin = (side * (float(C[ex_j]) / entry - 1.0) - 0.0012) / sl_pct
-            for j in range(i + 1, end):
-                if (L[j] <= sl) if side > 0 else (H[j] >= sl):
-                    ex_j = j
-                    fill = (min(float(O[j]), sl) * 0.9995) if side > 0 else (max(float(O[j]), sl) * 1.0005)
-                    r_fin = (side * (fill / entry - 1.0) - 0.0012) / sl_pct
-                    break
-                if (H[j] >= tp4) if side > 0 else (L[j] <= tp4):
-                    ex_j = j
-                    r_fin = (4.0 * sl_pct - 0.0012) / sl_pct
-                    break
-
-            n_trades += 1
-            if n_trades % 2 != 0:
-                continue
-
+            cur_sl = sl
             mfe = 0.0
             mae = 0.0
             r_hist: List[float] = []
-            for j in range(i + 1, ex_j):
+            bar_states: List[Tuple[int, float, float, float, int, float]] = []
+            hit_tp = 0
+            r_fin = (side * (float(C[end - 1]) / entry - 1.0) - 0.0012) / sl_pct
+            for j in range(i + 1, end):
                 hj, lj, cj = float(H[j]), float(L[j]), float(C[j])
+                if (lj <= cur_sl) if side > 0 else (hj >= cur_sl):
+                    fill = (min(float(O[j]), cur_sl) * 0.9995) if side > 0 else (max(float(O[j]), cur_sl) * 1.0005)
+                    r_fin = (side * (fill / entry - 1.0) - 0.0012) / sl_pct
+                    hit_tp = 0
+                    break
+                if (hj >= tp4) if side > 0 else (lj <= tp4):
+                    r_fin = (4.0 * sl_pct - 0.0012) / sl_pct
+                    hit_tp = 1
+                    break
                 r_hi = side * ((hj if side > 0 else lj) / entry - 1.0) / sl_pct
                 r_lo = side * ((lj if side > 0 else hj) / entry - 1.0) / sl_pct
                 r_now = side * (cj / entry - 1.0) / sl_pct
                 mfe = max(mfe, r_hi)
                 mae = min(mae, r_lo)
+                if mfe >= 1.0:
+                    cur_sl = be_sl
                 r_hist.append(r_now)
                 age = j - i
-                if age in (1, 2) or age % 3 == 0 or (r_now >= 1.0 and age % 2 == 0):
-                    r_vel3 = r_now - (r_hist[-4] if len(r_hist) >= 4 else 0.0)
-                    mb = mkt_breadth.get(int(ts[j]), 0.5)
-                    X_rows.append(build_exit_feature_vec(a, j, side, mb, r_now, mfe, mae, age, r_vel3, sl_pct))
-                    y_rows.append(float(np.clip(r_fin - r_now, -3.0, 5.0)))
+                r_vel3 = r_now - (r_hist[-4] if len(r_hist) >= 4 else 0.0)
+                bar_states.append((j, r_now, mfe, mae, age, r_vel3))
 
-    X = np.array(X_rows, dtype=np.float32)
-    y = np.array(y_rows, dtype=np.float32)
-    print(f"🤖 [SM-EXIT ML v7] Обучение на {len(y):,} снимках позиций из {n_trades:,} сделок (2024–2026)...", flush=True)
+            n_trades += 1
+            for j, r_now, mf, ma, age, rv3 in bar_states:
+                if r_now >= 0.8:
+                    mb = mkt_breadth.get(int(ts[j]), 0.5)
+                    X_win_rows.append(build_exit_feature_vec(a, j, side, mb, r_now, mf, ma, age, rv3, sl_pct))
+                    y_win_rows.append(hit_tp)
+                elif (n_trades % 2 == 0) and (age in (1, 2) or age % 3 == 0):
+                    mb = mkt_breadth.get(int(ts[j]), 0.5)
+                    X_loss_rows.append(build_exit_feature_vec(a, j, side, mb, r_now, mf, ma, age, rv3, sl_pct))
+                    y_loss_rows.append(float(np.clip(r_fin - r_now, -3.0, 5.0)))
+
+    X_loss = np.array(X_loss_rows, dtype=np.float32)
+    y_loss = np.array(y_loss_rows, dtype=np.float32)
+    X_win = np.array(X_win_rows, dtype=np.float32)
+    y_win = np.array(y_win_rows, dtype=np.int32)
+    print(
+        f"🤖 [SM-EXIT ML v7] Обучение Loss-Cut ({len(y_loss):,} снимков) + Peak-Reversal ({len(y_win):,} снимков, P(4R)={y_win.mean()*100:.1f}%) из {n_trades:,} сделок...",
+        flush=True,
+    )
 
     em_dw = xgb.XGBRegressor(
         n_estimators=200, max_depth=3, learning_rate=0.03, subsample=0.7, colsample_bytree=0.7,
         min_child_weight=150, reg_lambda=20.0, tree_method="hist", n_jobs=4, random_state=42,
     )
-    em_dw.fit(X, y)
+    em_dw.fit(X_loss, y_loss)
 
     em_lg = xgb.XGBRegressor(
         n_estimators=180, max_depth=0, max_leaves=7, grow_policy="lossguide", tree_method="hist",
         learning_rate=0.03, subsample=0.7, colsample_bytree=0.7, min_child_weight=150, reg_lambda=20.0,
         n_jobs=4, random_state=99,
     )
-    em_lg.fit(X, y)
+    em_lg.fit(X_loss, y_loss)
+
+    pw_dw = xgb.XGBClassifier(
+        n_estimators=220, max_depth=3, learning_rate=0.03, subsample=0.75, colsample_bytree=0.7,
+        min_child_weight=100, reg_lambda=15.0, tree_method="hist", eval_metric="logloss", n_jobs=4, random_state=42,
+    )
+    pw_dw.fit(X_win, y_win)
+
+    pw_lg = xgb.XGBClassifier(
+        n_estimators=200, max_depth=0, max_leaves=7, grow_policy="lossguide", tree_method="hist",
+        learning_rate=0.03, subsample=0.75, colsample_bytree=0.7, min_child_weight=100, reg_lambda=15.0,
+        eval_metric="logloss", n_jobs=4, random_state=99,
+    )
+    pw_lg.fit(X_win, y_win)
 
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     bundle = {
-        "format": "xgb_json_v1",
+        "format": "xgb_json_v2",
         "models": [
             bytes(em_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
             bytes(em_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
         ],
+        "peak_models": [
+            bytes(pw_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+            bytes(pw_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+        ],
         "features": EXIT_FEAT_NAMES,
-        "n_snapshots": int(len(y)),
+        "n_snapshots": int(len(y_loss)),
+        "n_win_snapshots": int(len(y_win)),
         "n_trades": int(n_trades),
         "trained_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
     }

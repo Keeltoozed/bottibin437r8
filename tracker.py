@@ -3,7 +3,7 @@ import json
 import time
 import threading
 import requests
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Tuple
 import config
 from obsidian_vault import obsidian_vault
 
@@ -52,11 +52,9 @@ class PortfolioTracker:
         self.last_scan_str = "Ожидание..."
         self.load()
 
-    def save(self):
-        """Сохраняет текущее состояние на диск в portfolio.json (если включена персистентность)."""
-        if not getattr(self, "persist_enabled", True):
-            return
-        state = {
+    def export_state_dict(self) -> Dict[str, Any]:
+        """Собирает полное состояние портфеля в словарь для сохранения или скачивания бэкапа."""
+        return {
             "cash": round(self.cash, 4),
             "initial_balance": self.initial_balance,
             "current_leverage": self.current_leverage,
@@ -72,8 +70,48 @@ class PortfolioTracker:
             "pause_until": self.pause_until,
             "is_paused": self.is_paused,
             "peak_equity": getattr(self, "peak_equity", self.cash),
-            "last_updated": time.time()
+            "last_updated": time.time(),
         }
+
+    def export_state_json(self) -> str:
+        """Возвращает JSON-бэкап портфеля с открытыми позициями и историей."""
+        return json.dumps(self.export_state_dict(), indent=2, ensure_ascii=False)
+
+    def import_state_dict(self, state: Dict[str, Any]) -> Tuple[bool, str]:
+        """Восстанавливает открытые сделки, кэш и историю из загруженного JSON-бэкапа."""
+        if not isinstance(state, dict) or "cash" not in state:
+            return False, "Неверный файл: отсутствует поле cash"
+        open_pos = state.get("open_positions", {})
+        if not isinstance(open_pos, dict):
+            return False, "Неверный файл: некорректный формат open_positions"
+        try:
+            self.cash = float(state["cash"])
+            self.initial_balance = float(state.get("initial_balance", self.initial_balance))
+            raw_lev = int(state.get("current_leverage", getattr(config, "LEVERAGE", 50)))
+            self.current_leverage = raw_lev if 5 <= raw_lev <= 100 else getattr(config, "LEVERAGE", 50)
+            self.open_positions = open_pos
+            self.trade_history = list(state.get("trade_history", []) or [])
+            if isinstance(state.get("funnel_stats"), dict):
+                self.funnel_stats = state["funnel_stats"]
+            self.recent_evaluations = list(state.get("recent_evaluations", []) or [])
+            self.shadow_trades = list(state.get("shadow_trades", []) or [])
+            self.symbol_lockouts = dict(state.get("symbol_lockouts", {}) or {})
+            self.consecutive_losses = int(state.get("consecutive_losses", 0) or 0)
+            self.daily_losses_count = int(state.get("daily_losses_count", 0) or 0)
+            self.daily_loss_day = str(state.get("daily_loss_day") or time.strftime("%Y-%m-%d", time.gmtime()))
+            self.pause_until = float(state.get("pause_until", 0.0) or 0.0)
+            self.is_paused = bool(state.get("is_paused", False))
+            self.peak_equity = float(state.get("peak_equity", self.cash) or self.cash)
+            self.save()
+            return True, f"Восстановлено {len(self.open_positions)} открытых сделок, кэш ${self.cash:.2f}"
+        except Exception as e:
+            return False, f"Ошибка восстановления: {type(e).__name__}: {e}"
+
+    def save(self):
+        """Сохраняет текущее состояние на диск в portfolio.json (если включена персистентность)."""
+        if not getattr(self, "persist_enabled", True):
+            return
+        state = self.export_state_dict()
         try:
             with open(PORTFOLIO_FILE, "w", encoding="utf-8") as f:
                 json.dump(state, f, indent=2, ensure_ascii=False)

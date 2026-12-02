@@ -88,7 +88,8 @@ class SmartMoneyLive:
         self.stats = {"scans": 0, "signals": 0, "opened": 0, "errors": 0}
         self._sems: Dict[int, asyncio.Semaphore] = {}
         self._last_exit_review = 0.0           # время последнего пересмотра позиций Gemini (таймер GEMINI_EXIT_INTERVAL_MIN)
-        self._last_exit_ml_review = 0.0        # время последнего пересмотра позиций Bot #2 Exit-ML (каждые 15 мин)
+        self._last_exit_ml_review = 0.0        # время последнего пересмотра позиций Bot #2 Exit-ML (каждые 5 мин)
+        self._last_radar_refresh = 0.0         # время последнего 15-мин обновления радара 240 пар
         self._last_mkt_breadth = 0.5
         self._kcache: Dict[str, Any] = {}      # sym -> (зеркало, {open_ms: свеча}) — инкрементальная подгрузка баров
 
@@ -165,6 +166,18 @@ class SmartMoneyLive:
             except Exception:
                 return None
         return _df_from_arr(arr)
+
+    async def _klines_fast(self, sym: str) -> Optional[pd.DataFrame]:
+        """Мгновенно отдаёт 1H свечи из кэша без HTTP-запроса, если последняя закрытая свеча уже в памяти."""
+        mirror = binance_client.active_mirror_name
+        cached = self._kcache.get(sym)
+        if cached and cached[0] == mirror and len(cached[1]) >= MIN_BARS:
+            last_open = int(cached[1][-1, 0])
+            if (time.time() * 1000 - last_open) < 2 * BAR * 1000 - 5000:
+                df = _df_from_arr(cached[1])
+                if df is not None and len(df) >= MIN_BARS:
+                    return df
+        return await self._klines(sym)
 
     async def _extra(self, sym: str) -> Dict[str, float]:
         """funding и OI — только для лога/накопления данных (в решении не участвуют)."""
@@ -506,6 +519,7 @@ class SmartMoneyLive:
 
         # Bot #2 (Exit-ML v7): сопровождает открытые позиции до открытия новых кандидатов (высвобождая слоты)
         self._last_exit_ml_review = time.time()
+        self._last_radar_refresh = self._last_exit_ml_review
         await self.review_exits_ml_v7(btc, mkt_breadth)
 
         # Очистка старых счётчиков bar_opened (старше 2 баров)
@@ -813,13 +827,20 @@ class SmartMoneyLive:
         now = time.time()
         min_age_h = float(getattr(config, "SM_EXIT_ML_MIN_AGE_H", 1.0))
         cut_thr = float(getattr(config, "SM_EXIT_ML_CUT_R", -0.15))
+        peak_on = bool(getattr(config, "SM_EXIT_ML_PEAK_ENABLED", True))
+        peak_min_r = float(getattr(config, "SM_EXIT_ML_PEAK_MIN_R", 2.0))
+        peak_margin = float(getattr(config, "SM_EXIT_ML_PEAK_MARGIN", 0.35))
+        ext_min_p = float(getattr(config, "SM_EXIT_ML_EXTEND_MIN_P", 0.65))
         ext_trig_r = float(getattr(config, "SM_EXIT_ML_EXTEND_TRIGGER_R", 3.50))
         ext_min_gain = float(getattr(config, "SM_EXIT_ML_EXTEND_R", 0.15))
         ext_lock_r = float(getattr(config, "SM_EXIT_ML_EXTEND_LOCK_R", 3.20))
         ext_tp_r = float(getattr(config, "SM_EXIT_ML_EXTEND_TP_R", 7.0))
+        be_lock_r = float(getattr(config, "SM_SAFE_LOCK_R", 0.25))
+        tp1_r = float(getattr(config, "SM_TP1_R", 4.0))
 
         checked = 0
         cut_n = 0
+        peak_n = 0
         ext_n = 0
         need_save = False
         for sym, pos in list(portfolio.open_positions.items()):
@@ -830,7 +851,7 @@ class SmartMoneyLive:
             if age_h < min_age_h:
                 continue
             pos_id = pos.get("id")
-            df = await self._klines(sym)
+            df = await self._klines_fast(sym)
             if df is None or len(df) < 205:
                 continue
             cur_pos = portfolio.open_positions.get(sym)
@@ -865,18 +886,34 @@ class SmartMoneyLive:
             )
             if pred_gain is None:
                 continue
+            p_tp = None
+            if r_now >= 0.8:
+                p_tp = await asyncio.to_thread(
+                    sm_exit_ml_v7.predict_tp_prob,
+                    df, btc, sg, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct,
+                )
             checked += 1
 
             cur_pos = portfolio.open_positions.get(sym)
             if cur_pos is None or cur_pos.get("id") != pos_id:
                 continue
 
+            ev_hold = (p_tp * tp1_r + (1.0 - p_tp) * be_lock_r) if p_tp is not None else None
             will_cut = (r_now < 0.0 and pred_gain < cut_thr)
-            will_ext = (not cur_pos.get("ml_extended")) and r_now >= ext_trig_r and pred_gain > ext_min_gain
+            will_peak_tp = (peak_on and ev_hold is not None and r_now >= peak_min_r and ev_hold < r_now - peak_margin)
+            will_ext = (
+                (not cur_pos.get("ml_extended"))
+                and r_now >= ext_trig_r
+                and ((p_tp is not None and p_tp >= ext_min_p) or (p_tp is None and pred_gain > ext_min_gain))
+            )
             cur_pos["ml_exit_pred"] = round(float(pred_gain), 3)
             cur_pos["ml_exit_ts"] = time.strftime("%H:%M:%S")
             cur_pos["ml_exit_r_now"] = round(float(r_now), 2)
-            cur_pos["ml_exit_verdict"] = "✂️ Срез" if will_cut else ("🚀 Продление 7R" if will_ext else "🛡️ Держим")
+            cur_pos["ml_exit_p_tp"] = round(float(p_tp), 3) if p_tp is not None else None
+            cur_pos["ml_exit_ev_hold"] = round(float(ev_hold), 2) if ev_hold is not None else None
+            cur_pos["ml_exit_verdict"] = (
+                "✂️ Срез" if will_cut else ("🎯 Фикс пика" if will_peak_tp else ("🚀 Продление 7R" if will_ext else "🛡️ Держим"))
+            )
             need_save = True
 
             if will_cut:
@@ -886,6 +923,14 @@ class SmartMoneyLive:
                     partial_pct=1.0,
                 )
                 cut_n += 1
+                self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
+            elif will_peak_tp:
+                portfolio.close_position(
+                    sym, cur_px,
+                    reason=f"🎯 Exit-ML пик! ({r_now:+.2f}R, P(4R)={p_tp*100:.0f}%, EV={ev_hold:+.2f}R)",
+                    partial_pct=1.0,
+                )
+                peak_n += 1
                 self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
             elif will_ext:
                 new_sl = config.round_price(entry + sg * risk_dist * ext_lock_r)
@@ -908,7 +953,7 @@ class SmartMoneyLive:
         if need_save:
             portfolio.save()
         if checked > 0:
-            print(f"🤖 [SM-EXIT ML v7] проверено {checked} позиций | срезано {cut_n} | продлено до {ext_tp_r:.0f}R: {ext_n}", flush=True)
+            print(f"🤖 [SM-EXIT ML v7] проверено {checked} позиций | срезано {cut_n} | пиков {peak_n} | продлено до {ext_tp_r:.0f}R: {ext_n}", flush=True)
 
     @staticmethod
     def _build_radar_240(
@@ -989,18 +1034,25 @@ class SmartMoneyLive:
         print(f"📡 [SM-RADAR 15m] обновлён живой радар по {len(syms_all)} крипто-перпам (1 запрос без нагрузки)", flush=True)
 
     async def maybe_review_exits_ml_v7(self):
-        """Каждые 15 мин обновляет радар 240 пар (1 запрос) и проверяет открытые сделки через Bot #2 Exit-ML."""
+        """Каждые 5 мин проверяет открытые сделки через Bot #2 Exit-ML (0 доп. свечей внутри часа), раз в 15 мин обновляет радар."""
         if BAR != 3600:
             return
         now = time.time()
-        interval_sec = max(60, int(getattr(config, "SM_EXIT_ML_INTERVAL_MIN", 15)) * 60)
+        if now - self._last_radar_refresh >= 900:
+            self._last_radar_refresh = now
+            try:
+                await self.refresh_radar_15m()
+            except Exception as e:
+                self.stats["errors"] += 1
+                print(f"⚠️ [SM-RADAR 15m] ошибка: {type(e).__name__}: {e}", flush=True)
+
+        interval_sec = max(60, int(getattr(config, "SM_EXIT_ML_INTERVAL_MIN", 5)) * 60)
         if now - self._last_exit_ml_review < interval_sec:
             return
         self._last_exit_ml_review = now
         try:
-            await self.refresh_radar_15m()
             if getattr(config, "SM_EXIT_ML_ENABLED", True) and portfolio.open_positions:
-                btc = await self._klines("BTCUSDT")
+                btc = await self._klines_fast("BTCUSDT")
                 await self.review_exits_ml_v7(btc, self._last_mkt_breadth)
         except Exception as e:
             self.stats["errors"] += 1

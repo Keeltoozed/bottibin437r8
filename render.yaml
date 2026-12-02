@@ -127,6 +127,14 @@ services:
         value: "true"
       - key: SM_EXIT_ML_CUT_R_V7B
         value: "-0.15"
+      - key: SM_EXIT_ML_PEAK_ENABLED_V7D
+        value: "true"
+      - key: SM_EXIT_ML_PEAK_MIN_R_V7D
+        value: "2.0"
+      - key: SM_EXIT_ML_PEAK_MARGIN_V7D
+        value: "0.35"
+      - key: SM_EXIT_ML_EXTEND_MIN_P_V7D
+        value: "0.65"
       - key: SM_EXIT_ML_EXTEND_R
         value: "0.15"
       - key: SM_EXIT_ML_EXTEND_TRIGGER_R
@@ -137,8 +145,8 @@ services:
         value: "7.0"
       - key: SM_EXIT_ML_MIN_AGE_H_V7B
         value: "1.0"
-      - key: SM_EXIT_ML_INTERVAL_MIN_V7B
-        value: "15"
+      - key: SM_EXIT_ML_INTERVAL_MIN_V7D
+        value: "5"
       - key: SM_EXIT_ML_MODEL_PATH_JSON
         value: "models/sm_1h_exit_v7_xgb.json"
       - key: SM_MIN_QV24_V7C
@@ -163,8 +171,8 @@ services:
         value: "4.0"
       - key: SM_BE_TRIGGER_R_V7B
         value: "1.0"
-      - key: SM_SAFE_LOCK_R_V7B
-        value: "0.10"
+      - key: SM_SAFE_LOCK_R_V7D
+        value: "0.25"
       - key: SM_TTL_HOURS_V6
         value: "0"
       - key: GEMINI_GATE_ENABLED_V6

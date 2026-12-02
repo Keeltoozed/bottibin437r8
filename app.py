@@ -286,6 +286,29 @@ with st.sidebar:
         st.text(f"ИИ Статус: {'🟢 Активен (Groq Cloud)' if has_key else '🟡 Резервный (Institutional)'}")
 
     st.divider()
+    st.markdown("**💾 Бэкап и перенос сделок**")
+    st.download_button(
+        label="💾 Скачать portfolio.json",
+        data=portfolio.export_state_json(),
+        file_name="portfolio_backup.json",
+        mime="application/json",
+        use_container_width=True,
+    )
+    _up_pf = st.file_uploader("📂 Восстановить portfolio.json", type=["json"], key="pf_restore_upload")
+    if _up_pf is not None and st.button("✅ Применить портфель", use_container_width=True):
+        import json as _json_pf
+        try:
+            _pf_data = _json_pf.loads(_up_pf.getvalue().decode("utf-8"))
+            _ok_pf, _msg_pf = portfolio.import_state_dict(_pf_data)
+            if _ok_pf:
+                st.success(_msg_pf)
+                st.rerun()
+            else:
+                st.error(_msg_pf)
+        except Exception as _e_pf:
+            st.error(f"Ошибка JSON: {_e_pf}")
+
+    st.divider()
     if st.button(f"🔄 Сбросить портфель к ${config.INITIAL_BALANCE:.2f}"):
         portfolio.initial_balance = config.INITIAL_BALANCE
         portfolio.cash = config.INITIAL_BALANCE
@@ -450,7 +473,13 @@ with tab_pos:
                         portfolio.close_position(sym, pos.get('current_price', 0.0), "Ручное закрытие из интерфейса")
                         st.rerun()
                 st.caption(f"🧠 Логика Groq: {pos.get('groq_reason', 'N/A')}")
-                if pos.get("ml_exit_pred") is not None:
+                if pos.get("ml_exit_p_tp") is not None and float(pos.get("ml_exit_r_now", 0.0)) >= 0.8:
+                    st.caption(
+                        f"🤖 Bot #2 Peak-ML ({pos.get('ml_exit_ts', '')}): "
+                        f"шанс 4R = {float(pos['ml_exit_p_tp'])*100:.0f}% "
+                        f"(EV={float(pos.get('ml_exit_ev_hold', 0.0)):+.2f}R vs сейчас {float(pos.get('ml_exit_r_now', 0.0)):+.2f}R) → {pos.get('ml_exit_verdict', '🛡️ Держим')}"
+                    )
+                elif pos.get("ml_exit_pred") is not None:
                     st.caption(
                         f"🤖 Bot #2 Exit-ML ({pos.get('ml_exit_ts', '')}): "
                         f"прогноз E={float(pos['ml_exit_pred']):+.2f}R "
@@ -463,7 +492,7 @@ with tab_pos:
                     if _age_m < int(_min_a * 60):
                         st.caption(f"🤖 Bot #2 Exit-ML: ждёт {_min_a:.1f}ч возраста (прошло {_age_m}м, проверки каждые {_iv_m}м)")
                     else:
-                        st.caption(f"🤖 Bot #2 Exit-ML: ожидает плановую 15-мин проверку (прошло {_age_m}м)")
+                        st.caption(f"🤖 Bot #2 Exit-ML: ожидает плановую {_iv_m}-мин проверку (прошло {_age_m}м)")
                 st.divider()
 
     # --------------------------------------------------------------------------
