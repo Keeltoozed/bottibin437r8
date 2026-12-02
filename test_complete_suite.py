@@ -325,7 +325,7 @@ async def run_suite():
     assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.080) < 1e-6
     assert abs(config.SM_MAX_NOTIONAL_PCT - 4.0) < 1e-6
     assert config.SM_MAX_SLOTS == 10 and config.SM_MAX_SAME_SIDE == 6 and config.SM_MAX_PER_BAR == 2
-    assert config.SM_UNIVERSE == 100 and config.SM_TOP_N == 100
+    assert config.SM_UNIVERSE == 240 and config.SM_TOP_N == 240 and abs(config.SM_MIN_QV24 - 300000) < 1e-6
     assert config.SM_ML_V7_ENABLED is True and abs(config.SM_ML_V7_MIN_PROB - 0.22) < 1e-6
     assert config.SM_EXIT_ML_ENABLED is True
     assert abs(config.SM_EXIT_ML_CUT_R - (-0.15)) < 1e-6 and abs(config.SM_EXIT_ML_MIN_AGE_H - 1.0) < 1e-6

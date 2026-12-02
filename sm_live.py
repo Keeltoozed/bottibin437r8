@@ -99,9 +99,17 @@ class SmartMoneyLive:
         if sem is None:
             if len(self._sems) > 4:
                 self._sems.clear()
-            sem = asyncio.Semaphore(6)
+            sem = asyncio.Semaphore(8)
             self._sems[loop_id] = sem
         return sem
+
+    def _evict_kcache(self, keep_syms: set, max_size: int = 260):
+        """Держит кэш 1H свечей в строгих рамках <= 260 монет (~5 МБ), защищая память Render."""
+        if len(self._kcache) <= max_size:
+            return
+        for k in list(self._kcache.keys()):
+            if k not in keep_syms and len(self._kcache) > max_size:
+                self._kcache.pop(k, None)
 
     # ------------------------------------------------------------ данные
     # Параметр "верхняя граница времени" для постраничной подгрузки истории на зеркалах с потолком 200-300 свечей
@@ -413,19 +421,44 @@ class SmartMoneyLive:
             return
         bc = pd.Series(btc["close"].values)
         btc_tr = float(bc.iloc[-1] / bc.iloc[-min(len(bc), 25)] - 1) if BAR == 3600 else float(bc.ewm(span=96, adjust=False).mean().values[-1] / bc.ewm(span=480, adjust=False).mean().values[-1] - 1)
-        # Весь список фьючерсов биржи (как в TG-канале: и мелочь, и токенизированные акции). Топ-N по обороту идут первыми.
+        # 2-этапный охват 240 крипто-перпов биржи (без лишней нагрузки на RAM и API Render).
         allow_tf = config.SM_ALLOW_TRADFI
         tickers = await binance_client.fetch_top_tickers(min_vol_usdt=config.SM_MIN_QV24, limit=max(600, config.SM_UNIVERSE * 2), allow_tradfi=allow_tf)
         bad = config.SM_HARD_EXCLUDED if allow_tf else config.EXCLUDED_TICKERS
         ok = [t for t in tickers if t["symbol"].endswith("USDT") and t["symbol"] not in bad
               and (allow_tf or t["symbol"][:-4] not in config.STOCK_TICKER_ROOTS) and t["symbol"] != "BTCUSDT"
-              and not t.get("is_new_listing")]          # у новых листингов нет 850+ баров истории — SM их всё равно отбросит
+              and not t.get("is_new_listing")]
         top = sorted(ok, key=lambda t: float(t.get("volume_24h", 0) or 0), reverse=True)[:config.SM_TOP_N]
         top_set = {t["symbol"] for t in top}
         rest = [t for t in ok if t["symbol"] not in top_set]
-        syms = [t["symbol"] for t in top] + [t["symbol"] for t in rest[:max(0, config.SM_UNIVERSE - len(top))]]
+        ranked_tickers = top + rest[:max(0, config.SM_UNIVERSE - len(top))]
+        syms_all = [t["symbol"] for t in ranked_tickers]
+        t_map = {t["symbol"]: t for t in ranked_tickers}
+
+        # Этап 1 (0 доп. API-запросов): Топ-50 по обороту (для ширины рынка) + открытые позы + альты #51..#240 у границ 24h пробоя.
+        dist_thr = float(getattr(config, "SM_PREFILTER_DIST_24H", 0.045))
+        must_top50 = set(syms_all[:50])
+        open_syms = set(portfolio.open_positions.keys())
+        fetch_syms: List[str] = []
+        for s_cand in syms_all:
+            if s_cand in must_top50 or s_cand in open_syms:
+                fetch_syms.append(s_cand)
+                continue
+            t_info = t_map.get(s_cand) or {}
+            d_hi = t_info.get("dist_to_high_24h")
+            d_lo = t_info.get("dist_to_low_24h")
+            chg_24 = abs(float(t_info.get("price_change_24h_pct", 0.0) or 0.0))
+            if d_hi is None or d_lo is None or min(float(d_hi), float(d_lo)) <= dist_thr or chg_24 >= 8.0:
+                fetch_syms.append(s_cand)
+
         _SHORT["n"] = 0
-        dfs = await asyncio.gather(*[self._klines(s) for s in syms])
+        dfs_map: Dict[str, Optional[pd.DataFrame]] = {}
+        for chunk_i in range(0, len(fetch_syms), 40):
+            chunk = fetch_syms[chunk_i:chunk_i + 40]
+            chunk_dfs = await asyncio.gather(*[self._klines(s) for s in chunk])
+            for s_c, df_c in zip(chunk, chunk_dfs):
+                dfs_map[s_c] = df_c
+        self._evict_kcache(set(fetch_syms) | open_syms | {"BTCUSDT"})
 
         # Дешёвый предфильтр (numpy): тяжёлые признаки считаем только для монет с пробоем Donchian(N) или BOS/PB.
         bar_t = int(btc["time_s"].values[-1])
@@ -433,7 +466,8 @@ class SmartMoneyLive:
         don_rv = float(getattr(config, "SM_DON_MIN_RVOL", 1.5))
         qv_bars = 24 if BAR == 3600 else 96
         work, stale = [], 0
-        for s, df in zip(syms, dfs):
+        for s in fetch_syms:
+            df = dfs_map.get(s)
             if df is None:
                 continue
             if int(df["time_s"].values[-1]) != bar_t:
@@ -458,9 +492,10 @@ class SmartMoneyLive:
                 has_pb_vol = pb_on and avg_qv20 > 0 and float(qv[-1]) >= pb_rv * 0.95 * avg_qv20
                 if has_bos or has_pb_vol:
                     work.append((s, df))
-        # Ширина рынка (доля монет топ-N выше 1H EMA50) для ансамбля ML v7
+        # Ширина рынка (доля монет топ-50 выше 1H EMA50) для ансамбля ML v7
         ab_cnt, ab_tot = 0, 0
-        for df_b in dfs:
+        for s_b in syms_all[:50]:
+            df_b = dfs_map.get(s_b)
             if df_b is not None and len(df_b) >= 60:
                 c_b = pd.Series(df_b["close"].values.astype(np.float64))
                 if float(c_b.iloc[-1]) > float(c_b.ewm(span=50, adjust=False).mean().iloc[-1]):
@@ -483,63 +518,26 @@ class SmartMoneyLive:
             rss = f" | память процесса ~{resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024} МБ (лимит Render free 512)"
         except Exception:
             rss = ""
-        print(f"📥 [SM] данные [{TF_INTERVAL}]: {len(syms)} монет, коротких историй {_SHORT['n']}, не на текущем баре {stale}, "
-              f"предфильтр Don{don_n} {len(work)}{rss}", flush=True)
+        print(f"📥 [SM] данные [{TF_INTERVAL}]: охват {len(syms_all)} монет (свечи запрошены для {len(fetch_syms)} активных), "
+              f"коротких {_SHORT['n']}, не на баре {stale}, предфильтр Don{don_n} {len(work)}{rss}", flush=True)
 
         # Обновляем счётчики, радар, воронку и статус для HEARTBEAT / дашборда
         cands.sort(key=lambda c: (c.get("rank", 0.0), c["score"], c["atr"]), reverse=True)
         ml_rej = int(rej.get("ml_v7", 0))
         hg_cnt = len(cands) + ml_rej
-        portfolio.last_universe_count = len(syms)
+        portfolio.last_universe_count = len(syms_all)
         portfolio.last_scan_str = time.strftime("%H:%M:%S")
         portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7 TP{config.SM_TP1_R:.0f}R (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%"
-        portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + len(syms)
-        portfolio.funnel_stats["gate_failed"] = portfolio.funnel_stats.get("gate_failed", 0) + max(0, len(syms) - hg_cnt)
+        portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + len(syms_all)
+        portfolio.funnel_stats["gate_failed"] = portfolio.funnel_stats.get("gate_failed", 0) + max(0, len(syms_all) - hg_cnt)
         portfolio.funnel_stats["hard_gates"] = portfolio.funnel_stats.get("hard_gates", 0) + hg_cnt
         portfolio.funnel_stats["groq_evaluated"] = portfolio.funnel_stats.get("groq_evaluated", 0) + hg_cnt
         portfolio.funnel_stats["groq_skip"] = portfolio.funnel_stats.get("groq_skip", 0) + ml_rej
 
-        # Живой радар 1H Dual-ML v7 (Топ-15 монет по RVOL/ML для вкладки "Groq Live Radar")
-        radar_rows: List[Dict[str, Any]] = []
         cand_map = {c["sym"]: c for c in cands}
-        for s_r, df_r in zip(syms, dfs):
-            if df_r is None or len(df_r) < don_n + 2:
-                continue
-            c_r = df_r["close"].values; h_r = df_r["high"].values; l_r = df_r["low"].values; qv_r = df_r["quote_vol"].values
-            avg_q = float(qv_r[-21:-1].mean()) if len(qv_r) >= 21 else 0.0
-            rvol_r = float(qv_r[-1]) / max(avg_q, 1e-9) if avg_q > 0 else 1.0
-            dh_r = float(h_r[-(don_n + 1):-1].max())
-            dl_r = float(l_r[-(don_n + 1):-1].min())
-            px_r = float(c_r[-1])
-            d_up = max(0.0, (dh_r - px_r) / max(px_r, 1e-9) * 100.0)
-            d_dn = max(0.0, (px_r - dl_r) / max(px_r, 1e-9) * 100.0)
-            c_obj = cand_map.get(s_r)
-            if c_obj is not None:
-                c_side = "LONG" if c_obj["side"] > 0 else "SHORT"
-                p_ml = float(c_obj.get("ml_p") or 0.0)
-                sl_d = sl_pct_for(c_obj["atr"], config.SM_SL_ATR, config.SM_SL_MIN, config.SM_SL_MAX)
-                d_brk = 0.0
-                st_lbl = f"🚀 Сигнал 1H Don{don_n} (ML {p_ml*100:.1f}%)" if p_ml > 0 else f"🚀 Сигнал 1H Don{don_n}"
-            else:
-                c_side = "LONG" if d_up <= d_dn else "SHORT"
-                p_ml = 0.0
-                sl_d = 0.025
-                d_brk = min(d_up, d_dn)
-                st_lbl = f"👀 До пробоя Don{don_n}: {d_brk:.2f}%"
-            pct_1h = (px_r / max(float(c_r[-2]), 1e-9) - 1.0) * 100.0
-            radar_rows.append({
-                "symbol": s_r, "candidate_side": c_side, "ml_prob": p_ml,
-                "volume_surge_ratio": round(rvol_r, 2), "pct_5m": round(pct_1h, 2),
-                "sl_pct_distance": sl_d, "short_sl_dist": sl_d,
-                "dist_to_breakout_pct": round(d_brk, 2), "rsi": 50.0, "radar_status": st_lbl,
-                "_sort": (1 if c_obj else 0, p_ml, rvol_r),
-            })
-        radar_rows.sort(key=lambda x: x["_sort"], reverse=True)
-        for rr in radar_rows:
-            rr.pop("_sort", None)
-        portfolio.live_ml_ranking = radar_rows[:15]
+        portfolio.live_ml_ranking = self._build_radar_240(syms_all, t_map, dfs_map, cand_map, don_n)[:15]
 
-        print(f"🧭 [SM v7] {TF_INTERVAL} Don{don_n}+MLv7 (BTC 24h {btc_tr*100:+.2f}%, ширина {mkt_breadth*100:.0f}%), монет {len(syms)} (топ {len(top)}), кандидатов {len(cands)}", flush=True)
+        print(f"🧭 [SM v7] {TF_INTERVAL} Don{don_n}+MLv7 (BTC 24h {btc_tr*100:+.2f}%, ширина {mkt_breadth*100:.0f}%), монет {len(syms_all)} (свечи {len(fetch_syms)}), кандидатов {len(cands)}", flush=True)
         await self._ai_review(cands, btc_tr)
         for c in cands:
             await self._try_open(c, btc_tr)
@@ -912,9 +910,87 @@ class SmartMoneyLive:
         if checked > 0:
             print(f"🤖 [SM-EXIT ML v7] проверено {checked} позиций | срезано {cut_n} | продлено до {ext_tp_r:.0f}R: {ext_n}", flush=True)
 
+    @staticmethod
+    def _build_radar_240(
+        syms_all: List[str],
+        t_map: Dict[str, Dict[str, Any]],
+        dfs_map: Dict[str, Optional[pd.DataFrame]],
+        cand_map: Dict[str, Dict[str, Any]],
+        don_n: int,
+    ) -> List[Dict[str, Any]]:
+        """Строит Топ-15 живого радара по всем 240 крипто-перпам без лишней загрузки свечей."""
+        radar_rows: List[Dict[str, Any]] = []
+        for s_r in syms_all:
+            c_obj = cand_map.get(s_r)
+            df_r = dfs_map.get(s_r)
+            t_info = t_map.get(s_r) or {}
+            if df_r is not None and len(df_r) >= don_n + 2:
+                c_r = df_r["close"].values; h_r = df_r["high"].values; l_r = df_r["low"].values; qv_r = df_r["quote_vol"].values
+                avg_q = float(qv_r[-21:-1].mean()) if len(qv_r) >= 21 else 0.0
+                rvol_r = float(qv_r[-1]) / max(avg_q, 1e-9) if avg_q > 0 else 1.0
+                dh_r = float(h_r[-(don_n + 1):-1].max())
+                dl_r = float(l_r[-(don_n + 1):-1].min())
+                px_r = float(c_r[-1])
+                d_up = max(0.0, (dh_r - px_r) / max(px_r, 1e-9) * 100.0)
+                d_dn = max(0.0, (px_r - dl_r) / max(px_r, 1e-9) * 100.0)
+                pct_move = (px_r / max(float(c_r[-2]), 1e-9) - 1.0) * 100.0
+            elif t_info:
+                d_up = float(t_info.get("dist_to_high_24h", 0.5) or 0.5) * 100.0
+                d_dn = float(t_info.get("dist_to_low_24h", 0.5) or 0.5) * 100.0
+                rvol_r = round(float(t_info.get("rocket_heat", 1.0) or 1.0) * 0.25, 2)
+                pct_move = float(t_info.get("price_change_24h_pct", 0.0) or 0.0)
+            else:
+                continue
+
+            if c_obj is not None:
+                c_side = "LONG" if c_obj["side"] > 0 else "SHORT"
+                p_ml = float(c_obj.get("ml_p") or 0.0)
+                sl_d = sl_pct_for(c_obj["atr"], config.SM_SL_ATR, config.SM_SL_MIN, config.SM_SL_MAX)
+                d_brk = 0.0
+                st_lbl = f"🚀 Сигнал 1H Don{don_n} (ML {p_ml*100:.1f}%)" if p_ml > 0 else f"🚀 Сигнал 1H Don{don_n}"
+            else:
+                c_side = "LONG" if d_up <= d_dn else "SHORT"
+                p_ml = 0.0
+                sl_d = 0.025
+                d_brk = min(d_up, d_dn)
+                st_lbl = f"👀 До пробоя Don{don_n}: {d_brk:.2f}%"
+            radar_rows.append({
+                "symbol": s_r, "candidate_side": c_side, "ml_prob": p_ml,
+                "volume_surge_ratio": round(rvol_r, 2), "pct_5m": round(pct_move, 2),
+                "sl_pct_distance": sl_d, "short_sl_dist": sl_d,
+                "dist_to_breakout_pct": round(d_brk, 2), "rsi": 50.0, "radar_status": st_lbl,
+                "_sort": (1 if c_obj else 0, p_ml, 100.0 - min(d_brk, 100.0), rvol_r),
+            })
+        radar_rows.sort(key=lambda x: x["_sort"], reverse=True)
+        for rr in radar_rows:
+            rr.pop("_sort", None)
+        return radar_rows
+
+    async def refresh_radar_15m(self):
+        """Быстрое обновление радара всех 240 пар за 1 HTTP-запрос (0 доп. свечей, <0.5с) каждые 15 минут."""
+        allow_tf = config.SM_ALLOW_TRADFI
+        tickers = await binance_client.fetch_top_tickers(min_vol_usdt=config.SM_MIN_QV24, limit=max(600, config.SM_UNIVERSE * 2), allow_tradfi=allow_tf)
+        if not tickers:
+            return
+        bad = config.SM_HARD_EXCLUDED if allow_tf else config.EXCLUDED_TICKERS
+        ok = [t for t in tickers if t["symbol"].endswith("USDT") and t["symbol"] not in bad
+              and (allow_tf or t["symbol"][:-4] not in config.STOCK_TICKER_ROOTS) and t["symbol"] != "BTCUSDT"
+              and not t.get("is_new_listing")]
+        ranked = sorted(ok, key=lambda t: float(t.get("volume_24h", 0) or 0), reverse=True)[:config.SM_UNIVERSE]
+        if not ranked:
+            return
+        syms_all = [t["symbol"] for t in ranked]
+        t_map = {t["symbol"]: t for t in ranked}
+        don_n = int(getattr(config, "SM_DON_N", 24))
+        portfolio.last_universe_count = len(syms_all)
+        portfolio.last_scan_str = time.strftime("%H:%M:%S")
+        portfolio.live_ml_ranking = self._build_radar_240(syms_all, t_map, {}, {}, don_n)[:15]
+        portfolio.save()
+        print(f"📡 [SM-RADAR 15m] обновлён живой радар по {len(syms_all)} крипто-перпам (1 запрос без нагрузки)", flush=True)
+
     async def maybe_review_exits_ml_v7(self):
-        """Каждые SM_EXIT_ML_INTERVAL_MIN минут (15м) проверяет открытые сделки через Bot #2 Exit-ML на живой цене."""
-        if BAR != 3600 or not getattr(config, "SM_EXIT_ML_ENABLED", True) or not portfolio.open_positions:
+        """Каждые 15 мин обновляет радар 240 пар (1 запрос) и проверяет открытые сделки через Bot #2 Exit-ML."""
+        if BAR != 3600:
             return
         now = time.time()
         interval_sec = max(60, int(getattr(config, "SM_EXIT_ML_INTERVAL_MIN", 15)) * 60)
@@ -922,8 +998,10 @@ class SmartMoneyLive:
             return
         self._last_exit_ml_review = now
         try:
-            btc = await self._klines("BTCUSDT")
-            await self.review_exits_ml_v7(btc, self._last_mkt_breadth)
+            await self.refresh_radar_15m()
+            if getattr(config, "SM_EXIT_ML_ENABLED", True) and portfolio.open_positions:
+                btc = await self._klines("BTCUSDT")
+                await self.review_exits_ml_v7(btc, self._last_mkt_breadth)
         except Exception as e:
             self.stats["errors"] += 1
             print(f"⚠️ [SM-EXIT ML v7] ошибка пересмотра: {type(e).__name__}: {e}", flush=True)

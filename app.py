@@ -22,9 +22,7 @@ from tracker import portfolio
 import config
 from main_bot import run_in_background, format_uptime
 from binance_client import binance_client
-from scanner import market_scanner
 from obsidian_vault import obsidian_vault
-from ml_engine import ml_engine
 try:
     from sm_ml_v7 import sm_ml_v7
     from sm_exit_ml_v7 import sm_exit_ml_v7
@@ -190,6 +188,7 @@ with st.sidebar:
                     from sm_live import sm_live
                     loop.run_until_complete(sm_live.scan_once())
                 else:
+                    from scanner import market_scanner
                     loop.run_until_complete(market_scanner.scan_market_once(force=True))
                 loop.close()
                 st.success("Сканирование завершено!")
@@ -273,8 +272,9 @@ with st.sidebar:
         st.text(f"Лимит стопов: Макс {config.DAILY_LOSS_LIMIT} в день ({portfolio.daily_losses_count}/{config.DAILY_LOSS_LIMIT})")
     else:
         st.text(f"Лимит стопов: Отключён (стопов за день: {portfolio.daily_losses_count})")
-    _full_mkt = max(getattr(binance_client, "last_full_market_count", 0), getattr(portfolio, "last_universe_count", 0), config.SCAN_TICKERS_LIMIT)
-    st.text(f"Радар рынка: 🚀 {_full_mkt} пар → {config.SCAN_TICKERS_LIMIT} в разборе")
+    _active_limit = config.SM_UNIVERSE if getattr(config, "SM_ENGINE_ENABLED", False) else config.SCAN_TICKERS_LIMIT
+    _full_mkt = max(getattr(binance_client, "last_full_market_count", 0), getattr(portfolio, "last_universe_count", 0), _active_limit)
+    st.text(f"Радар рынка: 🚀 {_full_mkt} пар → {_active_limit} в разборе")
     if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_exit_ml_v7 is not None:
         _, _st_en = sm_ml_v7.status_summary()
         _, _st_ex = sm_exit_ml_v7.status_summary()
@@ -746,18 +746,34 @@ with tab_brain:
 
     b_col1, b_col2 = st.columns(2)
     with b_col1:
-        st.markdown("### ⚡ Квантовая модель (Dual Multi-Scale 5m+15m Ensemble)")
-        ml_status = "🟢 Активна (LogReg + RF + ExtraTrees + XGBoost | 45d Futures)" if (ml_engine.model_long is not None or ml_engine.model is not None) else "🟡 Ожидает обучения"
-        st.info(f"**Статус модели:** {ml_status}")
-        
-        m_c1, m_c2 = st.columns(2)
-        with m_c1:
-            st.metric("Винрейт LONG (OOS)", f"{getattr(ml_engine, 'winrate_long', 62.0):.1f}%")
-        with m_c2:
-            st.metric("Винрейт SHORT (OOS)", f"{getattr(ml_engine, 'winrate_short', 60.0):.1f}%")
-            
-        st.metric("Профит-фактор (Profit Factor)", f"{ml_engine.profit_factor:.2f}")
-        st.caption(f"Обучена Walk-Forward на 932 335 свечах 75 крипто-фьючерсов (32 мульти-таймфреймовых признака 5m+15m). Фильтр входа ≥ {ml_engine.reject_threshold*100:.1f}%, Порог топ-ракет ≥ {ml_engine.top_rocket_threshold*100:.1f}%.")
+        if getattr(config, "SM_ENGINE_ENABLED", False) and getattr(config, "SM_ENGINE_ONLY", False) and sm_ml_v7 is not None and sm_exit_ml_v7 is not None:
+            _ok1, _s1 = sm_ml_v7.status_summary()
+            _ok2, _s2 = sm_exit_ml_v7.status_summary()
+            st.markdown("### ⚡ Dual-ML v7 JSON (1H Don24 + Exit-ML)")
+            st.info(f"**Bot #1 Entry-ML:** {_s1}\n\n**Bot #2 Exit-ML:** {_s2}")
+            m_c1, m_c2 = st.columns(2)
+            with m_c1:
+                st.metric("Покрытие рынка", f"Топ-{config.SM_UNIVERSE} пар")
+            with m_c2:
+                st.metric("Защита прибыли", f"БУ @{config.SM_BE_TRIGGER_R:.1f}R / TP {config.SM_TP1_R:.0f}R")
+            st.caption(
+                f"Обучены на 3-летней базе Binance Futures (2024–2026: 45,197 сигналов Don24 и 542,776 снимков позиций). "
+                f"Порог входа P ≥ {config.SM_ML_V7_MIN_PROB*100:.0f}%, 2-этапный отбор из 240 монет + проверки Exit-ML каждые {config.SM_EXIT_ML_INTERVAL_MIN}м."
+            )
+        else:
+            from ml_engine import ml_engine
+            st.markdown("### ⚡ Квантовая модель (Dual Multi-Scale 5m+15m Ensemble)")
+            ml_status = "🟢 Активна (LogReg + RF + ExtraTrees + XGBoost | 45d Futures)" if (ml_engine.model_long is not None or ml_engine.model is not None) else "🟡 Ожидает обучения"
+            st.info(f"**Статус модели:** {ml_status}")
+
+            m_c1, m_c2 = st.columns(2)
+            with m_c1:
+                st.metric("Винрейт LONG (OOS)", f"{getattr(ml_engine, 'winrate_long', 62.0):.1f}%")
+            with m_c2:
+                st.metric("Винрейт SHORT (OOS)", f"{getattr(ml_engine, 'winrate_short', 60.0):.1f}%")
+
+            st.metric("Профит-фактор (Profit Factor)", f"{ml_engine.profit_factor:.2f}")
+            st.caption(f"Обучена Walk-Forward на 932 335 свечах 75 крипто-фьючерсов (32 мульти-таймфреймовых признака 5m+15m). Фильтр входа ≥ {ml_engine.reject_threshold*100:.1f}%, Порог топ-ракет ≥ {ml_engine.top_rocket_threshold*100:.1f}%.")
 
     with b_col2:
         st.markdown("### 📓 База знаний Obsidian Vault")

@@ -15,7 +15,6 @@ import asyncio
 import time
 import aiohttp
 from binance_client import binance_client
-from scanner import market_scanner
 from exit_manager import exit_manager
 from tracker import portfolio
 from sm_live import sm_live
@@ -92,9 +91,10 @@ async def start_autonomous_bot():
     try:
         tasks = []
         if not (config.SM_ENGINE_ENABLED and config.SM_ENGINE_ONLY):
+            from scanner import market_scanner
             tasks.append(market_scanner.run_loop())
         else:
-            print("ℹ️ Старый сканер ракет ОТКЛЮЧЁН (SM_ENGINE_ONLY=true) — торгует только Smart Money 15m.", flush=True)
+            print("ℹ️ Старый сканер ракет ОТКЛЮЧЁН (SM_ENGINE_ONLY=true) — торгует только Smart Money 1H Dual-ML v7 (240 пар).", flush=True)
         await asyncio.gather(
             *tasks,
             sm_live.run_loop(),

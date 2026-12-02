@@ -141,14 +141,16 @@ services:
         value: "15"
       - key: SM_EXIT_ML_MODEL_PATH_JSON
         value: "models/sm_1h_exit_v7_xgb.json"
-      - key: SM_MIN_QV24_V6
-        value: "2000000"
+      - key: SM_MIN_QV24_V7C
+        value: "300000"
       - key: SM_ALLOW_TRADFI_V6
         value: "false"
-      - key: SM_UNIVERSE_V6
-        value: "100"
-      - key: SM_TOP_N_V6
-        value: "100"
+      - key: SM_UNIVERSE_V7C
+        value: "240"
+      - key: SM_TOP_N_V7C
+        value: "240"
+      - key: SM_PREFILTER_DIST_24H_V7C
+        value: "0.045"
       - key: SM_MAX_DRIFT_V6
         value: "0.025"
       - key: SM_SL_ATR_V6

@@ -447,7 +447,7 @@ SM_PB_MIN_CLV = float(os.getenv("SM_PB_MIN_CLV_V5", "0.65"))
 
 SM_MIN_ATR = float(os.getenv("SM_MIN_ATR", "0.008"))
 SM_MAX_ATR = float(os.getenv("SM_MAX_ATR", "0.05"))
-SM_MIN_QV24 = float(os.getenv("SM_MIN_QV24_V6", "2000000"))                # мин. оборот 24h ($2M)
+SM_MIN_QV24 = float(os.getenv("SM_MIN_QV24_V7C", "300000"))               # мин. оборот 24h ($300K для охвата всех 240 перпов Bybit/Gate)
 
 # Стоп / Тейк / Замок прибыли / TTL (чистый асимметричный выход SL + TP 4.0R без раннего БУ и без TTL):
 SM_SL_ATR = float(os.getenv("SM_SL_ATR_V6", "2.5"))                        # 2.5 * ATR14 (1H)
@@ -460,8 +460,9 @@ SM_SAFE_BUFFER_PCT = float(os.getenv("SM_SAFE_BUFFER_PCT_V6", "0.0020"))
 SM_SAFE_FRAC = float(os.getenv("SM_SAFE_FRAC_V6", "0.0"))                  # отключён
 SM_TTL_HOURS = int(os.getenv("SM_TTL_HOURS_V6", "0"))                      # 0 = TTL отключён (держим до SL или TP 4.0R)
 
-SM_UNIVERSE = int(os.getenv("SM_UNIVERSE_V6", "100"))                      # топ-100 ликвидных крипто-перпов биржи
-SM_TOP_N = int(os.getenv("SM_TOP_N_V6", "100"))
+SM_UNIVERSE = int(os.getenv("SM_UNIVERSE_V7C", "240"))                     # топ-240 крипто-перпов биржи (как в широком TG-сканере)
+SM_TOP_N = int(os.getenv("SM_TOP_N_V7C", "240"))
+SM_PREFILTER_DIST_24H = float(os.getenv("SM_PREFILTER_DIST_24H_V7C", "0.045"))  # 2-й этап: свечи #51..#240 грузятся только вблизи 4.5% от 24h High/Low
 SM_REGIME_DEAD = float(os.getenv("SM_REGIME_DEAD", "0.0"))
 SM_MAX_DRIFT = float(os.getenv("SM_MAX_DRIFT_V6", "0.025"))                # макс. дрифт цены до 2.5% на 1H свече
 SM_LOG_FILE = os.getenv("SM_LOG_FILE", "sm_signals_log.csv")
