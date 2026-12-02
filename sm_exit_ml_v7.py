@@ -25,7 +25,7 @@ from sm_ml_v7 import compute_coin_ml_arrays, prepare_btc_arrays
 EXIT_FEAT_NAMES: List[str] = [
     "r_now", "mfe_r", "mae_r", "giveback_r", "log_age_h", "r_vel3", "sl_pct",
     "s_cl_e20", "s_e20_e50", "s_e50_e200", "s_rsi_ctr", "adx14", "atr_ratio", "rng_atr",
-    "s_tbr1", "s_tbr4", "s_tbr24", "rvol", "whale", "s_clv", "s_body", "s_opp_wick",
+    "rvol", "s_clv", "s_body", "s_opp_wick",
     "s_r1", "s_r4", "s_r12", "s_br4", "s_br24", "s_breadth",
 ]
 
@@ -42,7 +42,7 @@ def build_exit_feature_vec(
     r_vel3: float,
     sl_pct: float,
 ) -> np.ndarray:
-    """Собирает 28-мерный sign-invariant вектор состояния открытой сделки."""
+    """Собирает 24-мерный mirror-agnostic sign-invariant вектор OHLCV-состояния сделки."""
     c_px = float(arrs["C"][idx])
     vec = np.array([
         float(r_now),
@@ -59,11 +59,7 @@ def build_exit_feature_vec(
         float(arrs["adx"][idx]),
         float(arrs["atr_ratio"][idx]),
         float(arrs["rng_atr"][idx]),
-        side * (float(arrs["tbr1"][idx]) - 0.5),
-        side * (float(arrs["tbr4"][idx]) - 0.5),
-        side * (float(arrs["tbr24"][idx]) - 0.5),
         float(arrs["rvol"][idx]),
-        float(arrs["whale"][idx]),
         float(arrs["clv"][idx]) if side > 0 else (1.0 - float(arrs["clv"][idx])),
         side * float(arrs["body"][idx]),
         float(arrs["uwick"][idx]) if side > 0 else float(arrs["lwick"][idx]),
@@ -135,6 +131,11 @@ class SmExitMlV7:
                 if not isinstance(data, dict) or data.get("format") != "xgb_json_v1" or not data.get("models"):
                     self.last_error = f"Неверный формат модели в {resolved}"
                     self.loaded_file = None
+                    return None
+                if len(data.get("features", [])) != len(EXIT_FEAT_NAMES):
+                    self.last_error = f"Устаревшая схема признаков ({len(data.get('features', []))} != {len(EXIT_FEAT_NAMES)}) в {resolved}"
+                    self.loaded_file = None
+                    print(f"⚠️ [SM-EXIT ML v7] {self.last_error}", flush=True)
                     return None
                 boosters = []
                 for raw_str in data["models"]:

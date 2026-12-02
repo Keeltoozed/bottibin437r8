@@ -1,0 +1,4 @@
+ts,symbol,side,score,atr_pct,rsi,adx,rvol,alpha4,btc_tr,close,entry,sl_pct,tp1,taker_delta4,funding,open_interest,opened,skip_reason,clv,range_atr,brk_atr,squeeze,base_atr,ai_p,ai_why
+2026-12-02 17:35:55,ETCUSDT,SHORT,7,0.00777,0.0,0.0,2.35,0.0,-0.02448,5.511,,,,nan,nan,nan,0,маржа слишком мала,0.259,0.0,0.0,0.0,0.0,0.224,SM-ML v7 Dual-XGB (JSON)
+2026-12-02 17:38:48,ETCUSDT,SHORT,7,0.00777,0.0,0.0,2.35,0.0,-0.02448,5.511,,,,nan,nan,nan,0,маржа слишком мала,0.259,0.0,0.0,0.0,0.0,0.25,SM-ML v7 Dual-XGB (JSON)
+2026-12-02 17:38:48,LINEAUSDT,LONG,7,0.01413,0.0,0.0,3.47,0.0,-0.02448,0.001785,,,,nan,nan,nan,0,маржа слишком мала,0.632,0.0,0.0,0.0,0.0,0.226,SM-ML v7 Dual-XGB (JSON)

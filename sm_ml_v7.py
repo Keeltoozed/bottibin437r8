@@ -22,8 +22,7 @@ import config
 FEAT_NAMES: List[str] = [
     "s_cl_e20", "s_e20_e50", "s_e50_e200", "s_don24_brk", "s_don48_brk", "s_don96_brk",
     "s_rsi_ctr", "adx14", "atr_pct", "atr_ratio", "bb_w", "rng_atr",
-    "s_tbr1", "s_tbr4", "s_tbr12", "s_tbr24",
-    "rvol", "rtrd", "whale", "log_qv24",
+    "rvol",
     "s_clv", "s_body", "s_opp_wick", "s_same_wick",
     "s_r1", "s_r4", "s_r12", "s_r24", "s_r72",
     "s_alpha4", "s_alpha24", "s_alpha72",
@@ -171,7 +170,7 @@ def compute_coin_ml_arrays(df: pd.DataFrame, btc_ctx: Dict[str, Any]) -> Dict[st
 
 
 def build_feature_vec_at(arrs: Dict[str, np.ndarray], i: int, side: int, mkt_breadth: float) -> np.ndarray:
-    """Собирает 38-мерный sign-invariant вектор признаков на индексе i."""
+    """Собирает 31-мерный mirror-agnostic sign-invariant вектор OHLCV-признаков на индексе i."""
     atr14 = max(float(arrs["atr14"][i]), 1e-9)
     c_px = float(arrs["C"][i])
     vec = np.array([
@@ -187,14 +186,7 @@ def build_feature_vec_at(arrs: Dict[str, np.ndarray], i: int, side: int, mkt_bre
         float(arrs["atr_ratio"][i]),
         float(arrs["bb_w"][i]),
         float(arrs["rng_atr"][i]),
-        side * (float(arrs["tbr1"][i]) - 0.5),
-        side * (float(arrs["tbr4"][i]) - 0.5),
-        side * (float(arrs["tbr12"][i]) - 0.5),
-        side * (float(arrs["tbr24"][i]) - 0.5),
         float(arrs["rvol"][i]),
-        float(arrs["rtrd"][i]),
-        float(arrs["whale"][i]),
-        float(np.log1p(max(float(arrs["qv24"][i]), 0.0))),
         float(arrs["clv"][i]) if side > 0 else (1.0 - float(arrs["clv"][i])),
         side * float(arrs["body"][i]),
         float(arrs["uwick"][i]) if side > 0 else float(arrs["lwick"][i]),
@@ -264,6 +256,11 @@ class SmMlV7Ensemble:
                 if not isinstance(data, dict) or data.get("format") != "xgb_json_v1" or not data.get("models"):
                     self.last_error = f"Неверный формат модели в {resolved}"
                     self.loaded_file = None
+                    return None
+                if len(data.get("features", [])) != len(FEAT_NAMES):
+                    self.last_error = f"Устаревшая схема признаков ({len(data.get('features', []))} != {len(FEAT_NAMES)}) в {resolved}"
+                    self.loaded_file = None
+                    print(f"⚠️ [SM-ML v7] {self.last_error}", flush=True)
                     return None
                 boosters = []
                 for raw_str in data["models"]:
