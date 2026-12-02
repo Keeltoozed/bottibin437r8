@@ -115,25 +115,26 @@ class SmExitMlV7:
         with self._lock:
             if self._bundle is not None and self._loaded_path == target:
                 return self._bundle
-            if not target or not os.path.exists(target):
+            resolved = target if (target and os.path.exists(target)) else (os.path.basename(target) if target and os.path.exists(os.path.basename(target)) else None)
+            if not resolved:
                 if not self._warned_missing:
                     self._warned_missing = True
                     print(f"⚠️ [SM-EXIT ML v7] Файл модели не найден ({target}) — сопровождение по SL/TP.", flush=True)
                 return None
             try:
-                bundle = joblib.load(target)
+                bundle = joblib.load(resolved)
                 if not isinstance(bundle, dict) or "xgb" not in bundle or "hgb" not in bundle:
                     return None
                 self._bundle = bundle
                 self._loaded_path = target
                 print(
-                    f"🤖 [SM-EXIT ML v7] Загружен 3-летний ансамбль сопровождения ({target}, "
+                    f"🤖 [SM-EXIT ML v7] Загружен 3-летний ансамбль сопровождения ({resolved}, "
                     f"{bundle.get('n_snapshots', '?')} снимков сделок)",
                     flush=True,
                 )
                 return self._bundle
             except Exception as e:
-                print(f"⚠️ [SM-EXIT ML v7] Ошибка загрузки ({target}): {e}", flush=True)
+                print(f"⚠️ [SM-EXIT ML v7] Ошибка загрузки ({resolved}): {e}", flush=True)
                 return None
 
     def predict_hold_gain(

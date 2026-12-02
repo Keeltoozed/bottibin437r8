@@ -387,8 +387,9 @@ class BinanceClient:
             if m_name == "bybit":
                 req_params["category"] = "linear"
                 if route_key == "klines":
-                    iv = str(req_params.pop("interval", "5m"))
-                    req_params["interval"] = iv[:-1] if iv.endswith("m") else iv
+                    iv = str(req_params.pop("interval", "5m")).lower()
+                    _bybit_iv = {"1h": "60", "2h": "120", "4h": "240", "6h": "360", "12h": "720", "1d": "D"}
+                    req_params["interval"] = _bybit_iv.get(iv, iv[:-1] if iv.endswith("m") else iv)
                     if "limit" in req_params:
                         # Bybit v5 kline отдаёт до 1000 свечей (раньше тут стоял потолок 200 -> SM-движку не хватало 900 баров)
                         req_params["limit"] = str(min(int(req_params["limit"]), 1000))
@@ -402,7 +403,8 @@ class BinanceClient:
             elif m_name == "bitget":
                 req_params["productType"] = "USDT-FUTURES"
                 if route_key == "klines":
-                    req_params["granularity"] = req_params.pop("interval", "5m")
+                    iv = str(req_params.pop("interval", "5m"))
+                    req_params["granularity"] = (iv[:-1] + iv[-1].upper()) if iv.endswith(("h", "d", "w")) else iv
                     if "limit" in req_params:
                         req_params["limit"] = str(min(int(req_params["limit"]), 200))
             elif m_name == "okx":
@@ -412,7 +414,8 @@ class BinanceClient:
                     s_val = str(req_params.pop("symbol"))
                     req_params["instId"] = (s_val[:-4] + "-USDT-SWAP") if (s_val.endswith("USDT") and "-" not in s_val) else s_val
                 if route_key == "klines":
-                    req_params["bar"] = req_params.pop("interval", "5m")
+                    iv = str(req_params.pop("interval", "5m"))
+                    req_params["bar"] = (iv[:-1] + iv[-1].upper()) if iv.endswith(("h", "d", "w")) else iv
                     if "limit" in req_params:
                         req_params["limit"] = str(min(int(req_params["limit"]), 300))
 

@@ -482,16 +482,64 @@ class SmartMoneyLive:
         print(f"📥 [SM] данные [{TF_INTERVAL}]: {len(syms)} монет, коротких историй {_SHORT['n']}, не на текущем баре {stale}, "
               f"предфильтр Don{don_n} {len(work)}{rss}", flush=True)
 
-        # Обновляем счётчики и статус для HEARTBEAT / дашборда
+        # Обновляем счётчики, радар, воронку и статус для HEARTBEAT / дашборда
+        cands.sort(key=lambda c: (c.get("rank", 0.0), c["score"], c["atr"]), reverse=True)
+        ml_rej = int(rej.get("ml_v7", 0))
+        hg_cnt = len(cands) + ml_rej
         portfolio.last_universe_count = len(syms)
         portfolio.last_scan_str = time.strftime("%H:%M:%S")
         portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7 TP{config.SM_TP1_R:.0f}R (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%"
-        portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + 1
-        cands.sort(key=lambda c: (c.get("rank", 0.0), c["score"], c["atr"]), reverse=True)
+        portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + len(syms)
+        portfolio.funnel_stats["gate_failed"] = portfolio.funnel_stats.get("gate_failed", 0) + max(0, len(syms) - hg_cnt)
+        portfolio.funnel_stats["hard_gates"] = portfolio.funnel_stats.get("hard_gates", 0) + hg_cnt
+        portfolio.funnel_stats["groq_evaluated"] = portfolio.funnel_stats.get("groq_evaluated", 0) + hg_cnt
+        portfolio.funnel_stats["groq_skip"] = portfolio.funnel_stats.get("groq_skip", 0) + ml_rej
+
+        # Живой радар 1H Dual-ML v7 (Топ-15 монет по RVOL/ML для вкладки "Groq Live Radar")
+        radar_rows: List[Dict[str, Any]] = []
+        cand_map = {c["sym"]: c for c in cands}
+        for s_r, df_r in zip(syms, dfs):
+            if df_r is None or len(df_r) < don_n + 2:
+                continue
+            c_r = df_r["close"].values; h_r = df_r["high"].values; l_r = df_r["low"].values; qv_r = df_r["quote_vol"].values
+            avg_q = float(qv_r[-21:-1].mean()) if len(qv_r) >= 21 else 0.0
+            rvol_r = float(qv_r[-1]) / max(avg_q, 1e-9) if avg_q > 0 else 1.0
+            dh_r = float(h_r[-(don_n + 1):-1].max())
+            dl_r = float(l_r[-(don_n + 1):-1].min())
+            px_r = float(c_r[-1])
+            d_up = max(0.0, (dh_r - px_r) / max(px_r, 1e-9) * 100.0)
+            d_dn = max(0.0, (px_r - dl_r) / max(px_r, 1e-9) * 100.0)
+            c_obj = cand_map.get(s_r)
+            if c_obj is not None:
+                c_side = "LONG" if c_obj["side"] > 0 else "SHORT"
+                p_ml = float(c_obj.get("ml_p") or 0.0)
+                sl_d = sl_pct_for(c_obj["atr"], config.SM_SL_ATR, config.SM_SL_MIN, config.SM_SL_MAX)
+                d_brk = 0.0
+                st_lbl = f"🚀 Сигнал 1H Don{don_n} (ML {p_ml*100:.1f}%)" if p_ml > 0 else f"🚀 Сигнал 1H Don{don_n}"
+            else:
+                c_side = "LONG" if d_up <= d_dn else "SHORT"
+                p_ml = 0.0
+                sl_d = 0.025
+                d_brk = min(d_up, d_dn)
+                st_lbl = f"👀 До пробоя Don{don_n}: {d_brk:.2f}%"
+            pct_1h = (px_r / max(float(c_r[-2]), 1e-9) - 1.0) * 100.0
+            radar_rows.append({
+                "symbol": s_r, "candidate_side": c_side, "ml_prob": p_ml,
+                "volume_surge_ratio": round(rvol_r, 2), "pct_5m": round(pct_1h, 2),
+                "sl_pct_distance": sl_d, "short_sl_dist": sl_d,
+                "dist_to_breakout_pct": round(d_brk, 2), "rsi": 50.0, "radar_status": st_lbl,
+                "_sort": (1 if c_obj else 0, p_ml, rvol_r),
+            })
+        radar_rows.sort(key=lambda x: x["_sort"], reverse=True)
+        for rr in radar_rows:
+            rr.pop("_sort", None)
+        portfolio.live_ml_ranking = radar_rows[:15]
+
         print(f"🧭 [SM v7] {TF_INTERVAL} Don{don_n}+MLv7 (BTC 24h {btc_tr*100:+.2f}%, ширина {mkt_breadth*100:.0f}%), монет {len(syms)} (топ {len(top)}), кандидатов {len(cands)}", flush=True)
         await self._ai_review(cands, btc_tr)
         for c in cands:
             await self._try_open(c, btc_tr)
+        portfolio.save()
 
     async def _ai_review(self, cands: List[Dict[str, Any]], btc_tr: float):
         """Gemini оценивает только тех, кого бот реально открыл бы (не открыты, нет кулдауна, есть слоты). Один батч-запрос на скан."""
@@ -563,6 +611,7 @@ class SmartMoneyLive:
             skip = "уже открыта"
         elif (bar - self.last_signal_bar.get(sym, 0) < cd_bars * BAR) or (last_close_ts > 0 and (time.time() - last_close_ts) < cd_bars * BAR):
             skip = f"кулдаун {max(1, (cd_bars * BAR) // 3600)}ч"
+            portfolio.funnel_stats["cooldown_blocked"] = portfolio.funnel_stats.get("cooldown_blocked", 0) + 1
         elif len(portfolio.open_positions) >= config.SM_MAX_SLOTS:
             skip = "слоты заняты"
         elif same_side_cnt >= int(getattr(config, "SM_MAX_SAME_SIDE", 6)):
@@ -631,6 +680,25 @@ class SmartMoneyLive:
                     skip = "tracker отклонил"
         row.update(opened=int(skip is None), skip_reason=skip or "")
         self._log(row)
+        ml_v = float(c.get("ml_p") or c.get("ai_p") or 0.0)
+        dec_lbl = ("BUY" if side == "LONG" else "SHORT") if skip is None else "SKIP"
+        ev_item = {
+            "symbol": sym,
+            "time": time.strftime("%H:%M:%S"),
+            "decision": dec_lbl,
+            "confidence": ml_v,
+            "ml_prob": round(ml_v * 100.0, 1) if ml_v > 0 else None,
+            "model": "SM-ML v7 XGB+HGB",
+            "surge": round(float(c.get("rvol", _fv("rvol"))), 2),
+            "pullback": 0.0,
+            "reason": f"1H Don{int(getattr(config, 'SM_DON_N', 24))} | " + ("Вход открыт" if skip is None else f"Пропуск: {skip}"),
+            "price": row.get("entry") or c["close"],
+            "sl": None,
+            "tp1": row.get("tp1"),
+        }
+        portfolio.recent_evaluations.insert(0, ev_item)
+        if len(portfolio.recent_evaluations) > 30:
+            portfolio.recent_evaluations = portfolio.recent_evaluations[:30]
 
     # ------------------------------------------------------------ ИИ-выход
     @staticmethod
