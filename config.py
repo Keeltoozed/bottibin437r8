@@ -390,8 +390,9 @@ RENDER = bool(os.getenv("RENDER"))
 
 
 # ==============================================================================
-# 9. SMART MONEY 1H ENGINE v6 (sm_live.py) — 1H Don48 + EMA20/50/200 + TP 4.0R (дин. Топ-100: $100 -> $363, DD 34.5%, OOS +32.1%)
-# Используем _V6 ключи, чтобы устаревшие переменные в Render Dashboard не перебили параметры.
+# 9. SMART MONEY 1H ENGINE v7 DUAL-ML (sm_live.py + sm_ml_v7.py + sm_exit_ml_v7.py) — Entry-ML + Exit-ML
+#    23-мес строгий Walk-Forward OOS: 2% риск -> $1,092 (4/4 пол. +, 3.7 сд/д); 4.5% разгон -> до +650% за 30д.
+# Используем _V6/_V7 ключи, чтобы устаревшие переменные в Render Dashboard не перебили параметры.
 # ==============================================================================
 SM_ENGINE_ENABLED = os.getenv("SM_ENGINE_ENABLED", "true").lower() == "true"
 SM_ENGINE_ONLY = os.getenv("SM_ENGINE_ONLY", "true").lower() == "true"     # true: старый сканер выключен, торгует только SM-движок
@@ -400,23 +401,37 @@ SM_TIMEFRAME = os.getenv("SM_TIMEFRAME_V6", "1h").strip().lower()          # о�
 SM_TRADE_24H = os.getenv("SM_TRADE_24H_V6", "true").lower() == "true"      # true: торговля 24/7 без ночного пропуска
 SM_MARGIN_PCT = float(os.getenv("SM_MARGIN_PCT", "0.04"))                  # совместимость
 SM_LEVERAGE = int(os.getenv("SM_LEVERAGE_V6", "50"))                       # 50x Cross Margin
-# Risk-normalized sizing: 2.0% риска депозита на полный стоп (мин. просадка: дин. Топ-100 $100 -> $363, Max DD 34.5%, OOS +32.1%, 0 ликвидаций).
-SM_RISK_PCT = float(os.getenv("SM_RISK_PCT_V6", "0.020"))                  # 2.0% депозита риска на 1 полный SL
+# Агрессивный режим разгона депозита: 8.0% риска на полный стоп, потолок 4.0x депозита (50x Cross).
+# 1 тейк 4R = +32% к депо, ранер 7R = +56%, но в боковике риск слива до ~50%/мес — выводите профит!
+SM_RISK_PCT = float(os.getenv("SM_RISK_PCT_V7", "0.080"))                  # 8.0% депозита риска на 1 полный SL
 SM_NOTIONAL_PCT = float(os.getenv("SM_NOTIONAL_PCT_V6", "0.50"))           # совместимость
-SM_MAX_NOTIONAL_PCT = float(os.getenv("SM_MAX_NOTIONAL_PCT_V6", "2.00"))   # потолок нотионала на 1 сделку (2.0x депозита)
+SM_MAX_NOTIONAL_PCT = float(os.getenv("SM_MAX_NOTIONAL_PCT_V7", "4.00"))   # потолок нотионала на 1 сделку (4.0x депозита)
 SM_NOTIONAL_USDT = float(os.getenv("SM_NOTIONAL_USDT_V6", "0"))            # 0 = риск-нормализованный сайзинг
 SM_REINVEST = os.getenv("SM_REINVEST", "true").lower() == "true"
 SM_MIN_MARGIN_USDT = float(os.getenv("SM_MIN_MARGIN_USDT", "0.05"))
 SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS_V6", "10"))                     # макс. 10 одновременных позиций
 SM_MAX_SAME_SIDE = int(os.getenv("SM_MAX_SAME_SIDE_V6", "6"))              # макс. 6 позиций в одну сторону (анти-корреляция)
 SM_MAX_PER_BAR = int(os.getenv("SM_MAX_PER_BAR_V6", "2"))                  # макс. 2 новых входа в одну сторону на одной 1H свече
-SM_COOLDOWN_BARS = int(os.getenv("SM_COOLDOWN_BARS_V6", "4"))              # 4 x 1H = 4 часа кулдаун по монете
+SM_COOLDOWN_BARS = int(os.getenv("SM_COOLDOWN_BARS_V6", "4"))              # 4 x 1H = 4 часа кулдаун по монете после закрытия
 SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP_V6", "0.0"))              # 0.0 = выкл (чтобы рабочая просадка не замораживала входы)
 
-# Параметры входа (1H Donchian 48 + EMA20/50/200 + RVOL >= 1.5 + CLV >= 0.55):
-SM_DON_N = int(os.getenv("SM_DON_N_V6", "48"))                             # пробой 48-часового максимума/минимума
+# Параметры входа (1H Donchian 24 + EMA20/50/200 + RVOL >= 1.5 + CLV >= 0.55 + Bot #1 Quant ML v7):
+SM_DON_N = int(os.getenv("SM_DON_N_V7", "24"))                             # пробой 24-часового максимума/минимума
 SM_DON_MIN_RVOL = float(os.getenv("SM_DON_MIN_RVOL_V6", "1.5"))            # всплеск объёма >= 1.5x от средней за 20ч
 SM_DON_MIN_CLV = float(os.getenv("SM_DON_MIN_CLV_V6", "0.55"))             # плотное закрытие свечи >= 0.55
+SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot #1: 3-летний ансамбль XGB+HGB на 38 признаках
+SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB", "0.22"))          # порог вероятности TP 4.0R (отсекает ложные пробои)
+SM_ML_V7_MODEL_PATH = os.getenv("SM_ML_V7_MODEL_PATH", "models/sm_1h_v7_ensemble.joblib")
+
+# Bot #2: Exit-ML v7 (XGBRegressor + HistGradientBoostingRegressor на 500k снимках сделок):
+SM_EXIT_ML_ENABLED = os.getenv("SM_EXIT_ML_ENABLED", "true").lower() == "true"
+SM_EXIT_ML_CUT_R = float(os.getenv("SM_EXIT_ML_CUT_R", "-0.20"))                 # резать минус до полного SL, если E[gain] < -0.20R
+SM_EXIT_ML_EXTEND_R = float(os.getenv("SM_EXIT_ML_EXTEND_R", "0.15"))            # тянуть до 7R, если E[gain] > +0.15R
+SM_EXIT_ML_EXTEND_TRIGGER_R = float(os.getenv("SM_EXIT_ML_EXTEND_TRIGGER_R", "3.50"))
+SM_EXIT_ML_EXTEND_LOCK_R = float(os.getenv("SM_EXIT_ML_EXTEND_LOCK_R", "3.20"))  # замок профита +3.2R при продлении
+SM_EXIT_ML_EXTEND_TP_R = float(os.getenv("SM_EXIT_ML_EXTEND_TP_R", "7.0"))       # новая цель ранера +7.0R
+SM_EXIT_ML_MIN_AGE_H = float(os.getenv("SM_EXIT_ML_MIN_AGE_H", "2.0"))           # не трогаем сделки моложе 2ч
+SM_EXIT_ML_MODEL_PATH = os.getenv("SM_EXIT_ML_MODEL_PATH", "models/sm_1h_exit_v7.joblib")
 SM_USE_BTC_REGIME = os.getenv("SM_USE_BTC_REGIME_V6", "false").lower() == "true"
 SM_BOS_N = int(os.getenv("SM_BOS_N_V5", "48"))
 SM_MIN_SCORE = int(os.getenv("SM_MIN_SCORE_V5", "5"))
@@ -444,7 +459,7 @@ SM_SAFE_BUFFER_PCT = float(os.getenv("SM_SAFE_BUFFER_PCT_V6", "0.0020"))
 SM_SAFE_FRAC = float(os.getenv("SM_SAFE_FRAC_V6", "0.0"))                  # отключён
 SM_TTL_HOURS = int(os.getenv("SM_TTL_HOURS_V6", "0"))                      # 0 = TTL отключён (держим до SL или TP 4.0R)
 
-SM_UNIVERSE = int(os.getenv("SM_UNIVERSE_V6", "200"))                      # топ-200 ликвидных крипто-перпов биржи
+SM_UNIVERSE = int(os.getenv("SM_UNIVERSE_V6", "100"))                      # топ-100 ликвидных крипто-перпов биржи
 SM_TOP_N = int(os.getenv("SM_TOP_N_V6", "100"))
 SM_REGIME_DEAD = float(os.getenv("SM_REGIME_DEAD", "0.0"))
 SM_MAX_DRIFT = float(os.getenv("SM_MAX_DRIFT_V6", "0.025"))                # макс. дрифт цены до 2.5% на 1H свече

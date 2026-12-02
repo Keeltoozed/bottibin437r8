@@ -400,6 +400,7 @@ class PortfolioTracker:
             "reason": full_reason,
             "opened_at": pos["opened_at_str"],
             "closed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "closed_at_ts": time.time(),
             "duration_sec": int(time.time() - pos["opened_at"])
         }
         self.trade_history.append(trade_record)

@@ -84,7 +84,7 @@ services:
       # ── EXHAUST GUARD: блок climax-свечей RVOL > 6.5x (OOS +$23, нет проигрыша) ──
       - key: MAX_RVOL_EXHAUST_V3
         value: "6.5"
-      # ── SMART MONEY 1H ENGINE v6: Don48 + EMA20/50/200 + TP4.0R (риск 2.0%, дин. Топ-100: $100 -> $363, DD 34.5%, OOS +32.1%) ──
+      # ── SMART MONEY 1H ENGINE v7 DUAL-ML: Entry-ML + Exit-ML (риск 8.0% агрессивный разгон, потолок 4.0x) ──
       - key: SM_ENGINE_ENABLED
         value: "true"
       - key: SM_ENGINE_ONLY
@@ -95,10 +95,10 @@ services:
         value: "true"
       - key: SM_LEVERAGE_V6
         value: "50"
-      - key: SM_RISK_PCT_V6
-        value: "0.020"
-      - key: SM_MAX_NOTIONAL_PCT_V6
-        value: "2.00"
+      - key: SM_RISK_PCT_V7
+        value: "0.080"
+      - key: SM_MAX_NOTIONAL_PCT_V7
+        value: "4.00"
       - key: SM_NOTIONAL_USDT_V6
         value: "0"
       - key: SM_MAX_SLOTS_V6
@@ -111,18 +111,40 @@ services:
         value: "4"
       - key: SM_MAX_DD_STOP_V6
         value: "0.0"
-      - key: SM_DON_N_V6
-        value: "48"
+      - key: SM_DON_N_V7
+        value: "24"
       - key: SM_DON_MIN_RVOL_V6
         value: "1.5"
       - key: SM_DON_MIN_CLV_V6
         value: "0.55"
+      - key: SM_ML_V7_ENABLED
+        value: "true"
+      - key: SM_ML_V7_MIN_PROB
+        value: "0.22"
+      - key: SM_ML_V7_MODEL_PATH
+        value: "models/sm_1h_v7_ensemble.joblib"
+      - key: SM_EXIT_ML_ENABLED
+        value: "true"
+      - key: SM_EXIT_ML_CUT_R
+        value: "-0.20"
+      - key: SM_EXIT_ML_EXTEND_R
+        value: "0.15"
+      - key: SM_EXIT_ML_EXTEND_TRIGGER_R
+        value: "3.50"
+      - key: SM_EXIT_ML_EXTEND_LOCK_R
+        value: "3.20"
+      - key: SM_EXIT_ML_EXTEND_TP_R
+        value: "7.0"
+      - key: SM_EXIT_ML_MIN_AGE_H
+        value: "2.0"
+      - key: SM_EXIT_ML_MODEL_PATH
+        value: "models/sm_1h_exit_v7.joblib"
       - key: SM_MIN_QV24_V6
         value: "2000000"
       - key: SM_ALLOW_TRADFI_V6
         value: "false"
       - key: SM_UNIVERSE_V6
-        value: "200"
+        value: "100"
       - key: SM_TOP_N_V6
         value: "100"
       - key: SM_MAX_DRIFT_V6

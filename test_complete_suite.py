@@ -319,12 +319,22 @@ async def run_suite():
     binance_client._mirror_ban_type.clear()
     binance_client.active_mirror_idx = 0
 
-    # Проверка параметров SM 1H Don48 v6 (защищены _V6 переменными от старых значений в Render)
-    assert config.SM_TIMEFRAME == "1h" and config.SM_DON_N == 48 and config.SM_TRADE_24H is True
+    # Проверка параметров SM 1H Don24 + Dual-ML v7 (защищены _V6/_V7 переменными от старых значений в Render)
+    assert config.SM_TIMEFRAME == "1h" and config.SM_DON_N == 24 and config.SM_TRADE_24H is True
     assert config.SM_TP1_R == 4.0 and config.SM_BE_TRIGGER_R == 99.0 and config.SM_TTL_HOURS == 0
-    assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.020) < 1e-6
+    assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.080) < 1e-6
+    assert abs(config.SM_MAX_NOTIONAL_PCT - 4.0) < 1e-6
     assert config.SM_MAX_SLOTS == 10 and config.SM_MAX_SAME_SIDE == 6 and config.SM_MAX_PER_BAR == 2
-    print("  ✓ Параметры SM 1H Don48 v6 (TP 4.0R, без раннего БУ и TTL, риск 2.0%, 24/7, 10 слотов) подтверждены!")
+    assert config.SM_UNIVERSE == 100 and config.SM_TOP_N == 100
+    assert config.SM_ML_V7_ENABLED is True and abs(config.SM_ML_V7_MIN_PROB - 0.22) < 1e-6
+    assert config.SM_EXIT_ML_ENABLED is True
+    from sm_ml_v7 import sm_ml_v7
+    from sm_exit_ml_v7 import sm_exit_ml_v7
+    _v7_bundle = sm_ml_v7.load()
+    _v7_exit_bundle = sm_exit_ml_v7.load()
+    assert _v7_bundle is not None and "xgb" in _v7_bundle and "hgb" in _v7_bundle
+    assert _v7_exit_bundle is not None and "xgb" in _v7_exit_bundle and "hgb" in _v7_exit_bundle
+    print("  ✓ Параметры SM 1H Don24 + Dual-ML v7 (Entry+Exit, TP 4R/7R, риск разгона 8.0%, 24/7, топ-100) подтверждены!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

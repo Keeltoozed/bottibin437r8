@@ -18,6 +18,8 @@ from binance_client import binance_client
 from tracker import portfolio
 from smart_money_engine import compute_1h_donchian_features, compute_features, side_flags, sl_pct_for
 from gemini_gate import gemini_gate
+from sm_ml_v7 import sm_ml_v7
+from sm_exit_ml_v7 import sm_exit_ml_v7
 
 BAR = 3600 if getattr(config, "SM_TIMEFRAME", "1h") == "1h" else 900
 MIN_BARS = 210 if BAR == 3600 else 900
@@ -33,19 +35,26 @@ _SHORT = {"n": 0}   # сколько монет пропущено за прох
 
 
 def _to_arr(raw: List[Any]) -> np.ndarray:
-    """Свечи биржи -> компактный float64-массив [open_ms, o, h, l, c, vol, quote_vol, taker_buy_quote]. Экономит память кэша в ~10 раз."""
+    """Свечи биржи -> компактный float64-массив [open_ms, o, h, l, c, vol, quote_vol, taker_buy_quote, trades]. Экономит память кэша в ~10 раз."""
     out = []
     for c in raw or []:
         try:
             tbq = float(c[10]) if len(c) > 10 else np.nan
-            out.append((float(int(c[0])), float(c[1]), float(c[2]), float(c[3]), float(c[4]), float(c[5]), float(c[7]), tbq))
+            trd = float(c[8]) if len(c) > 8 else np.nan
+            out.append((float(int(c[0])), float(c[1]), float(c[2]), float(c[3]), float(c[4]), float(c[5]), float(c[7]), tbq, trd))
         except (ValueError, IndexError, TypeError):
             continue
-    return np.array(out, dtype=np.float64).reshape(-1, 8)
+    return np.array(out, dtype=np.float64).reshape(-1, 9)
 
 
 def _merge(old: np.ndarray, new: np.ndarray) -> np.ndarray:
     """Объединяет массивы свечей по времени открытия; при совпадении побеждает новая запись."""
+    if old.shape[1] != new.shape[1]:
+        # Совместимость со старым 8-колоночным кэшем
+        if old.shape[1] < 9:
+            old = np.column_stack([old, np.full(len(old), np.nan, dtype=np.float64)])
+        if new.shape[1] < 9:
+            new = np.column_stack([new, np.full(len(new), np.nan, dtype=np.float64)])
     a = np.vstack([old, new])
     a = a[np.argsort(a[:, 0], kind="stable")]
     keep = np.r_[a[1:, 0] != a[:-1, 0], True]
@@ -60,8 +69,9 @@ def _df_from_arr(a: np.ndarray) -> Optional[pd.DataFrame]:
     if len(closed) < MIN_BARS:
         _SHORT["n"] += 1
         return None
+    trd_col = closed[:, 8] if closed.shape[1] > 8 else np.full(len(closed), np.nan, dtype=np.float64)
     return pd.DataFrame({"time_s": (closed[:, 0] // 1000).astype(np.int64), "open": closed[:, 1], "high": closed[:, 2], "low": closed[:, 3],
-                         "close": closed[:, 4], "volume": closed[:, 5], "quote_vol": closed[:, 6], "tbq": closed[:, 7]})
+                         "close": closed[:, 4], "volume": closed[:, 5], "quote_vol": closed[:, 6], "tbq": closed[:, 7], "trades": trd_col})
 
 
 def _df_from_klines(raw: List[Any]) -> Optional[pd.DataFrame]:
@@ -227,7 +237,7 @@ class SmartMoneyLive:
         if c_px > dh:
             if clv < min_clv:
                 _rej("clv")
-            elif not (c_px > e50 and e20 > e50 and c_px > e200):
+            elif not (c_px > e20 > e50 > e200):
                 _rej("ema_align")
             else:
                 _rej("PASS_DON")
@@ -235,7 +245,7 @@ class SmartMoneyLive:
         elif c_px < dl:
             if clv > 1.0 - min_clv:
                 _rej("clv")
-            elif not (c_px < e50 and e20 < e50 and c_px < e200):
+            elif not (c_px < e20 < e50 < e200):
                 _rej("ema_align")
             else:
                 _rej("PASS_DON")
@@ -346,11 +356,13 @@ class SmartMoneyLive:
         except Exception as e:
             print(f"⚠️ [SM] не удалось записать лог: {e}", flush=True)
 
-    def _heavy(self, work, btc, btc_tr, rej=None):
-        """Тяжёлая часть (pandas): признаки и оценка сигнала. Запускается в отдельном потоке, чтобы не блокировать heartbeat/ExitManager."""
+    def _heavy(self, work, btc, btc_tr, rej=None, mkt_breadth: float = 0.5):
+        """Тяжёлая часть (pandas + ML v7): признаки и оценка сигнала. Запускается в отдельном потоке."""
         cands = []
         use_1h = (BAR == 3600)
-        don_n = int(getattr(config, "SM_DON_N", 48))
+        don_n = int(getattr(config, "SM_DON_N", 24))
+        ml_on = use_1h and bool(getattr(config, "SM_ML_V7_ENABLED", True))
+        ml_min_p = float(getattr(config, "SM_ML_V7_MIN_PROB", 0.22))
         for s, df in work:
             try:
                 if use_1h:
@@ -360,6 +372,15 @@ class SmartMoneyLive:
                     f = compute_features(df[["time_s", "open", "high", "low", "close", "volume", "quote_vol"]], btc)
                     sgs = self.evaluate(f, btc_tr, rej)
                 for sg in sgs:
+                    if ml_on:
+                        p = sm_ml_v7.predict_proba(df, btc, sg["side"], mkt_breadth)
+                        if p is not None:
+                            if p < ml_min_p:
+                                if rej is not None:
+                                    rej["ml_v7"] = rej.get("ml_v7", 0) + 1
+                                continue
+                            sg["ml_p"] = p
+                            sg["rank"] = p
                     qv = df["quote_vol"].values; tb = df["tbq"].values
                     with np.errstate(all="ignore"):
                         dl = float(np.nanmean((2 * tb[-4:] - qv[-4:]) / np.where(qv[-4:] == 0, np.nan, qv[-4:]))) if not np.isnan(tb[-4:]).all() else float("nan")
@@ -435,10 +456,23 @@ class SmartMoneyLive:
                 has_pb_vol = pb_on and avg_qv20 > 0 and float(qv[-1]) >= pb_rv * 0.95 * avg_qv20
                 if has_bos or has_pb_vol:
                     work.append((s, df))
+        # Ширина рынка (доля монет топ-N выше 1H EMA50) для ансамбля ML v7
+        ab_cnt, ab_tot = 0, 0
+        for df_b in dfs:
+            if df_b is not None and len(df_b) >= 60:
+                c_b = pd.Series(df_b["close"].values.astype(np.float64))
+                if float(c_b.iloc[-1]) > float(c_b.ewm(span=50, adjust=False).mean().iloc[-1]):
+                    ab_cnt += 1
+                ab_tot += 1
+        mkt_breadth = ab_cnt / max(ab_tot, 1) if ab_tot > 0 else 0.5
+
+        # Bot #2 (Exit-ML v7): сопровождает открытые позиции до открытия новых кандидатов (высвобождая слоты)
+        await self.review_exits_ml_v7(btc, mkt_breadth)
+
         # Очистка старых счётчиков bar_opened (старше 2 баров)
         self.bar_opened = {k: v for k, v in self.bar_opened.items() if bar_t - k[0] <= 2 * BAR}
         rej: Dict[str, int] = {}
-        cands = await asyncio.to_thread(self._heavy, work, btc, btc_tr, rej)
+        cands = await asyncio.to_thread(self._heavy, work, btc, btc_tr, rej, mkt_breadth)
         print(f"🔎 [SM] отказы по фильтрам (кандидатов предфильтра {len(work)}): " + (", ".join(f"{k}={v}" for k, v in sorted(rej.items(), key=lambda kv: -kv[1])) or "нет"), flush=True)
         try:
             import resource
@@ -451,10 +485,10 @@ class SmartMoneyLive:
         # Обновляем счётчики и статус для HEARTBEAT / дашборда
         portfolio.last_universe_count = len(syms)
         portfolio.last_scan_str = time.strftime("%H:%M:%S")
-        portfolio.btc_regime_str = f"🚀 1H Don{don_n} TP{config.SM_TP1_R:.0f}R (24/7) | BTC 24h: {btc_tr*100:+.2f}%"
+        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7 TP{config.SM_TP1_R:.0f}R (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%"
         portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + 1
         cands.sort(key=lambda c: (c.get("rank", 0.0), c["score"], c["atr"]), reverse=True)
-        print(f"🧭 [SM v6] {TF_INTERVAL} Don{don_n} (BTC 24h {btc_tr*100:+.2f}%), монет {len(syms)} (топ {len(top)}), кандидатов {len(cands)}", flush=True)
+        print(f"🧭 [SM v7] {TF_INTERVAL} Don{don_n}+MLv7 (BTC 24h {btc_tr*100:+.2f}%, ширина {mkt_breadth*100:.0f}%), монет {len(syms)} (топ {len(top)}), кандидатов {len(cands)}", flush=True)
         await self._ai_review(cands, btc_tr)
         for c in cands:
             await self._try_open(c, btc_tr)
@@ -508,13 +542,26 @@ class SmartMoneyLive:
         row.update(await self._extra(sym))
         if c.get("ai_p") is not None:
             row.update(ai_p=round(c["ai_p"], 2), ai_why=c.get("ai_why", ""))
+        elif c.get("ml_p") is not None:
+            row.update(ai_p=round(c["ml_p"], 3), ai_why="SM-ML v7 XGB+HGB")
         skip = None
         bar = int(f["time_s"].values[i])
         cd_bars = int(getattr(config, "SM_COOLDOWN_BARS", 4))
+        last_close_ts = 0.0
+        for tr in reversed(getattr(portfolio, "trade_history", ())):
+            if tr.get("symbol") == sym:
+                if tr.get("closed_at_ts"):
+                    last_close_ts = float(tr["closed_at_ts"])
+                elif tr.get("closed_at"):
+                    try:
+                        last_close_ts = float(time.mktime(time.strptime(tr["closed_at"], "%Y-%m-%d %H:%M:%S")))
+                    except Exception:
+                        pass
+                break
         same_side_cnt = sum(1 for p in portfolio.open_positions.values() if p.get("side") == side)
         if sym in portfolio.open_positions:
             skip = "уже открыта"
-        elif bar - self.last_signal_bar.get(sym, 0) < cd_bars * BAR:
+        elif (bar - self.last_signal_bar.get(sym, 0) < cd_bars * BAR) or (last_close_ts > 0 and (time.time() - last_close_ts) < cd_bars * BAR):
             skip = f"кулдаун {max(1, (cd_bars * BAR) // 3600)}ч"
         elif len(portfolio.open_positions) >= config.SM_MAX_SLOTS:
             skip = "слоты заняты"
@@ -543,7 +590,7 @@ class SmartMoneyLive:
             if config.SM_NOTIONAL_USDT > 0:
                 notional = config.SM_NOTIONAL_USDT * (ref_eq / max(config.INITIAL_BALANCE, 1.0) if config.SM_REINVEST else 1.0)
             else:
-                notional = (ref_eq * float(getattr(config, "SM_RISK_PCT", 0.020))) / max(sl_pct, 1e-6)
+                notional = (ref_eq * float(getattr(config, "SM_RISK_PCT", 0.080))) / max(sl_pct, 1e-6)
             notional = min(notional, ref_eq * config.SM_MAX_NOTIONAL_PCT)   # жёсткий потолок размера позиции
             margin = round(min(notional / max(config.SM_LEVERAGE, 1), portfolio.cash * 0.5), 4)
             if margin < config.SM_MIN_MARGIN_USDT:
@@ -566,9 +613,10 @@ class SmartMoneyLive:
                 }
                 rvol_val = float(c.get("rvol", _fv("rvol")))
                 clv_val = float(c.get("clv", _fv("clv")))
+                ml_tag = f" | ML {c['ml_p']*100:.1f}%" if c.get("ml_p") is not None else ""
                 ok = portfolio.open_position(
                     symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
-                    groq_reason=f"1H DON{don_n} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R (риск {config.SM_RISK_PCT*100:.1f}%)"
+                    groq_reason=f"1H DON{don_n}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R (риск {config.SM_RISK_PCT*100:.1f}%)"
                                 + (f" | ИИ p={c['ai_p']:.2f}: {c.get('ai_why', '')}" if c.get("ai_p") is not None else ""),
                     leverage=config.SM_LEVERAGE, atr_pct=c["atr"],
                     risk_usd=round(margin * config.SM_LEVERAGE * sl_pct, 3), exit_plan=plan)
@@ -685,6 +733,95 @@ class SmartMoneyLive:
                                 stop_r=round(it["stop_r"], 2), safe=int(it["safe"]), ai_p=round(r["p"], 2), ai_action=r["a"], ai_why=r["w"], closed=did))
         print(f"🤖 [SM-EXIT] ИИ пересмотрел {len(items)} позиций, закрыто досрочно {closed_n} (порог p<={config.GEMINI_EXIT_MAX_P})", flush=True)
 
+    async def review_exits_ml_v7(self, btc: pd.DataFrame, mkt_breadth: float = 0.5):
+        """Bot #2 (Exit-ML v7): раз в час оценивает каждую открытую сделку — режет безнадёжные убытки и тянет ракеты до 7R."""
+        if BAR != 3600 or not getattr(config, "SM_EXIT_ML_ENABLED", True) or not portfolio.open_positions:
+            return
+        if sm_exit_ml_v7.load() is None:
+            return
+        now = time.time()
+        min_age_h = float(getattr(config, "SM_EXIT_ML_MIN_AGE_H", 2.0))
+        cut_thr = float(getattr(config, "SM_EXIT_ML_CUT_R", -0.20))
+        ext_trig_r = float(getattr(config, "SM_EXIT_ML_EXTEND_TRIGGER_R", 3.50))
+        ext_min_gain = float(getattr(config, "SM_EXIT_ML_EXTEND_R", 0.15))
+        ext_lock_r = float(getattr(config, "SM_EXIT_ML_EXTEND_LOCK_R", 3.20))
+        ext_tp_r = float(getattr(config, "SM_EXIT_ML_EXTEND_TP_R", 7.0))
+
+        checked = 0
+        cut_n = 0
+        ext_n = 0
+        for sym, pos in list(portfolio.open_positions.items()):
+            ep = pos.get("exit_plan") or {}
+            if not str(ep.get("profile", "")).startswith("SMART_MONEY_TG"):
+                continue
+            age_h = (now - float(pos.get("opened_at", now))) / 3600.0
+            if age_h < min_age_h:
+                continue
+            pos_id = pos.get("id")
+            df = await self._klines(sym)
+            if df is None or len(df) < 205:
+                continue
+            cur_pos = portfolio.open_positions.get(sym)
+            if cur_pos is None or cur_pos.get("id") != pos_id:
+                continue
+
+            entry = float(cur_pos["entry_price"])
+            cur_px = float(cur_pos.get("current_price") or df["close"].values[-1] or entry)
+            sg = 1 if cur_pos.get("side", "LONG") == "LONG" else -1
+            risk_dist = max(float(cur_pos.get("risk_dist") or abs(entry - float(cur_pos.get("original_sl", cur_pos["wick_sl"])))), entry * 0.005)
+            sl_pct = risk_dist / max(entry, 1e-9)
+            r_now = sg * (cur_px - entry) / risk_dist
+            hi = max(float(cur_pos.get("highest_price", entry)), cur_px)
+            lo = min(float(cur_pos.get("lowest_price", entry)), cur_px)
+            mfe_r = max(0.0, (hi - entry) / risk_dist) if sg > 0 else max(0.0, (entry - lo) / risk_dist)
+            mae_r = -max(0.0, (entry - lo) / risk_dist) if sg > 0 else -max(0.0, (hi - entry) / risk_dist)
+
+            rh = cur_pos.setdefault("ml_r_hist", [])
+            rh.append(float(r_now))
+            if len(rh) > 8:
+                del rh[:-8]
+            r_vel3 = r_now - (rh[-4] if len(rh) >= 4 else 0.0)
+
+            pred_gain = await asyncio.to_thread(
+                sm_exit_ml_v7.predict_hold_gain,
+                df, btc, sg, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct,
+            )
+            if pred_gain is None:
+                continue
+            checked += 1
+
+            cur_pos = portfolio.open_positions.get(sym)
+            if cur_pos is None or cur_pos.get("id") != pos_id:
+                continue
+
+            if r_now < 0.0 and pred_gain < cut_thr:
+                portfolio.close_position(
+                    sym, cur_px,
+                    reason=f"🤖 Exit-ML срез ({r_now:+.2f}R, E={pred_gain:+.2f}R)",
+                    partial_pct=1.0,
+                )
+                cut_n += 1
+                self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
+            elif (not cur_pos.get("ml_extended")) and r_now >= ext_trig_r and pred_gain > ext_min_gain:
+                new_sl = config.round_price(entry + sg * risk_dist * ext_lock_r)
+                old_sl = float(cur_pos["wick_sl"])
+                if (sg > 0 and new_sl > old_sl) or (sg < 0 and new_sl < old_sl):
+                    cur_pos["wick_sl"] = new_sl
+                cur_pos["breakeven_set"] = True
+                cur_pos["tp1"] = config.round_price(entry + sg * risk_dist * ext_tp_r)
+                cur_pos["ml_extended"] = True
+                if isinstance(cur_pos.get("exit_plan"), dict):
+                    cur_pos["exit_plan"]["tp1_r"] = ext_tp_r
+                cur_pos.setdefault("partial_notes", []).append(f"🚀 Exit-ML({ext_tp_r:.0f}R, lock +{ext_lock_r:.1f}R)")
+                portfolio.save()
+                ext_n += 1
+                print(
+                    f"🚀 [SM-EXIT ML v7] {sym} продлён до {ext_tp_r:.0f}R (замок SL +{ext_lock_r:.1f}R={cur_pos['wick_sl']}, E={pred_gain:+.2f}R)",
+                    flush=True,
+                )
+        if checked > 0:
+            print(f"🤖 [SM-EXIT ML v7] проверено {checked} позиций | срезано {cut_n} | продлено до {ext_tp_r:.0f}R: {ext_n}", flush=True)
+
     async def maybe_review_exits(self):
         """Запускает ИИ-пересмотр позиций не чаще, чем раз в GEMINI_EXIT_INTERVAL_MIN минут. Ошибки ИИ-выхода не должны ронять цикл сканера."""
         now = time.time()
@@ -710,7 +847,7 @@ class SmartMoneyLive:
                     if config.SM_NOTIONAL_USDT <= 0 else f"${config.SM_NOTIONAL_USDT:.0f}/сделка")
         ttl_txt = "выкл" if config.SM_TTL_HOURS <= 0 else f"{config.SM_TTL_HOURS}ч"
         win_txt = "24/7" if getattr(config, "SM_TRADE_24H", True) else "08-24"
-        print(f"🧠 [SM v6] {TF_INTERVAL.upper()} Don{getattr(config, 'SM_DON_N', 48)} TP{config.SM_TP1_R:.1f}R | {size_txt}, {config.SM_LEVERAGE}x Cross | "
+        print(f"🧠 [SM v7 Dual-ML (Entry+Exit)] {TF_INTERVAL.upper()} Don{getattr(config, 'SM_DON_N', 24)} TP{config.SM_TP1_R:.1f}R | {size_txt}, {config.SM_LEVERAGE}x Cross | "
               f"слотов {config.SM_MAX_SLOTS} (макс {config.SM_MAX_SAME_SIDE}/сторона, {config.SM_MAX_PER_BAR}/свеча) | "
               f"TTL {ttl_txt} | {win_txt} | {'PAPER' if config.PAPER_TRADING else 'LIVE!'}", flush=True)
         while self.is_running:
