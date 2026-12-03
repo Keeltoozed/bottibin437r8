@@ -125,14 +125,20 @@ services:
         value: "models/sm_1h_v7_xgb.json"
       - key: SM_EXIT_ML_ENABLED
         value: "true"
-      - key: SM_EXIT_ML_CUT_R_V7B
-        value: "-0.15"
+      - key: SM_EXIT_ML_CUT_R_V7E
+        value: "-0.20"
       - key: SM_EXIT_ML_PEAK_ENABLED_V7D
         value: "true"
-      - key: SM_EXIT_ML_PEAK_MIN_R_V7D
-        value: "2.0"
+      - key: SM_EXIT_ML_PEAK_MIN_R_V7E
+        value: "1.20"
+      - key: SM_EXIT_ML_PEAK_REG_THR_V7E
+        value: "-0.05"
       - key: SM_EXIT_ML_PEAK_MARGIN_V7D
         value: "0.35"
+      - key: SM_LOCK2_TRIGGER_R_V7E
+        value: "2.0"
+      - key: SM_LOCK2_LOCK_R_V7E
+        value: "1.0"
       - key: SM_EXIT_ML_EXTEND_MIN_P_V7D
         value: "0.65"
       - key: SM_EXIT_ML_EXTEND_R

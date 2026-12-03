@@ -473,7 +473,17 @@ with tab_pos:
                         portfolio.close_position(sym, pos.get('current_price', 0.0), "Ручное закрытие из интерфейса")
                         st.rerun()
                 st.caption(f"🧠 Логика Groq: {pos.get('groq_reason', 'N/A')}")
-                if pos.get("ml_exit_p_tp") is not None and float(pos.get("ml_exit_r_now", 0.0)) >= 0.8:
+                if pos.get("ml_exit_peak_gain") is not None and float(pos.get("ml_exit_r_now", 0.0)) >= 0.8:
+                    _p_tp_ui = float(pos.get("ml_exit_p_tp") or 0.0) * 100.0
+                    _bsm_ui = float(pos.get("ml_exit_bars_since_mfe") or 0.0)
+                    _reg_thr_ui = float(getattr(config, "SM_EXIT_ML_PEAK_REG_THR", -0.05))
+                    st.caption(
+                        f"🤖 Bot #2 Peak-ML ({pos.get('ml_exit_ts', '')}): "
+                        f"E_hold={float(pos['ml_exit_peak_gain']):+.2f}R (выход < {_reg_thr_ui:+.2f}R) | "
+                        f"шанс 4R={_p_tp_ui:.0f}% | без хая {_bsm_ui:.1f}ч "
+                        f"(при R={float(pos.get('ml_exit_r_now', 0.0)):+.2f}) → {pos.get('ml_exit_verdict', '🛡️ Держим')}"
+                    )
+                elif pos.get("ml_exit_p_tp") is not None and float(pos.get("ml_exit_r_now", 0.0)) >= 0.8:
                     st.caption(
                         f"🤖 Bot #2 Peak-ML ({pos.get('ml_exit_ts', '')}): "
                         f"шанс 4R = {float(pos['ml_exit_p_tp'])*100:.0f}% "

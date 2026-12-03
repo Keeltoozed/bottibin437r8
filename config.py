@@ -423,12 +423,13 @@ SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot
 SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB", "0.22"))          # порог вероятности TP 4.0R (отсекает ложные пробои)
 SM_ML_V7_MODEL_PATH = os.getenv("SM_ML_V7_MODEL_PATH_JSON", "models/sm_1h_v7_xgb.json")
 
-# Bot #2: Exit-ML v7 (Dual-XGBoost JSON: Loss-Cut + Peak-Reversal Profit-Taker):
+# Bot #2: Exit-ML v7 (Triple-XGBoost JSON: Loss-Cut + Peak-Reg Exit-Now-vs-Hold + P(4R)):
 SM_EXIT_ML_ENABLED = os.getenv("SM_EXIT_ML_ENABLED", "true").lower() == "true"
-SM_EXIT_ML_CUT_R = float(os.getenv("SM_EXIT_ML_CUT_R_V7B", "-0.15"))               # резать минус до полного SL, если E[gain] < -0.15R
+SM_EXIT_ML_CUT_R = float(os.getenv("SM_EXIT_ML_CUT_R_V7E", "-0.20"))               # резать минус до полного SL, если E[gain] < -0.20R
 SM_EXIT_ML_PEAK_ENABLED = os.getenv("SM_EXIT_ML_PEAK_ENABLED_V7D", "true").lower() == "true"
-SM_EXIT_ML_PEAK_MIN_R = float(os.getenv("SM_EXIT_ML_PEAK_MIN_R_V7D", "2.0"))         # ловим развороты на пике начиная с +2.0R
-SM_EXIT_ML_PEAK_MARGIN = float(os.getenv("SM_EXIT_ML_PEAK_MARGIN_V7D", "0.35"))      # забираем пик, если EV[держать] < R_now - 0.35R
+SM_EXIT_ML_PEAK_MIN_R = float(os.getenv("SM_EXIT_ML_PEAK_MIN_R_V7E", "1.20"))       # ловим развороты на пике начиная с +1.20R
+SM_EXIT_ML_PEAK_REG_THR = float(os.getenv("SM_EXIT_ML_PEAK_REG_THR_V7E", "-0.05"))  # забираем пик, если прямой E_hold < -0.05R
+SM_EXIT_ML_PEAK_MARGIN = float(os.getenv("SM_EXIT_ML_PEAK_MARGIN_V7D", "0.35"))      # фолбэк EV[держать] < R_now - 0.35R
 SM_EXIT_ML_EXTEND_R = float(os.getenv("SM_EXIT_ML_EXTEND_R", "0.15"))               # фолбэк-порог для продления 7R
 SM_EXIT_ML_EXTEND_MIN_P = float(os.getenv("SM_EXIT_ML_EXTEND_MIN_P_V7D", "0.65"))    # тянем до 7R, если R>=3.5R и P(TP)>=65%
 SM_EXIT_ML_EXTEND_TRIGGER_R = float(os.getenv("SM_EXIT_ML_EXTEND_TRIGGER_R", "3.50"))
@@ -460,6 +461,8 @@ SM_SL_MAX = float(os.getenv("SM_SL_MAX_V6", "0.10"))                       # м�
 SM_TP1_R = float(os.getenv("SM_TP1_R_V6", "4.0"))                          # тейк-профит 4.0R (100% позиции)
 SM_BE_TRIGGER_R = float(os.getenv("SM_BE_TRIGGER_R_V7B", "1.0"))           # +1.0R -> перенос стопа в чистый плюс (+0.25R); на 23м OOS +65% к прибыли и ниже DD
 SM_SAFE_LOCK_R = float(os.getenv("SM_SAFE_LOCK_R_V7D", "0.25"))            # усиленный замок стопа +0.25R (выше всех комиссий)
+SM_LOCK2_TRIGGER_R = float(os.getenv("SM_LOCK2_TRIGGER_R_V7E", "2.0"))       # Stage-2 Profit-Lock: при >= +2.0R поднимаем замок SL до +1.0R!
+SM_LOCK2_LOCK_R = float(os.getenv("SM_LOCK2_LOCK_R_V7E", "1.0"))             # гарантированный минимум +1.0R (~+100..250%) для каждой ракеты!
 SM_SAFE_BUFFER_PCT = float(os.getenv("SM_SAFE_BUFFER_PCT_V6", "0.0020"))
 SM_SAFE_FRAC = float(os.getenv("SM_SAFE_FRAC_V6", "0.0"))                  # отключён
 SM_TTL_HOURS = int(os.getenv("SM_TTL_HOURS_V6", "0"))                      # 0 = TTL отключён (держим до SL или TP 4.0R)

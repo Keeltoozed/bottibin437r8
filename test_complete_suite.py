@@ -328,7 +328,9 @@ async def run_suite():
     assert config.SM_UNIVERSE == 240 and config.SM_TOP_N == 240 and abs(config.SM_MIN_QV24 - 300000) < 1e-6
     assert config.SM_ML_V7_ENABLED is True and abs(config.SM_ML_V7_MIN_PROB - 0.22) < 1e-6
     assert config.SM_EXIT_ML_ENABLED is True
-    assert abs(config.SM_EXIT_ML_CUT_R - (-0.15)) < 1e-6 and abs(config.SM_EXIT_ML_MIN_AGE_H - 1.0) < 1e-6
+    assert abs(config.SM_EXIT_ML_CUT_R - (-0.20)) < 1e-6 and abs(config.SM_EXIT_ML_MIN_AGE_H - 1.0) < 1e-6
+    assert abs(config.SM_EXIT_ML_PEAK_MIN_R - 1.20) < 1e-6 and abs(config.SM_EXIT_ML_PEAK_REG_THR - (-0.05)) < 1e-6
+    assert abs(config.SM_LOCK2_TRIGGER_R - 2.0) < 1e-6 and abs(config.SM_LOCK2_LOCK_R - 1.0) < 1e-6
     assert config.SM_EXIT_ML_INTERVAL_MIN == 5
     import json as _json_test
     with open("portfolio_backup_live.json", "r", encoding="utf-8") as _bfp:
@@ -343,11 +345,11 @@ async def run_suite():
     _v7_bundle = sm_ml_v7.load()
     _v7_exit_bundle = sm_exit_ml_v7.load()
     assert _v7_bundle is not None and _v7_bundle.get("format") == "xgb_json_v1" and len(_v7_bundle.get("boosters", [])) == 2
-    assert _v7_exit_bundle is not None and _v7_exit_bundle.get("format") == "xgb_json_v2"
-    assert len(_v7_exit_bundle.get("boosters", [])) == 2 and len(_v7_exit_bundle.get("peak_boosters", [])) == 2
+    assert _v7_exit_bundle is not None and _v7_exit_bundle.get("format") == "xgb_json_v3"
+    assert len(_v7_exit_bundle.get("boosters", [])) == 2 and len(_v7_exit_bundle.get("peak_reg_boosters", [])) == 2 and len(_v7_exit_bundle.get("peak_boosters", [])) == 2
     assert config.SM_EXIT_ML_PEAK_ENABLED is True
     assert sm_ml_v7.status_summary()[0] is True and sm_exit_ml_v7.status_summary()[0] is True
-    print("  ✓ Параметры SM 1H Don24 + Dual-ML v7 JSON (Entry+Loss+Peak 15m/1h, БУ+0.25R, TP 4R/7R, риск разгона 8.0%, топ-240) подтверждены!")
+    print("  ✓ Параметры SM 1H Don24 + Dual-ML v7e JSON (Entry+Loss+PeakNow 30-feat, БУ+0.25R, Lock2 2R->+1R, TP 4R/7R, риск 8.0%, топ-240) подтверждены!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

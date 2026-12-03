@@ -34,6 +34,7 @@ def prepare_btc_arrays(btc_df: pd.DataFrame) -> Dict[str, Any]:
     """Предрасчёт бенчмарка BTC на 1H свечах."""
     btc_ts = btc_df["time_s"].values.astype(np.int64)
     sc = pd.Series(btc_df["close"].values.astype(np.float64))
+    r1 = (sc / sc.shift(1) - 1.0).fillna(0.0).values
     r4 = (sc / sc.shift(4) - 1.0).fillna(0.0).values
     r24 = (sc / sc.shift(24) - 1.0).fillna(0.0).values
     r72 = (sc / sc.shift(72) - 1.0).fillna(0.0).values
@@ -43,6 +44,7 @@ def prepare_btc_arrays(btc_df: pd.DataFrame) -> Dict[str, Any]:
     btr = e20 / np.maximum(e50, 1e-9) - 1.0
     return {
         "map": {int(t): i for i, t in enumerate(btc_ts)},
+        "r1": r1,
         "r4": r4,
         "r24": r24,
         "r72": r72,
@@ -136,6 +138,8 @@ def compute_coin_ml_arrays(df: pd.DataFrame, btc_ctx: Dict[str, Any]) -> Dict[st
     body = (c - o) / rng
     uwick = (h - np.maximum(o, c)) / rng
     lwick = (np.minimum(o, c) - l) / rng
+    uwick3 = pd.Series(uwick).rolling(3, min_periods=1).mean().values
+    lwick3 = pd.Series(lwick).rolling(3, min_periods=1).mean().values
     rng_atr = rng / np.maximum(atr14, 1e-9)
 
     r1 = (sc / sc.shift(1) - 1.0).fillna(0.0).values
@@ -148,6 +152,7 @@ def compute_coin_ml_arrays(df: pd.DataFrame, btc_ctx: Dict[str, Any]) -> Dict[st
     b_idx = np.array([bmap.get(int(t), -1) for t in ts], dtype=np.int32)
     vb = b_idx >= 0
     bi0 = np.maximum(b_idx, 0)
+    br1 = np.where(vb, btc_ctx["r1"][bi0], 0.0)
     br4 = np.where(vb, btc_ctx["r4"][bi0], 0.0)
     br24 = np.where(vb, btc_ctx["r24"][bi0], 0.0)
     br72 = np.where(vb, btc_ctx["r72"][bi0], 0.0)
@@ -156,15 +161,15 @@ def compute_coin_ml_arrays(df: pd.DataFrame, btc_ctx: Dict[str, Any]) -> Dict[st
 
     hr = (ts % 86400) / 86400.0 * 2.0 * np.pi
     return dict(
-        ts=ts, O=o, H=h, L=l, C=c,
+        ts=ts, O=o, H=h, L=l, C=c, qv=qv,
         atr=atr_pct, atr14=atr14, atr_ratio=atr_ratio, bb_w=bb_w, rng_atr=rng_atr,
         e20=e20, e50=e50, e200=e200, rsi=rsi14, adx=adx14,
         d24h=d24h, d24l=d24l, d48h=d48h, d48l=d48l, d96h=d96h, d96l=d96l,
         qv24=qv24, rvol=rvol, rtrd=rtrd, whale=whale,
         tbr1=tbr1, tbr4=tbr4, tbr12=tbr12, tbr24=tbr24,
-        clv=clv, body=body, uwick=uwick, lwick=lwick,
+        clv=clv, body=body, uwick=uwick, lwick=lwick, uwick3=uwick3, lwick3=lwick3,
         r1=r1, r4=r4, r12=r12, r24=r24, r72=r72,
-        br4=br4, br24=br24, br72=br72, br168=br168, btr=btr,
+        br1=br1, br4=br4, br24=br24, br72=br72, br168=br168, btr=btr,
         hsin=np.sin(hr), hcos=np.cos(hr),
     )
 

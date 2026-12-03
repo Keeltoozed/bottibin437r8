@@ -27,6 +27,7 @@ EXIT_FEAT_NAMES: List[str] = [
     "s_cl_e20", "s_e20_e50", "s_e50_e200", "s_rsi_ctr", "adx14", "atr_ratio", "rng_atr",
     "rvol", "s_clv", "s_body", "s_opp_wick",
     "s_r1", "s_r4", "s_r12", "s_br4", "s_br24", "s_breadth",
+    "giveback_frac", "log_bars_since_mfe", "r_vel1", "vol_decay", "opp_wick_3b", "s_br1",
 ]
 
 
@@ -41,14 +42,19 @@ def build_exit_feature_vec(
     age_h: float,
     r_vel3: float,
     sl_pct: float,
+    bars_since_mfe: float = 0.0,
+    r_vel1: float = 0.0,
+    vol_decay: float = 1.0,
 ) -> np.ndarray:
-    """Собирает 24-мерный mirror-agnostic sign-invariant вектор OHLCV-состояния сделки."""
+    """Собирает 30-мерный mirror-agnostic sign-invariant вектор OHLCV-состояния сделки и истощения пика."""
     c_px = float(arrs["C"][idx])
+    gb = float(mfe_r) - float(r_now)
+    gb_frac = gb / max(float(mfe_r), 0.5)
     vec = np.array([
         float(r_now),
         float(mfe_r),
         float(mae_r),
-        float(mfe_r - r_now),
+        float(gb),
         float(np.log1p(max(age_h, 0.0))),
         float(r_vel3),
         float(sl_pct),
@@ -69,6 +75,12 @@ def build_exit_feature_vec(
         side * float(arrs["br4"][idx]),
         side * float(arrs["br24"][idx]),
         side * (float(mkt_breadth) - 0.5),
+        float(gb_frac),
+        float(np.log1p(max(bars_since_mfe, 0.0))),
+        float(r_vel1),
+        float(np.clip(vol_decay, 0.0, 5.0)),
+        float(arrs["uwick3"][idx]) if side > 0 else float(arrs["lwick3"][idx]),
+        side * float(arrs["br1"][idx]),
     ], dtype=np.float32)
     return np.nan_to_num(vec, nan=0.0, posinf=10.0, neginf=-10.0)
 
@@ -84,14 +96,18 @@ def extract_live_exit_vec(
     age_h: float,
     r_vel3: float,
     sl_pct: float,
+    bars_since_mfe: float = 0.0,
+    r_vel1: float = 0.0,
+    vol_decay: float = 1.0,
 ) -> Optional[np.ndarray]:
-    """Извлекает 28 признаков для сопровождаемой позиции на последней закрытой 1H свече."""
+    """Извлекает 30 признаков для сопровождаемой позиции на последней закрытой 1H свече."""
     if df is None or btc_df is None or len(df) < 205:
         return None
     btc_ctx = prepare_btc_arrays(btc_df)
     arrs = compute_coin_ml_arrays(df, btc_ctx)
     return build_exit_feature_vec(
-        arrs, len(df) - 1, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct
+        arrs, len(df) - 1, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct,
+        bars_since_mfe=bars_since_mfe, r_vel1=r_vel1, vol_decay=vol_decay,
     )
 
 
@@ -128,7 +144,7 @@ class SmExitMlV7:
 
                 with open(resolved, "r", encoding="utf-8") as fp:
                     data = json.load(fp)
-                if not isinstance(data, dict) or data.get("format") not in ("xgb_json_v1", "xgb_json_v2") or not data.get("models"):
+                if not isinstance(data, dict) or data.get("format") not in ("xgb_json_v1", "xgb_json_v2", "xgb_json_v3") or not data.get("models"):
                     self.last_error = f"Неверный формат модели в {resolved}"
                     self.loaded_file = None
                     return None
@@ -142,6 +158,11 @@ class SmExitMlV7:
                     b = xgb.Booster()
                     b.load_model(bytearray(raw_str.encode("utf-8")))
                     boosters.append(b)
+                peak_reg_boosters = []
+                for raw_str in data.get("peak_reg_models", []):
+                    b = xgb.Booster()
+                    b.load_model(bytearray(raw_str.encode("utf-8")))
+                    peak_reg_boosters.append(b)
                 peak_boosters = []
                 for raw_str in data.get("peak_models", []):
                     b = xgb.Booster()
@@ -150,6 +171,7 @@ class SmExitMlV7:
                 self._bundle = {
                     "format": data.get("format", "xgb_json_v1"),
                     "boosters": boosters,
+                    "peak_reg_boosters": peak_reg_boosters,
                     "peak_boosters": peak_boosters,
                     "features": data.get("features", EXIT_FEAT_NAMES),
                     "n_snapshots": data.get("n_snapshots", "?"),
@@ -162,7 +184,7 @@ class SmExitMlV7:
                 self.last_error = None
                 print(
                     f"🤖 [SM-EXIT ML v7] Загружен 3-летний ансамбль сопровождения Dual-XGBoost JSON ({resolved}, "
-                    f"loss={len(boosters)}/{self._bundle['n_snapshots']}, peak={len(peak_boosters)}/{self._bundle['n_win_snapshots']})",
+                    f"loss={len(boosters)}/{self._bundle['n_snapshots']}, peak_reg={len(peak_reg_boosters)}, peak={len(peak_boosters)}/{self._bundle['n_win_snapshots']})",
                     flush=True,
                 )
                 return self._bundle
@@ -178,9 +200,15 @@ class SmExitMlV7:
             self.load()
         if self._bundle is not None:
             n_m = len(self._bundle.get("boosters", []))
+            n_pr = len(self._bundle.get("peak_reg_boosters", []))
             n_p = len(self._bundle.get("peak_boosters", []))
             fname = os.path.basename(self.loaded_file or self._loaded_path or "sm_1h_exit_v7_xgb.json")
-            mode_lbl = "Loss+Peak XGB JSON" if n_p > 0 else f"{n_m}x XGB JSON"
+            if n_pr > 0:
+                mode_lbl = "Loss+PeakNow XGB JSON"
+            elif n_p > 0:
+                mode_lbl = "Loss+Peak XGB JSON"
+            else:
+                mode_lbl = f"{n_m}x XGB JSON"
             return True, f"🟢 Активен ({fname}, {mode_lbl})"
         return False, f"🔴 Ошибка: {self.last_error or 'модель не загружена'}"
 
@@ -197,6 +225,9 @@ class SmExitMlV7:
         age_h: float,
         r_vel3: float,
         sl_pct: float,
+        bars_since_mfe: float = 0.0,
+        r_vel1: float = 0.0,
+        vol_decay: float = 1.0,
     ) -> Optional[float]:
         bundle = self.load()
         if bundle is None:
@@ -205,7 +236,8 @@ class SmExitMlV7:
         if not boosters:
             return None
         vec = extract_live_exit_vec(
-            df, btc_df, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct
+            df, btc_df, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct,
+            bars_since_mfe=bars_since_mfe, r_vel1=r_vel1, vol_decay=vol_decay,
         )
         if vec is None:
             return None
@@ -228,10 +260,36 @@ class SmExitMlV7:
         age_h: float,
         r_vel3: float,
         sl_pct: float,
+        bars_since_mfe: float = 0.0,
+        r_vel1: float = 0.0,
+        vol_decay: float = 1.0,
     ) -> Optional[float]:
         """Предсказывает E[R_final - R_now]. Отрицательное при r_now < 0 -> резать."""
         return self._predict_boosters(
-            "boosters", df, btc_df, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct
+            "boosters", df, btc_df, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct,
+            bars_since_mfe=bars_since_mfe, r_vel1=r_vel1, vol_decay=vol_decay,
+        )
+
+    def predict_peak_hold_gain(
+        self,
+        df: pd.DataFrame,
+        btc_df: pd.DataFrame,
+        side: int,
+        mkt_breadth: float,
+        r_now: float,
+        mfe_r: float,
+        mae_r: float,
+        age_h: float,
+        r_vel3: float,
+        sl_pct: float,
+        bars_since_mfe: float = 0.0,
+        r_vel1: float = 0.0,
+        vol_decay: float = 1.0,
+    ) -> Optional[float]:
+        """Прямой прогноз остаточного прироста E_hold[R_final - R_now] для плюсовой сделки (>= 0.8R)."""
+        return self._predict_boosters(
+            "peak_reg_boosters", df, btc_df, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct,
+            bars_since_mfe=bars_since_mfe, r_vel1=r_vel1, vol_decay=vol_decay,
         )
 
     def predict_tp_prob(
@@ -246,10 +304,14 @@ class SmExitMlV7:
         age_h: float,
         r_vel3: float,
         sl_pct: float,
+        bars_since_mfe: float = 0.0,
+        r_vel1: float = 0.0,
+        vol_decay: float = 1.0,
     ) -> Optional[float]:
         """Предсказывает вероятность P(дойти до TP 4R раньше отката к БУ +0.25R)."""
         return self._predict_boosters(
-            "peak_boosters", df, btc_df, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct
+            "peak_boosters", df, btc_df, side, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct,
+            bars_since_mfe=bars_since_mfe, r_vel1=r_vel1, vol_decay=vol_decay,
         )
 
 
@@ -292,11 +354,12 @@ def train_exit_model(
     y_loss_rows: List[float] = []
     X_win_rows: List[np.ndarray] = []
     y_win_rows: List[int] = []
+    y_win_reg_rows: List[float] = []
     n_trades = 0
     for sym, a in coins_arrs.items():
         ts = a["ts"]
         n = len(ts)
-        H, L, O, C = a["H"], a["L"], a["O"], a["C"]
+        H, L, O, C, QV = a["H"], a["L"], a["O"], a["C"], a["qv"]
         for i in range(205, n - 2):
             qv24 = float(a["qv24"][i])
             rv = float(a["rvol"][i])
@@ -323,8 +386,10 @@ def train_exit_model(
             cur_sl = sl
             mfe = 0.0
             mae = 0.0
+            mfe_bar = i
+            qv_peak = max(float(QV[i]), 1e-9)
             r_hist: List[float] = []
-            bar_states: List[Tuple[int, float, float, float, int, float]] = []
+            bar_states: List[Tuple[int, float, float, float, int, float, int, float, float]] = []
             hit_tp = 0
             r_fin = (side * (float(C[end - 1]) / entry - 1.0) - 0.0012) / sl_pct
             for j in range(i + 1, end):
@@ -341,32 +406,50 @@ def train_exit_model(
                 r_hi = side * ((hj if side > 0 else lj) / entry - 1.0) / sl_pct
                 r_lo = side * ((lj if side > 0 else hj) / entry - 1.0) / sl_pct
                 r_now = side * (cj / entry - 1.0) / sl_pct
-                mfe = max(mfe, r_hi)
+                if r_hi > mfe:
+                    mfe = r_hi
+                    mfe_bar = j
                 mae = min(mae, r_lo)
                 if mfe >= 1.0:
                     cur_sl = be_sl
+                qv_peak = max(qv_peak, float(QV[j]))
+                r_prev1 = r_hist[-1] if r_hist else 0.0
+                r_prev3 = r_hist[-3] if len(r_hist) >= 3 else 0.0
                 r_hist.append(r_now)
                 age = j - i
-                r_vel3 = r_now - (r_hist[-4] if len(r_hist) >= 4 else 0.0)
-                bar_states.append((j, r_now, mfe, mae, age, r_vel3))
+                bars_since_mfe = j - mfe_bar
+                vol_decay = float(QV[j]) / qv_peak
+                bar_states.append((j, r_now, mfe, mae, age, r_now - r_prev3, bars_since_mfe, r_now - r_prev1, vol_decay))
 
             n_trades += 1
-            for j, r_now, mf, ma, age, rv3 in bar_states:
+            for j, r_now, mf, ma, age, rv3, bsm, rv1, vd in bar_states:
                 if r_now >= 0.8:
                     mb = mkt_breadth.get(int(ts[j]), 0.5)
-                    X_win_rows.append(build_exit_feature_vec(a, j, side, mb, r_now, mf, ma, age, rv3, sl_pct))
+                    X_win_rows.append(
+                        build_exit_feature_vec(
+                            a, j, side, mb, r_now, mf, ma, age, rv3, sl_pct,
+                            bars_since_mfe=bsm, r_vel1=rv1, vol_decay=vd,
+                        )
+                    )
                     y_win_rows.append(hit_tp)
+                    y_win_reg_rows.append(float(np.clip(r_fin - r_now, -3.5, 4.0)))
                 elif (n_trades % 2 == 0) and (age in (1, 2) or age % 3 == 0):
                     mb = mkt_breadth.get(int(ts[j]), 0.5)
-                    X_loss_rows.append(build_exit_feature_vec(a, j, side, mb, r_now, mf, ma, age, rv3, sl_pct))
+                    X_loss_rows.append(
+                        build_exit_feature_vec(
+                            a, j, side, mb, r_now, mf, ma, age, rv3, sl_pct,
+                            bars_since_mfe=bsm, r_vel1=rv1, vol_decay=vd,
+                        )
+                    )
                     y_loss_rows.append(float(np.clip(r_fin - r_now, -3.0, 5.0)))
 
     X_loss = np.array(X_loss_rows, dtype=np.float32)
     y_loss = np.array(y_loss_rows, dtype=np.float32)
     X_win = np.array(X_win_rows, dtype=np.float32)
     y_win = np.array(y_win_rows, dtype=np.int32)
+    y_win_reg = np.array(y_win_reg_rows, dtype=np.float32)
     print(
-        f"🤖 [SM-EXIT ML v7] Обучение Loss-Cut ({len(y_loss):,} снимков) + Peak-Reversal ({len(y_win):,} снимков, P(4R)={y_win.mean()*100:.1f}%) из {n_trades:,} сделок...",
+        f"🤖 [SM-EXIT ML v7] Обучение Loss-Cut ({len(y_loss):,}) + Peak-Reg ({len(y_win_reg):,}) + P(4R) ({len(y_win):,}, TP={y_win.mean()*100:.1f}%) из {n_trades:,} сделок...",
         flush=True,
     )
 
@@ -383,6 +466,19 @@ def train_exit_model(
     )
     em_lg.fit(X_loss, y_loss)
 
+    pr_dw = xgb.XGBRegressor(
+        n_estimators=220, max_depth=3, learning_rate=0.03, subsample=0.75, colsample_bytree=0.7,
+        min_child_weight=100, reg_lambda=15.0, tree_method="hist", n_jobs=4, random_state=42,
+    )
+    pr_dw.fit(X_win, y_win_reg)
+
+    pr_lg = xgb.XGBRegressor(
+        n_estimators=200, max_depth=0, max_leaves=7, grow_policy="lossguide", tree_method="hist",
+        learning_rate=0.03, subsample=0.75, colsample_bytree=0.7, min_child_weight=100, reg_lambda=15.0,
+        n_jobs=4, random_state=99,
+    )
+    pr_lg.fit(X_win, y_win_reg)
+
     pw_dw = xgb.XGBClassifier(
         n_estimators=220, max_depth=3, learning_rate=0.03, subsample=0.75, colsample_bytree=0.7,
         min_child_weight=100, reg_lambda=15.0, tree_method="hist", eval_metric="logloss", n_jobs=4, random_state=42,
@@ -398,10 +494,14 @@ def train_exit_model(
 
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     bundle = {
-        "format": "xgb_json_v2",
+        "format": "xgb_json_v3",
         "models": [
             bytes(em_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
             bytes(em_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+        ],
+        "peak_reg_models": [
+            bytes(pr_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+            bytes(pr_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
         ],
         "peak_models": [
             bytes(pw_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),

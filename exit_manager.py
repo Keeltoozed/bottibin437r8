@@ -185,8 +185,12 @@ class ExitManager:
                     # ЛОГИКА СОПРОВОЖДЕНИЯ ДЛЯ LONG (ДИНАМИЧЕСКИЙ 3-STAGE ВЫХОД)
                     # ==========================================================
                     if side == "LONG":
-                        highest = max(pos.get("highest_price", cur_price), cur_price)
+                        prev_hi = float(pos.get("highest_price", cur_price) or cur_price)
+                        highest = max(prev_hi, cur_price)
                         pos["highest_price"] = highest
+                        pos.setdefault("mfe_at_ts", float(pos.get("opened_at", now)))
+                        if cur_price > prev_hi:
+                            pos["mfe_at_ts"] = now
                         mfe_dist = max(0.0, highest - entry)
                         mfe_pct = mfe_dist / max(entry, 1e-9)
                         mfe_r = mfe_dist / risk_dist
@@ -304,6 +308,20 @@ class ExitManager:
                                 portfolio.save()
                                 print(f"🛡️ [ML SHIELD] {sym}: MFE {mfe_r:.2f}R ≥ {eff_early_be_r:.2f}R | Стоп перенесен в чистый плюс {pos['wick_sl']}!", flush=True)
 
+                        # Stage-2 Profit-Lock Ratchet (по умолчанию >= 2.0R -> замок стопа на +1.0R!)
+                        if is_tg_profile and not pos["tp1_hit"] and not pos.get("lock2_set"):
+                            l2_trig = float(ep.get("lock2_trigger_r", getattr(config, "SM_LOCK2_TRIGGER_R", 2.0)))
+                            l2_lock = float(ep.get("lock2_lock_r", getattr(config, "SM_LOCK2_LOCK_R", 1.0)))
+                            if 0 < l2_trig < 90.0 and mfe_r >= l2_trig:
+                                l2_price = config.round_price(entry + l2_lock * risk_dist)
+                                if l2_price > pos["wick_sl"]:
+                                    pos["wick_sl"] = l2_price
+                                pos["breakeven_set"] = True
+                                pos["lock2_set"] = True
+                                pos.setdefault("partial_notes", []).append(f"Lock2(+{l2_lock:.1f}R)")
+                                portfolio.save()
+                                print(f"🔒 [PROFIT LOCK 2R] {sym}: MFE {mfe_r:.2f}R ≥ {l2_trig:.1f}R | Замок SL → +{l2_lock:.1f}R ({pos['wick_sl']})!", flush=True)
+
                         # Stage 1 (TP1 / Lock1): перенос SL в плюс (учитывает и пик свечи highest в Full-Hold, чтобы не пропустить быстрый сквиз типа ELSA +3.84%!)
                         hit_tp1_l = (cur_price >= tp1) or ((tp1_share <= 0.001 or tp1_share >= 0.999) and highest >= tp1)
                         if not pos["tp1_hit"] and hit_tp1_l:
@@ -416,8 +434,12 @@ class ExitManager:
                     # ЛОГИКА СОПРОВОЖДЕНИЯ ДЛЯ SHORT (ДИНАМИЧЕСКИЙ 3-STAGE ВЫХОД)
                     # ==========================================================
                     else:
-                        lowest = min(pos.get("lowest_price", cur_price), cur_price)
+                        prev_lo = float(pos.get("lowest_price", cur_price) or cur_price)
+                        lowest = min(prev_lo, cur_price)
                         pos["lowest_price"] = lowest
+                        pos.setdefault("mfe_at_ts", float(pos.get("opened_at", now)))
+                        if cur_price < prev_lo:
+                            pos["mfe_at_ts"] = now
                         mfe_dist = max(0.0, entry - lowest)
                         mfe_pct = mfe_dist / max(entry, 1e-9)
                         mfe_r = mfe_dist / risk_dist
@@ -532,6 +554,20 @@ class ExitManager:
                                 pos.setdefault("partial_notes", []).append("Shield(БУ+)")
                                 portfolio.save()
                                 print(f"🛡️ [ML SHIELD] {sym}: MFE {mfe_r:.2f}R ≥ {eff_early_be_r:.2f}R | Стоп перенесен в чистый плюс {pos['wick_sl']}!", flush=True)
+
+                        # Stage-2 Profit-Lock Ratchet SHORT (по умолчанию >= 2.0R -> замок стопа на +1.0R!)
+                        if is_tg_profile and not pos["tp1_hit"] and not pos.get("lock2_set"):
+                            l2_trig = float(ep.get("lock2_trigger_r", getattr(config, "SM_LOCK2_TRIGGER_R", 2.0)))
+                            l2_lock = float(ep.get("lock2_lock_r", getattr(config, "SM_LOCK2_LOCK_R", 1.0)))
+                            if 0 < l2_trig < 90.0 and mfe_r >= l2_trig:
+                                l2_price = config.round_price(entry - l2_lock * risk_dist)
+                                if l2_price < pos["wick_sl"]:
+                                    pos["wick_sl"] = l2_price
+                                pos["breakeven_set"] = True
+                                pos["lock2_set"] = True
+                                pos.setdefault("partial_notes", []).append(f"Lock2(+{l2_lock:.1f}R)")
+                                portfolio.save()
+                                print(f"🔒 [PROFIT LOCK 2R] {sym}: MFE {mfe_r:.2f}R ≥ {l2_trig:.1f}R | Замок SL → +{l2_lock:.1f}R ({pos['wick_sl']})!", flush=True)
 
                         # Stage 1 (TP1 / Lock1): перенос SL в плюс (учитывает и пик шорта lowest в Full-Hold, чтобы не пропустить быстрый пролив!)
                         hit_tp1_s = (cur_price <= tp1) or ((tp1_share <= 0.001 or tp1_share >= 0.999) and lowest <= tp1)

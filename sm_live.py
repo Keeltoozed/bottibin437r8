@@ -673,6 +673,8 @@ class SmartMoneyLive:
                     "trail_r": 99.0, "early_be_r": safe_r,
                     "safe_lock_r": float(getattr(config, "SM_SAFE_LOCK_R", 0.0)),
                     "safe_buf_pct": float(getattr(config, "SM_SAFE_BUFFER_PCT", 0.0020)),
+                    "lock2_trigger_r": float(getattr(config, "SM_LOCK2_TRIGGER_R", 2.0)),
+                    "lock2_lock_r": float(getattr(config, "SM_LOCK2_LOCK_R", 1.0)),
                     "ttl_hours": int(getattr(config, "SM_TTL_HOURS", 0)),
                     "stag_min": config.SM_STAG_MINUTES, "stag_mfe_r": config.SM_STAG_MFE_R,
                 }
@@ -819,16 +821,17 @@ class SmartMoneyLive:
         print(f"🤖 [SM-EXIT] ИИ пересмотрел {len(items)} позиций, закрыто досрочно {closed_n} (порог p<={config.GEMINI_EXIT_MAX_P})", flush=True)
 
     async def review_exits_ml_v7(self, btc: Optional[pd.DataFrame], mkt_breadth: float = 0.5):
-        """Bot #2 (Exit-ML v7): каждые 15 мин оценивает открытые сделки — режет безнадёжные убытки и тянет ракеты до 7R."""
+        """Bot #2 (Exit-ML v7): каждые 5 мин оценивает открытые сделки — режет убытки, фиксит развороты на пике (Peak-Reg v3) и тянет ракеты до 7R."""
         if BAR != 3600 or not getattr(config, "SM_EXIT_ML_ENABLED", True) or not portfolio.open_positions or btc is None:
             return
         if sm_exit_ml_v7.load() is None:
             return
         now = time.time()
         min_age_h = float(getattr(config, "SM_EXIT_ML_MIN_AGE_H", 1.0))
-        cut_thr = float(getattr(config, "SM_EXIT_ML_CUT_R", -0.15))
+        cut_thr = float(getattr(config, "SM_EXIT_ML_CUT_R", -0.20))
         peak_on = bool(getattr(config, "SM_EXIT_ML_PEAK_ENABLED", True))
-        peak_min_r = float(getattr(config, "SM_EXIT_ML_PEAK_MIN_R", 2.0))
+        peak_min_r = float(getattr(config, "SM_EXIT_ML_PEAK_MIN_R", 1.20))
+        peak_reg_thr = float(getattr(config, "SM_EXIT_ML_PEAK_REG_THR", -0.05))
         peak_margin = float(getattr(config, "SM_EXIT_ML_PEAK_MARGIN", 0.35))
         ext_min_p = float(getattr(config, "SM_EXIT_ML_EXTEND_MIN_P", 0.65))
         ext_trig_r = float(getattr(config, "SM_EXIT_ML_EXTEND_TRIGGER_R", 3.50))
@@ -847,7 +850,8 @@ class SmartMoneyLive:
             ep = pos.get("exit_plan") or {}
             if not str(ep.get("profile", "")).startswith("SMART_MONEY_TG"):
                 continue
-            age_h = (now - float(pos.get("opened_at", now))) / 3600.0
+            opened_at = float(pos.get("opened_at", now))
+            age_h = (now - opened_at) / 3600.0
             if age_h < min_age_h:
                 continue
             pos_id = pos.get("id")
@@ -864,8 +868,15 @@ class SmartMoneyLive:
             risk_dist = max(float(cur_pos.get("risk_dist") or abs(entry - float(cur_pos.get("original_sl", cur_pos["wick_sl"])))), entry * 0.005)
             sl_pct = risk_dist / max(entry, 1e-9)
             r_now = sg * (cur_px - entry) / risk_dist
-            hi = max(float(cur_pos.get("highest_price", entry)), cur_px)
-            lo = min(float(cur_pos.get("lowest_price", entry)), cur_px)
+            prev_hi = float(cur_pos.get("highest_price", entry) or entry)
+            prev_lo = float(cur_pos.get("lowest_price", entry) or entry)
+            hi = max(prev_hi, cur_px)
+            lo = min(prev_lo, cur_px)
+            cur_pos.setdefault("mfe_at_ts", opened_at)
+            if (sg > 0 and cur_px > prev_hi) or (sg < 0 and cur_px < prev_lo):
+                cur_pos["mfe_at_ts"] = now
+            bars_since_mfe = max(0.0, (now - float(cur_pos.get("mfe_at_ts", opened_at))) / 3600.0)
+
             mfe_r = max(0.0, (hi - entry) / risk_dist) if sg > 0 else max(0.0, (entry - lo) / risk_dist)
             mae_r = -max(0.0, (entry - lo) / risk_dist) if sg > 0 else -max(0.0, (hi - entry) / risk_dist)
 
@@ -879,18 +890,36 @@ class SmartMoneyLive:
                     if now - float(ts_item[0]) >= 10500.0:
                         r_ref = float(ts_item[1])
             r_vel3 = r_now - r_ref
+            r_ref1 = None
+            for ts_item in rh:
+                if now - float(ts_item[0]) >= 3000.0:
+                    r_ref1 = float(ts_item[1])
+            r_vel1 = (r_now - r_ref1) if (r_ref1 is not None and age_h >= 1.2) else 0.0
+
+            cur_qv = float(df["quote_vol"].values[-1])
+            qv_peak = max(float(cur_pos.get("ml_qv_peak") or cur_qv), cur_qv)
+            cur_pos["ml_qv_peak"] = qv_peak
+            vol_decay = cur_qv / max(qv_peak, 1e-9)
 
             pred_gain = await asyncio.to_thread(
                 sm_exit_ml_v7.predict_hold_gain,
                 df, btc, sg, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct,
+                bars_since_mfe=bars_since_mfe, r_vel1=r_vel1, vol_decay=vol_decay,
             )
             if pred_gain is None:
                 continue
             p_tp = None
+            peak_gain = None
             if r_now >= 0.8:
                 p_tp = await asyncio.to_thread(
                     sm_exit_ml_v7.predict_tp_prob,
                     df, btc, sg, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct,
+                    bars_since_mfe=bars_since_mfe, r_vel1=r_vel1, vol_decay=vol_decay,
+                )
+                peak_gain = await asyncio.to_thread(
+                    sm_exit_ml_v7.predict_peak_hold_gain,
+                    df, btc, sg, mkt_breadth, r_now, mfe_r, mae_r, age_h, r_vel3, sl_pct,
+                    bars_since_mfe=bars_since_mfe, r_vel1=r_vel1, vol_decay=vol_decay,
                 )
             checked += 1
 
@@ -900,19 +929,31 @@ class SmartMoneyLive:
 
             ev_hold = (p_tp * tp1_r + (1.0 - p_tp) * be_lock_r) if p_tp is not None else None
             will_cut = (r_now < 0.0 and pred_gain < cut_thr)
-            will_peak_tp = (peak_on and ev_hold is not None and r_now >= peak_min_r and ev_hold < r_now - peak_margin)
+            # КРИТИЧЕСКИЙ ПРИОРИТЕТ: сначала проверяем продление ракеты до 7R (исключает случай ALGOUSDT), и только потом фиксацию пика!
             will_ext = (
                 (not cur_pos.get("ml_extended"))
                 and r_now >= ext_trig_r
                 and ((p_tp is not None and p_tp >= ext_min_p) or (p_tp is None and pred_gain > ext_min_gain))
+                and (peak_gain is None or peak_gain >= peak_reg_thr)
+            )
+            will_peak_tp = (
+                (not will_ext)
+                and peak_on
+                and r_now >= peak_min_r
+                and (
+                    (peak_gain is not None and peak_gain < peak_reg_thr)
+                    or (peak_gain is None and ev_hold is not None and ev_hold < r_now - peak_margin)
+                )
             )
             cur_pos["ml_exit_pred"] = round(float(pred_gain), 3)
             cur_pos["ml_exit_ts"] = time.strftime("%H:%M:%S")
             cur_pos["ml_exit_r_now"] = round(float(r_now), 2)
             cur_pos["ml_exit_p_tp"] = round(float(p_tp), 3) if p_tp is not None else None
             cur_pos["ml_exit_ev_hold"] = round(float(ev_hold), 2) if ev_hold is not None else None
+            cur_pos["ml_exit_peak_gain"] = round(float(peak_gain), 3) if peak_gain is not None else None
+            cur_pos["ml_exit_bars_since_mfe"] = round(float(bars_since_mfe), 1)
             cur_pos["ml_exit_verdict"] = (
-                "✂️ Срез" if will_cut else ("🎯 Фикс пика" if will_peak_tp else ("🚀 Продление 7R" if will_ext else "🛡️ Держим"))
+                "✂️ Срез" if will_cut else ("🚀 Продление 7R" if will_ext else ("🎯 Фикс пика" if will_peak_tp else "🛡️ Держим"))
             )
             need_save = True
 
@@ -923,14 +964,6 @@ class SmartMoneyLive:
                     partial_pct=1.0,
                 )
                 cut_n += 1
-                self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
-            elif will_peak_tp:
-                portfolio.close_position(
-                    sym, cur_px,
-                    reason=f"🎯 Exit-ML пик! ({r_now:+.2f}R, P(4R)={p_tp*100:.0f}%, EV={ev_hold:+.2f}R)",
-                    partial_pct=1.0,
-                )
-                peak_n += 1
                 self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
             elif will_ext:
                 new_sl = config.round_price(entry + sg * risk_dist * ext_lock_r)
@@ -950,6 +983,16 @@ class SmartMoneyLive:
                     f"🚀 [SM-EXIT ML v7] {sym} продлён до {ext_tp_r:.0f}R (замок SL +{ext_lock_r:.1f}R={cur_pos['wick_sl']}, E={pred_gain:+.2f}R)",
                     flush=True,
                 )
+            elif will_peak_tp:
+                pk_why = f"E_hold={peak_gain:+.2f}R" if peak_gain is not None else f"EV={ev_hold:+.2f}R"
+                p_txt = f", P(4R)={p_tp*100:.0f}%" if p_tp is not None else ""
+                portfolio.close_position(
+                    sym, cur_px,
+                    reason=f"🎯 Exit-ML пик! ({r_now:+.2f}R, {pk_why}{p_txt})",
+                    partial_pct=1.0,
+                )
+                peak_n += 1
+                self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
         if need_save:
             portfolio.save()
         if checked > 0:
