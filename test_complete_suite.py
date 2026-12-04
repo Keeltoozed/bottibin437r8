@@ -327,6 +327,56 @@ async def run_suite():
     assert config.SM_MAX_SLOTS == 10 and config.SM_MAX_SAME_SIDE == 6 and config.SM_MAX_PER_BAR == 2
     assert config.SM_UNIVERSE == 240 and config.SM_TOP_N == 240 and abs(config.SM_MIN_QV24 - 300000) < 1e-6
     assert config.SM_ML_V7_ENABLED is True and abs(config.SM_ML_V7_MIN_PROB - 0.22) < 1e-6
+    assert abs(config.SM_ML_V7_COUNTER_BTC_MIN_PROB - 0.30) < 1e-6 and abs(config.SM_ML_V7_MAX_SL_PROB - 0.45) < 1e-6
+    assert config.SM_AUTO_REGIME_ENABLED is True and abs(config.SM_CHOP_MIN_PROB - 0.28) < 1e-6
+    assert abs(config.SM_CHOP_COUNTER_BTC_MIN_PROB - 0.35) < 1e-6 and abs(config.SM_CHOP_MAX_SL_PROB - 0.38) < 1e-6 and abs(config.SM_CHOP_RISK_MULT - 0.50) < 1e-6
+    assert config.SM_MAX_UNSHIELDED_SAME_SIDE == 3 and config.SM_COLD_GUARD_ENABLED is True
+    assert config.SM_COLD_GUARD_STREAK == 3 and abs(config.SM_COLD_GUARD_MIN_WR - 0.40) < 1e-6
+    assert abs(config.SM_COLD_GUARD_DECAY_HOURS - 12.0) < 1e-6
+    assert config.SM_VAULT_ENABLED is True and abs(config.SM_VAULT_SKIM_PCT - 0.50) < 1e-6
+    assert abs(config.SM_VAULT_TARGET_MULT - 1.0) < 1e-6
+    from sm_live import sm_live as _sml_test
+    _hot_ok, _hot_lbl = _sml_test.detect_market_regime(0.14, -0.05, 1.1)
+    _chop_ok, _chop_lbl = _sml_test.detect_market_regime(0.50, 0.005, 0.95)
+    assert _hot_ok is True and "ТРЕНД" in _hot_lbl and _chop_ok is False and "БОКОВИК" in _chop_lbl
+    assert _sml_test.is_cold_streak([{"realized_pnl": -5.0}, {"realized_pnl": -4.0}])[0] is False
+    assert _sml_test.is_cold_streak([{"realized_pnl": -5.0}, {"realized_pnl": -4.0}, {"realized_pnl": -3.0}])[0] is True
+    assert _sml_test.is_cold_streak([{"realized_pnl": -5.0}, {"realized_pnl": -4.0}, {"realized_pnl": -3.0}, {"realized_pnl": 10.0}])[0] is False
+    assert _sml_test.is_cold_streak([{"realized_pnl": -5.0, "closed_at_ts": time.time() - 13 * 3600}, {"realized_pnl": -4.0, "closed_at_ts": time.time() - 13 * 3600}, {"realized_pnl": -3.0, "closed_at_ts": time.time() - 13 * 3600}])[0] is False
+    assert _sml_test.is_cold_streak([{"realized_pnl": 3.0}, {"realized_pnl": -2.0}, {"realized_pnl": -2.0}, {"realized_pnl": -2.0}, {"realized_pnl": -2.0}])[0] is True
+    assert _sml_test.is_cold_streak([{"realized_pnl": 3.0}, {"realized_pnl": -2.0}, {"realized_pnl": -2.0}, {"realized_pnl": -2.0}, {"realized_pnl": 5.0}, {"realized_pnl": 6.0}])[0] is False
+    # Проверка Profit Vault (50% авто-откладывания сверхприбыли + export/import)
+    _prev_persist = portfolio.persist_enabled
+    portfolio.persist_enabled = False
+    portfolio.initial_balance = 100.0
+    portfolio.cash = 135.0
+    portfolio.vault_usdt = 0.0
+    portfolio.open_positions.clear()
+    assert portfolio.open_position("VAULTTESTUSDT", "LONG", 100.0, 5.0, 95.0, 110.0, 120.0, "Vault test", leverage=50)
+    portfolio.close_position("VAULTTESTUSDT", 106.0, "Vault TP", partial_pct=1.0)
+    _vsum = portfolio.get_portfolio_summary()
+    assert portfolio.vault_usdt > 0.0 and _vsum["vault_usdt"] == round(portfolio.vault_usdt, 2)
+    assert abs(_vsum["equity"] - round(portfolio.cash + portfolio.vault_usdt, 2)) < 0.02
+    _exp_state = portfolio.export_state_dict()
+    assert abs(_exp_state.get("vault_usdt", 0.0) - round(portfolio.vault_usdt, 4)) < 1e-4
+    _ok_vimp, _ = portfolio.import_state_dict(_exp_state)
+    assert _ok_vimp is True and abs(portfolio.vault_usdt - _exp_state["vault_usdt"]) < 1e-4
+    # Проверка потолка 1.0x вложенного тела: при кэше $210 сразу добирает до $100 в сейф, дальше не списывает ни цента!
+    portfolio.vault_usdt = 0.0
+    portfolio.cash = 210.0
+    assert portfolio.open_position("VAULTTEST2USDT", "LONG", 100.0, 5.0, 95.0, 110.0, 120.0, "Vault full cap", leverage=50)
+    portfolio.close_position("VAULTTEST2USDT", 106.0, "Vault cap TP", partial_pct=1.0)
+    assert abs(portfolio.vault_usdt - 100.0) < 1e-4 and portfolio.cash > 110.0
+    _cash_before_no_skim = portfolio.cash
+    assert portfolio.open_position("VAULTTEST3USDT", "LONG", 100.0, 5.0, 95.0, 110.0, 120.0, "Vault no extra skim", leverage=50)
+    portfolio.close_position("VAULTTEST3USDT", 104.0, "Vault 100% compound", partial_pct=1.0)
+    assert abs(portfolio.vault_usdt - 100.0) < 1e-4 and portfolio.cash > _cash_before_no_skim
+    portfolio.open_positions.clear()
+    portfolio.trade_history.clear()
+    portfolio.cash = 100.0
+    portfolio.vault_usdt = 0.0
+    portfolio.initial_balance = config.INITIAL_BALANCE
+    portfolio.persist_enabled = _prev_persist
     assert config.SM_EXIT_ML_ENABLED is True
     assert abs(config.SM_EXIT_ML_CUT_R - (-0.20)) < 1e-6 and abs(config.SM_EXIT_ML_MIN_AGE_H - 1.0) < 1e-6
     assert abs(config.SM_EXIT_ML_PEAK_MIN_R - 1.20) < 1e-6 and abs(config.SM_EXIT_ML_PEAK_REG_THR - (-0.05)) < 1e-6
@@ -344,12 +394,12 @@ async def run_suite():
     from sm_exit_ml_v7 import sm_exit_ml_v7
     _v7_bundle = sm_ml_v7.load()
     _v7_exit_bundle = sm_exit_ml_v7.load()
-    assert _v7_bundle is not None and _v7_bundle.get("format") == "xgb_json_v1" and len(_v7_bundle.get("boosters", [])) == 2
+    assert _v7_bundle is not None and _v7_bundle.get("format") == "xgb_json_v2" and len(_v7_bundle.get("boosters", [])) == 2 and len(_v7_bundle.get("sl_boosters", [])) == 2
     assert _v7_exit_bundle is not None and _v7_exit_bundle.get("format") == "xgb_json_v3"
     assert len(_v7_exit_bundle.get("boosters", [])) == 2 and len(_v7_exit_bundle.get("peak_reg_boosters", [])) == 2 and len(_v7_exit_bundle.get("peak_boosters", [])) == 2
     assert config.SM_EXIT_ML_PEAK_ENABLED is True
     assert sm_ml_v7.status_summary()[0] is True and sm_exit_ml_v7.status_summary()[0] is True
-    print("  ✓ Параметры SM 1H Don24 + Dual-ML v7e JSON (Entry+Loss+PeakNow 30-feat, БУ+0.25R, Lock2 2R->+1R, TP 4R/7R, риск 8.0%, топ-240) подтверждены!")
+    print("  ✓ Параметры SM 1H Don24 + Dual-ML v7f JSON (TP+AntiSL + SoftBTC + PeakNow 30f, БУ+0.25R, Lock2 2R->+1R, TP 4R/7R) подтверждены!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

@@ -22,6 +22,7 @@ class PortfolioTracker:
         self.persist_enabled: bool = True
         self.initial_balance = config.INITIAL_BALANCE
         self.cash = self.initial_balance
+        self.vault_usdt: float = 0.0
         self.open_positions: Dict[str, Dict[str, Any]] = {}
         self.trade_history: List[Dict[str, Any]] = []
         self.funnel_stats: Dict[str, int] = {
@@ -56,6 +57,7 @@ class PortfolioTracker:
         """Собирает полное состояние портфеля в словарь для сохранения или скачивания бэкапа."""
         return {
             "cash": round(self.cash, 4),
+            "vault_usdt": round(float(getattr(self, "vault_usdt", 0.0) or 0.0), 4),
             "initial_balance": self.initial_balance,
             "current_leverage": self.current_leverage,
             "open_positions": self.open_positions,
@@ -86,6 +88,7 @@ class PortfolioTracker:
             return False, "Неверный файл: некорректный формат open_positions"
         try:
             self.cash = float(state["cash"])
+            self.vault_usdt = max(0.0, float(state.get("vault_usdt", 0.0) or 0.0))
             self.initial_balance = float(state.get("initial_balance", self.initial_balance))
             raw_lev = int(state.get("current_leverage", getattr(config, "LEVERAGE", 50)))
             self.current_leverage = raw_lev if 5 <= raw_lev <= 100 else getattr(config, "LEVERAGE", 50)
@@ -103,7 +106,8 @@ class PortfolioTracker:
             self.is_paused = bool(state.get("is_paused", False))
             self.peak_equity = float(state.get("peak_equity", self.cash) or self.cash)
             self.save()
-            return True, f"Восстановлено {len(self.open_positions)} открытых сделок, кэш ${self.cash:.2f}"
+            v_msg = f", сейф ${self.vault_usdt:.2f}" if self.vault_usdt > 0 else ""
+            return True, f"Восстановлено {len(self.open_positions)} открытых сделок, кэш ${self.cash:.2f}{v_msg}"
         except Exception as e:
             return False, f"Ошибка восстановления: {type(e).__name__}: {e}"
 
@@ -126,6 +130,7 @@ class PortfolioTracker:
             with open(PORTFOLIO_FILE, "r", encoding="utf-8") as f:
                 state = json.load(f)
                 self.cash = float(state.get("cash", self.initial_balance))
+                self.vault_usdt = max(0.0, float(state.get("vault_usdt", 0.0) or 0.0))
                 self.open_positions = state.get("open_positions", {})
                 self.trade_history = state.get("trade_history", [])
                 self.funnel_stats = state.get("funnel_stats", self.funnel_stats)
@@ -492,6 +497,36 @@ class PortfolioTracker:
         else:
             self.consecutive_losses = 0
 
+        # Profit Vault: прячем в неприкасаемый сейф вложенное тело (1.0x initial_balance), а дальше 100% прибыли идёт в разгон!
+        if getattr(config, "SM_VAULT_ENABLED", True) and total_realized > 0:
+            base_bal = max(float(getattr(self, "initial_balance", config.INITIAL_BALANCE) or config.INITIAL_BALANCE), 1.0)
+            skim_pct = max(0.0, min(0.90, float(getattr(config, "SM_VAULT_SKIM_PCT", 0.50))))
+            target_mult = float(getattr(config, "SM_VAULT_TARGET_MULT", 1.0))
+            cur_vault = float(getattr(self, "vault_usdt", 0.0) or 0.0)
+            vault_cap = (base_bal * target_mult) if target_mult > 0 else float("inf")
+            need = max(0.0, round(vault_cap - cur_vault, 4)) if vault_cap < float("inf") else float("inf")
+            if need >= 0.50:
+                skim = 0.0
+                if vault_cap < float("inf") and self.cash >= base_bal * 1.05 + need:
+                    skim = need
+                elif len(self.open_positions) == 0 and self.cash > base_bal * 1.40:
+                    skim = min(need, round((self.cash - base_bal) * skim_pct, 4))
+                elif self.cash > base_bal * 1.60:
+                    skim = min(need, round((self.cash - base_bal * 1.20) * skim_pct, 4))
+                if skim >= 0.50:
+                    self.cash = round(self.cash - skim, 4)
+                    self.vault_usdt = round(cur_vault + skim, 4)
+                    done_tag = (
+                        " (✅ вложенное тело полностью спасено — дальше 100% разгон!)"
+                        if (vault_cap < float("inf") and self.vault_usdt >= vault_cap - 0.01)
+                        else ""
+                    )
+                    print(
+                        f"🏦 [PROFIT VAULT] Отложено в неприкасаемый сейф: +${skim:.2f} | "
+                        f"Рабочий кэш: ${self.cash:.2f} | Всего в сейфе: ${self.vault_usdt:.2f}{done_tag}",
+                        flush=True,
+                    )
+
         self.save()
 
         try:
@@ -627,7 +662,8 @@ class PortfolioTracker:
         locked_margin = sum(p.get("margin_usdt", 0.0) for p in self.open_positions.values())
         unrealized_sum = sum(p.get("unrealized_pnl", 0.0) for p in self.open_positions.values())
         realized_open_partials = sum(p.get("realized_pnl_accum", 0.0) for p in self.open_positions.values())
-        equity = round(self.cash + locked_margin + unrealized_sum, 2)
+        vault_val = round(float(getattr(self, "vault_usdt", 0.0) or 0.0), 2)
+        equity = round(self.cash + locked_margin + unrealized_sum + vault_val, 2)
         if equity > getattr(self, "peak_equity", 0.0):
             self.peak_equity = equity
         total_realized_pnl = sum(t["realized_pnl"] for t in self.trade_history) + realized_open_partials
@@ -639,6 +675,7 @@ class PortfolioTracker:
 
         return {
             "cash": round(self.cash, 2),
+            "vault_usdt": vault_val,
             "locked_margin": round(locked_margin, 2),
             "equity": equity,
             "unrealized_pnl": round(unrealized_sum, 2),
