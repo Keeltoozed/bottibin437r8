@@ -22,7 +22,27 @@ from tracker import portfolio
 import config
 from main_bot import run_in_background, format_uptime
 from binance_client import binance_client
+from binance_executor import binance_executor
 from obsidian_vault import obsidian_vault
+
+
+def _close_pos_ui(sym: str, cur_px: float, reason: str) -> bool:
+    pos_obj = portfolio.open_positions.get(sym)
+    if pos_obj and pos_obj.get("live_mode") and binance_executor.is_live_mode():
+        async def _do_close():
+            try:
+                return await binance_executor.close_portfolio_position(portfolio, sym, cur_px, reason, partial_pct=1.0)
+            finally:
+                sess = binance_executor._sessions.pop(id(asyncio.get_running_loop()), None)
+                if sess and not sess.closed:
+                    await sess.close()
+        loop = asyncio.new_event_loop()
+        try:
+            return bool(loop.run_until_complete(_do_close()))
+        finally:
+            loop.close()
+    portfolio.close_position(sym, cur_px, reason, partial_pct=1.0)
+    return True
 try:
     from sm_ml_v7 import sm_ml_v7
     from sm_exit_ml_v7 import sm_exit_ml_v7
@@ -198,7 +218,11 @@ with st.sidebar:
 
     # Кнопка экстренного закрытия
     if st.button("🚨 Panic Close (Закрыть все)", type="primary", use_container_width=True):
-        portfolio.close_all("Экстренное ручное закрытие из дашборда")
+        if binance_executor.is_live_mode():
+            for _sym_p, _pos_p in list(portfolio.open_positions.items()):
+                _close_pos_ui(_sym_p, _pos_p.get("current_price", _pos_p["entry_price"]), "Экстренное ручное закрытие из дашборда")
+        else:
+            portfolio.close_all("Экстренное ручное закрытие из дашборда")
         st.success("Все открытые позиции закрыты!")
         st.rerun()
         
@@ -309,11 +333,15 @@ with st.sidebar:
             st.error(f"Ошибка JSON: {_e_pf}")
 
     st.divider()
-    if st.button(f"🔄 Сбросить портфель к ${config.INITIAL_BALANCE:.2f}"):
-        portfolio.initial_balance = config.INITIAL_BALANCE
-        portfolio.cash = config.INITIAL_BALANCE
-        portfolio.vault_usdt = 0.0
-        portfolio.peak_equity = config.INITIAL_BALANCE
+    _reset_cap = (
+        float(getattr(config, "LIVE_ALLOCATED_CAPITAL_USDT", 0.0) or 0.0)
+        if (binance_executor.is_live_mode() and getattr(config, "LIVE_ALLOCATED_CAPITAL_USDT", 0.0) > 0)
+        else config.INITIAL_BALANCE
+    )
+    if st.button(f"🔄 Сбросить портфель к ${_reset_cap:.2f}"):
+        portfolio.initial_balance = _reset_cap
+        portfolio.cash = _reset_cap
+        portfolio.peak_equity = _reset_cap
         portfolio.open_positions.clear()
         portfolio.trade_history.clear()
         portfolio.symbol_lockouts.clear()
@@ -323,7 +351,7 @@ with st.sidebar:
         portfolio.pause_until = 0.0
         portfolio.current_leverage = getattr(config, "LEVERAGE", 25)
         portfolio.save()
-        st.success(f"Баланс сброшен до ${config.INITIAL_BALANCE:.2f}!")
+        st.success(f"Баланс сброшен до ${_reset_cap:.2f}!")
         st.rerun()
 
     st.divider()
@@ -344,7 +372,18 @@ if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_e
     _ok_ex, _txt_ex = sm_exit_ml_v7.status_summary()
     _ai_badges = f" | 🧠 **Entry-ML:** {'🟢' if _ok_en else '🔴'} **Exit-ML:** {'🟢' if _ok_ex else '🔴'}"
 st.caption(f"🌍 **Макро-щит (Защита от пролива/выноса BTC):** {btc_regime_info} | 🌐 Биржа: **{active_mirror_info}**{_ai_badges} | ⏱️ Аптайм сервера: **{format_uptime()}**")
-st.caption(f"Конвейер Alpha Rocket + SmartMoney FVG: Радар до {config.SCAN_TICKERS_LIMIT} крипто-фьючерсов (+ новые листинги) → 15m MTF + 3H/80м Пробой + BOS/FVG/ADX + Alpha RS vs BTC → ML + Groq AI → Динамический 3-Stage TP1/TP2 + Trail | Режим: {'🧪 Paper Trading' if config.PAPER_TRADING else '⚡ Live Trading'} | Последний скан: {last_scan_info}")
+if binance_executor.is_live_mode():
+    _ex_env = "BINANCE DEMO" if getattr(config, "USE_TESTNET", True) else "BINANCE LIVE"
+    _mode_badge = f"⚡ **{_ex_env} ({getattr(config, 'LIVE_MARGIN_TYPE', 'CROSSED')})**"
+    if binance_executor.account_ready:
+        _mode_badge += f" | 🏦 Аккаунт Binance: **${binance_executor.wallet_balance:.2f}** (свободно ${binance_executor.available_balance:.2f})"
+    elif binance_executor.last_status_msg:
+        _mode_badge += f" | ⚠️ {binance_executor.last_status_msg}"
+elif not config.PAPER_TRADING and not getattr(config, "SM_ALLOW_LIVE", False):
+    _mode_badge = "🛑 **LIVE ЗАБЛОКИРОВАН (добавь SM_ALLOW_LIVE=true в Render)**"
+else:
+    _mode_badge = "🧪 Paper Trading"
+st.caption(f"Конвейер Alpha Rocket + SmartMoney FVG: Радар до {config.SCAN_TICKERS_LIMIT} крипто-фьючерсов (+ новые листинги) → 15m MTF + 3H/80м Пробой + BOS/FVG/ADX + Alpha RS vs BTC → ML + Groq AI → Динамический 3-Stage TP1/TP2 + Trail | Режим: {_mode_badge} | Последний скан: {last_scan_info}")
 
 # Оповещение и ручной сброс Circuit Breaker (если включен)
 if getattr(config, "ENABLE_CIRCUIT_BREAKER", False) and summary["circuit_breaker"]:
@@ -371,7 +410,6 @@ with c2:
     <div class="metric-card">
         <div class="metric-title">📈 Общий Equity</div>
         <div class="metric-val">${summary['equity']:.2f}</div>
-        <div style="font-size:0.78rem; color:#3fb950; margin-top:4px;">🏦 Сейф: ${summary.get('vault_usdt', 0.0):.2f}</div>
     </div>
     """, unsafe_allow_html=True)
 with c3:
@@ -430,7 +468,8 @@ with tab_pos:
                 
                 col_a, col_b, col_c, col_d, col_e = st.columns([2, 2, 2, 2, 1])
                 with col_a:
-                    st.markdown(f"### {sym} <span class='{side_badge_cls}'>{side} {pos['leverage']}x</span>", unsafe_allow_html=True)
+                    _live_tag = (" ⚡DEMO" if getattr(config, "USE_TESTNET", True) else " ⚡LIVE") if pos.get("live_mode") else ""
+                    st.markdown(f"### {sym} <span class='{side_badge_cls}'>{side} {pos['leverage']}x</span>{_live_tag}", unsafe_allow_html=True)
                     ep_pos = pos.get('entry_price', 0.0) or 0.0
                     mg_pos = pos.get('margin_usdt', 0.0) or 0.0
                     init_mg = pos.get('initial_margin_usdt', mg_pos) or mg_pos
@@ -472,7 +511,7 @@ with tab_pos:
                         st.caption(f"{be_badge} • 🎯 {ep_plan.get('profile', 'DYNAMIC')}")
                 with col_e:
                     if st.button("Закрыть", key=f"close_{sym}"):
-                        portfolio.close_position(sym, pos.get('current_price', 0.0), "Ручное закрытие из интерфейса")
+                        _close_pos_ui(sym, pos.get('current_price', 0.0), "Ручное закрытие из интерфейса")
                         st.rerun()
                 st.caption(f"🧠 Логика Groq: {pos.get('groq_reason', 'N/A')}")
                 if pos.get("ml_exit_peak_gain") is not None and float(pos.get("ml_exit_r_now", 0.0)) >= 0.8:
@@ -733,114 +772,50 @@ with tab_shadow:
 # 6. TIME MACHINE (БЭКТЕСТ ЗА НЕДЕЛЮ ПО МЕТОДОЛОГИИ DAY-TRADER-SKILL)
 # ------------------------------------------------------------------------------
 with tab_timemachine:
-    if getattr(config, "SM_ENGINE_ENABLED", False) and getattr(config, "SM_ENGINE_ONLY", False):
-        st.subheader("🔬 Time Machine: 100% точный бэктест Dual-ML v7i (на живых 1H свечах биржи)")
-        st.markdown(f"""
-        **Честная симуляция 1-в-1 с живым движком (`${config.INITIAL_BALANCE:.0f}` старт, Cross `50x`, `{config.SM_UNIVERSE}` монет):**
-        * **Ноль заглядывания в будущее (Zero Lookahead) + Stop-First:** сигнал на закрытии `1H` свечи `[t-1]`, вход на открытии `[t]`, стоп проверяется строго раньше тейка.
-        * **Полный живой конвейер:** Bot #1 Entry-ML (`P(4R)` + `Anti-SL`), `Auto-Regime` по всем монетам, `ColdGuard (-3 минуса / 12ч)`, `HeatCap(3)`, `БУ+0.25R` / `Lock2 +1.0R`, Bot #2 Exit-ML (`Loss-Cut + PeakNow + 7R`), комиссии `0.06%×2` + проскальзывание + фандинг `8ч` + Сейф тела `1.0x`.
-        """)
-        _tm_c1, _tm_c2 = st.columns(2)
-        with _tm_c1:
-            _tm_days = st.selectbox("Период (назад от сейчас, 100% OOS):", [7, 14, 30], index=2)
-        with _tm_c2:
-            _tm_coins = st.selectbox("Количество монет:", [80, 140, 240], index=2)
+    st.subheader("🔬 Time Machine: Реалистичный подневный стресс-бэктест (С проскальзыванием, фандингом и убыточными днями)")
+    st.markdown(f"""
+    **Жесткая реалистичная проверка без прикрас (`${config.INITIAL_BALANCE:.0f}` старт, честный `50x` Cross Margin):**
+    * **Нулевой Lookahead Bias + Stop-First:** сигнал строго по закрытой свече `[t-1]`, внутри свечи Стоп-Лосс всегда проверяется раньше тейков.
+    * **Суровое биржевое трение:** `0.09%` на входе + **`0.12%` на стоп-маркете (`0.21%` на круг = `-10.5%` маржи при `50x`)** + фандинг каждые `8ч` + потолок ликвидности стакана `$1,500`.
+    * **Календарь по дням:** показывает отдельно каждый торговый день — включая просадочные и убыточные дни (`✅ / ❌`).
+    """)
 
-        if st.button("▶ Запустить 100% точный бэктест Dual-ML v7i", type="primary"):
-            with st.spinner(f"Скачиваем реальные 1H свечи с {binance_client.active_mirror_name.upper()} ({_tm_coins} монет за {_tm_days}д) и прогоняем по свечам..."):
-                from sm_backtest_exact import fetch_universe_1h, prepare_backtest_context, run_exact_backtest
+    if st.button("▶ Запустить реалистичный подневный бэктест (с календарем плюсовых и убыточных дней)", type="primary"):
+        with st.spinner("Загрузка живых альткоинов (Bybit/Binance), стресс-проскальзывание, фандинг и честный расчёт каждого дня..."):
+            from realistic_backtest_7d import get_honest_alt_7d_data, precompute_indicators, simulate_strategy, simulate_15m_smart_money
+            cdata = get_honest_alt_7d_data()
+            pre5 = precompute_indicators(cdata)
 
-                _bt_mirror = binance_client.active_mirror_name if binance_client.active_mirror_name != "unknown" else "bitget"
-                _bt_cache = f"/tmp/exact_bt_{_bt_mirror}_{_tm_coins}c_{_tm_days}d.pkl"
-                _bt_loop = asyncio.new_event_loop()
-                try:
-                    _bt_ohlcv, _bt_used_m = _bt_loop.run_until_complete(
-                        fetch_universe_1h(days=_tm_days, max_coins=_tm_coins, mirror=_bt_mirror, cache_path=_bt_cache)
-                    )
-                finally:
-                    _bt_loop.close()
+            res_main = simulate_strategy(all_data=cdata, initial_balance=config.INITIAL_BALANCE, precomputed=pre5, leverage=50, equal_margin_pct=0.035, max_spike_5m=3.50, big_runner_mode=True, tp1_r=1.46, tp1_share=0.0, max_slots_override=15, btc_ema63_align=True, cap_risk_pct=0.038, use_ml_hybrid=True)
+            res_base = simulate_strategy(all_data=cdata, initial_balance=config.INITIAL_BALANCE, precomputed=pre5, leverage=50, equal_margin_pct=0.035, max_spike_5m=3.50, big_runner_mode=True, tp1_r=1.46, tp1_share=0.0, max_slots_override=15, btc_ema63_align=True, cap_risk_pct=0.038, use_ml_hybrid=False)
+            res_part = simulate_strategy(all_data=cdata, initial_balance=config.INITIAL_BALANCE, precomputed=pre5, leverage=50, equal_margin_pct=0.035, max_spike_5m=3.50, big_runner_mode=True, tp1_r=1.46, tp1_share=0.35, max_slots_override=15, btc_ema63_align=True, cap_risk_pct=0.038, use_ml_hybrid=False)
+            res_15m = simulate_15m_smart_money(cdata, initial_balance=config.INITIAL_BALANCE, max_slots=15, mg_pct=0.025, cap_risk_pct=0.028, tp1_share=0.0)
 
-                _bt_ctx = prepare_backtest_context(_bt_ohlcv)
-                _r_v7i = run_exact_backtest(
-                    _bt_ctx, days=_tm_days, initial_balance=config.INITIAL_BALANCE,
-                    use_entry_ml=True, use_exit_ml=True, use_auto_regime=True,
-                    use_cold_guard=True, use_heat_cap=True, use_vault=True,
-                )
-                _r_base = run_exact_backtest(
-                    _bt_ctx, days=_tm_days, initial_balance=config.INITIAL_BALANCE,
-                    use_entry_ml=False, use_exit_ml=True, use_auto_regime=False,
-                    use_cold_guard=False, use_heat_cap=False, use_vault=False,
-                )
-                _bt_rows = []
-                for _bt_name, _bt_r in [
-                    ("🚀 ПОЛНЫЙ v7i (Entry-ML + Exit-ML + Auto-Regime + ColdGuard-3 + Сейф 1x)", _r_v7i),
-                    ("⚡ Базовый Don24 + Exit-ML (без новых защит v7g/v7i)", _r_base),
-                ]:
-                    _bt_rows.append({
-                        "Конфигурация": _bt_name,
-                        "Итог Equity ($)": f"${_bt_r['final_balance']:.2f}",
-                        "Кэш / Сейф": f"${_bt_r['cash']:.2f} / ${_bt_r['vault_usdt']:.2f}",
-                        "Чистый PnL": f"${_bt_r['net_pnl']:+.2f}",
-                        "Дни (✅/❌)": f"{_bt_r['winning_days']}✅ / {_bt_r['losing_days']}❌",
-                        "Винрейт": f"{_bt_r['win_rate']}%",
-                        "Сделок": _bt_r["total_trades"],
-                        "Макс. DD": f"{_bt_r['max_drawdown_pct']}%",
-                        "Profit Factor": _bt_r["profit_factor"],
-                        "Комис.+Слип": f"${_bt_r['total_commission']:.2f}",
-                    })
-                st.caption(f"Загружено {len(_bt_ctx['coins'])} монет с зеркала **{_bt_used_m.upper()}**.")
-                render_table(pd.DataFrame(_bt_rows))
-                if _r_v7i.get("daily_breakdown"):
-                    st.markdown("#### 📅 Подневная ведомость (`Dual-ML v7i`)")
-                    render_table(pd.DataFrame(_r_v7i["daily_breakdown"]))
-                if _r_v7i.get("trades"):
-                    st.markdown("#### 🧾 Последние 30 сделок симуляции (`Dual-ML v7i`)")
-                    render_table(pd.DataFrame(_r_v7i["trades"][-30:][::-1]))
-    else:
-        st.subheader("🔬 Time Machine: Реалистичный подневный стресс-бэктест (С проскальзыванием, фандингом и убыточными днями)")
-        st.markdown(f"""
-        **Жесткая реалистичная проверка без прикрас (`${config.INITIAL_BALANCE:.0f}` старт, честный `50x` Cross Margin):**
-        * **Нулевой Lookahead Bias + Stop-First:** сигнал строго по закрытой свече `[t-1]`, внутри свечи Стоп-Лосс всегда проверяется раньше тейков.
-        * **Суровое биржевое трение:** `0.09%` на входе + **`0.12%` на стоп-маркете (`0.21%` на круг = `-10.5%` маржи при `50x`)** + фандинг каждые `8ч` + потолок ликвидности стакана `$1,500`.
-        * **Календарь по дням:** показывает отдельно каждый торговый день — включая просадочные и убыточные дни (`✅ / ❌`).
-        """)
+            primary_daily = res_main.get("daily_breakdown", [])
+            rows = []
+            for name, res in [
+                ("🚀 ОСНОВНАЯ: Dual Multi-Scale ML + Pullback Sniper + 3-Tier Shield (15 слотов)", res_main),
+                ("⚡ Базовая без ML-фильтра и откатов (15-Slot 5m Rocket Full-Hold)", res_base),
+                ("💰 Partial-Split 15-Slot 5m (35% TP1 + 65% Trail, риск ≤3.8%)", res_part),
+                ("🛡️ Консервативный 15m Smart Money (15 слотов, 2.5% маржа)", res_15m),
+            ]:
+                rows.append({
+                    "Конфигурация": name,
+                    "Итог ($)": f"${res['final_balance']:.2f}",
+                    "Чистый PnL": f"${res['net_pnl']:+.2f}",
+                    "Дни (✅/❌)": f"{res.get('winning_days', 0)}✅ / {res.get('losing_days', 0)}❌",
+                    "Винрейт": f"{res['win_rate']}%",
+                    "Сделок": res["total_trades"],
+                    "Макс. просадка": f"{res['max_drawdown_pct']}%",
+                    "Profit Factor": res["profit_factor"],
+                    "Комиссии+Слип": f"${res['total_commission']:.2f}"
+                })
 
-        if st.button("▶ Запустить реалистичный подневный бэктест (с календарем плюсовых и убыточных дней)", type="primary"):
-            with st.spinner("Загрузка живых альткоинов (Bybit/Binance), стресс-проскальзывание, фандинг и честный расчёт каждого дня..."):
-                from realistic_backtest_7d import get_honest_alt_7d_data, precompute_indicators, simulate_strategy, simulate_15m_smart_money
-                cdata = get_honest_alt_7d_data()
-                pre5 = precompute_indicators(cdata)
-
-                res_main = simulate_strategy(all_data=cdata, initial_balance=config.INITIAL_BALANCE, precomputed=pre5, leverage=50, equal_margin_pct=0.035, max_spike_5m=3.50, big_runner_mode=True, tp1_r=1.46, tp1_share=0.0, max_slots_override=15, btc_ema63_align=True, cap_risk_pct=0.038, use_ml_hybrid=True)
-                res_base = simulate_strategy(all_data=cdata, initial_balance=config.INITIAL_BALANCE, precomputed=pre5, leverage=50, equal_margin_pct=0.035, max_spike_5m=3.50, big_runner_mode=True, tp1_r=1.46, tp1_share=0.0, max_slots_override=15, btc_ema63_align=True, cap_risk_pct=0.038, use_ml_hybrid=False)
-                res_part = simulate_strategy(all_data=cdata, initial_balance=config.INITIAL_BALANCE, precomputed=pre5, leverage=50, equal_margin_pct=0.035, max_spike_5m=3.50, big_runner_mode=True, tp1_r=1.46, tp1_share=0.35, max_slots_override=15, btc_ema63_align=True, cap_risk_pct=0.038, use_ml_hybrid=False)
-                res_15m = simulate_15m_smart_money(cdata, initial_balance=config.INITIAL_BALANCE, max_slots=15, mg_pct=0.025, cap_risk_pct=0.028, tp1_share=0.0)
-
-                primary_daily = res_main.get("daily_breakdown", [])
-                rows = []
-                for name, res in [
-                    ("🚀 ОСНОВНАЯ: Dual Multi-Scale ML + Pullback Sniper + 3-Tier Shield (15 слотов)", res_main),
-                    ("⚡ Базовая без ML-фильтра и откатов (15-Slot 5m Rocket Full-Hold)", res_base),
-                    ("💰 Partial-Split 15-Slot 5m (35% TP1 + 65% Trail, риск ≤3.8%)", res_part),
-                    ("🛡️ Консервативный 15m Smart Money (15 слотов, 2.5% маржа)", res_15m),
-                ]:
-                    rows.append({
-                        "Конфигурация": name,
-                        "Итог ($)": f"${res['final_balance']:.2f}",
-                        "Чистый PnL": f"${res['net_pnl']:+.2f}",
-                        "Дни (✅/❌)": f"{res.get('winning_days', 0)}✅ / {res.get('losing_days', 0)}❌",
-                        "Винрейт": f"{res['win_rate']}%",
-                        "Сделок": res["total_trades"],
-                        "Макс. просадка": f"{res['max_drawdown_pct']}%",
-                        "Profit Factor": res["profit_factor"],
-                        "Комиссии+Слип": f"${res['total_commission']:.2f}"
-                    })
-
-                render_table(pd.DataFrame(rows))
-                if primary_daily:
-                    st.markdown("#### 📅 Подневная ведомость основной стратегии (`Dual Multi-Scale ML + Pullback Sniper + 3-Tier Shield, 15 слотов`)")
-                    render_table(pd.DataFrame(primary_daily))
-                st.success("✅ Честный аудит на реальных альткоинах (включая мелкие пары от $500K/24ч): мульти-таймфреймовая модель ML + откатный снайпер `EMA21` + адаптивный щит `0.92R` повышают процент прибыльных сделок!")
+            render_table(pd.DataFrame(rows))
+            if primary_daily:
+                st.markdown("#### 📅 Подневная ведомость основной стратегии (`Dual Multi-Scale ML + Pullback Sniper + 3-Tier Shield, 15 слотов`)")
+                render_table(pd.DataFrame(primary_daily))
+            st.success("✅ Честный аудит на реальных альткоинах (включая мелкие пары от $500K/24ч): мульти-таймфреймовая модель ML + откатный снайпер `EMA21` + адаптивный щит `0.92R` повышают процент прибыльных сделок!")
 
 # ------------------------------------------------------------------------------
 # 7. ВТОРОЙ МОЗГ (OBSIDIAN VAULT & QUANT ML)

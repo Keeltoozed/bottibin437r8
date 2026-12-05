@@ -10,11 +10,12 @@ SMART MONEY 15m — живой цикл (бумага по умолчанию), 
 """
 from __future__ import annotations
 import asyncio, csv, os, time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 import config
 from binance_client import binance_client
+from binance_executor import binance_executor
 from tracker import portfolio
 from smart_money_engine import compute_1h_donchian_features, compute_features, side_flags, sl_pct_for
 from gemini_gate import gemini_gate
@@ -379,66 +380,13 @@ class SmartMoneyLive:
         except Exception as e:
             print(f"⚠️ [SM] не удалось записать лог: {e}", flush=True)
 
-    @staticmethod
-    def detect_market_regime(mkt_breadth: float, btc_tr: float, btc_atr_ratio: float) -> Tuple[bool, str]:
-        """Определяет режим рынка: True = 🔥 ТРЕНД (полный газ), False = 🧊 БОКОВИК (снайпер 0.5x)."""
-        if not getattr(config, "SM_AUTO_REGIME_ENABLED", True):
-            return True, "🔥 ТРЕНД"
-        is_hot = (
-            mkt_breadth <= 0.25
-            or mkt_breadth >= 0.75
-            or abs(btc_tr) >= 0.03
-            or btc_atr_ratio >= 1.25
-        )
-        return (True, "🔥 ТРЕНД (полный газ)") if is_hot else (False, "🧊 БОКОВИК (снайпер 0.5x)")
-
-    @staticmethod
-    def is_cold_streak(trade_history: List[Dict[str, Any]], now_ts: Optional[float] = None) -> Tuple[bool, str]:
-        """ColdGuard: определяет серию минусов или низкий скользящий WR для авто-перехода в защиту 0.5x, и сам снимает её при восстановлении."""
-        if not getattr(config, "SM_COLD_GUARD_ENABLED", True) or not trade_history:
-            return False, ""
-        streak_lim = max(1, int(getattr(config, "SM_COLD_GUARD_STREAK", 3)))
-        min_wr = float(getattr(config, "SM_COLD_GUARD_MIN_WR", 0.40))
-        decay_h = float(getattr(config, "SM_COLD_GUARD_DECAY_HOURS", 12.0))
-        now_val = time.time() if now_ts is None else float(now_ts)
-        last_ts = float(trade_history[-1].get("closed_at_ts") or 0.0)
-        if decay_h > 0 and last_ts > 0 and (now_val - last_ts) >= decay_h * 3600.0:
-            return False, ""
-        cons = 0
-        for tr in reversed(trade_history):
-            if float(tr.get("realized_pnl", 0.0) or 0.0) < 0:
-                cons += 1
-            else:
-                break
-        if cons >= streak_lim:
-            return True, f"{cons} минуса подряд"
-        recent = trade_history[-6:]
-        if len(recent) >= 5:
-            if all(float(tr.get("realized_pnl", 0.0) or 0.0) > 0 for tr in trade_history[-2:]):
-                return False, ""
-            wr = sum(1 for tr in recent if float(tr.get("realized_pnl", 0.0) or 0.0) > 0) / len(recent)
-            if wr < min_wr:
-                return True, f"WR {wr * 100:.0f}% за {len(recent)} сд."
-        return False, ""
-
-    def _heavy(self, work, btc, btc_tr, rej=None, mkt_breadth: float = 0.5, btc_ema_tr: float = 0.0, is_hot: bool = True, reg_icon_override: Optional[str] = None):
-        """Тяжёлая часть (pandas + ML v7 TP+AntiSL + Auto-Regime): признаки и оценка сигнала. Запускается в отдельном потоке."""
+    def _heavy(self, work, btc, btc_tr, rej=None, mkt_breadth: float = 0.5):
+        """Тяжёлая часть (pandas + ML v7): признаки и оценка сигнала. Запускается в отдельном потоке."""
         cands = []
         use_1h = (BAR == 3600)
         don_n = int(getattr(config, "SM_DON_N", 24))
         ml_on = use_1h and bool(getattr(config, "SM_ML_V7_ENABLED", True))
-        if is_hot:
-            ml_min_p = float(getattr(config, "SM_ML_V7_MIN_PROB", 0.22))
-            ml_counter_p = float(getattr(config, "SM_ML_V7_COUNTER_BTC_MIN_PROB", 0.30))
-            ml_max_sl_p = float(getattr(config, "SM_ML_V7_MAX_SL_PROB", 0.45))
-            risk_mult = 1.0
-            reg_icon = reg_icon_override or "🔥"
-        else:
-            ml_min_p = float(getattr(config, "SM_CHOP_MIN_PROB", 0.28))
-            ml_counter_p = float(getattr(config, "SM_CHOP_COUNTER_BTC_MIN_PROB", 0.35))
-            ml_max_sl_p = float(getattr(config, "SM_CHOP_MAX_SL_PROB", 0.38))
-            risk_mult = float(getattr(config, "SM_CHOP_RISK_MULT", 0.50))
-            reg_icon = reg_icon_override or "🧊"
+        ml_min_p = float(getattr(config, "SM_ML_V7_MIN_PROB", 0.22))
         for s, df in work:
             try:
                 if use_1h:
@@ -449,27 +397,14 @@ class SmartMoneyLive:
                     sgs = self.evaluate(f, btc_tr, rej)
                 for sg in sgs:
                     if ml_on:
-                        p, p_sl = sm_ml_v7.predict_entry_scores(df, btc, sg["side"], mkt_breadth)
-                        with_btc = (btc_ema_tr == 0.0) or (sg["side"] * btc_ema_tr >= 0.0)
-                        req_p = ml_min_p if with_btc else ml_counter_p
-                        if p is not None and p < req_p:
-                            if rej is not None:
-                                rkey = "ml_v7_btc" if not with_btc else "ml_v7"
-                                rej[rkey] = rej.get(rkey, 0) + 1
-                            continue
-                        if p_sl is not None and p_sl >= ml_max_sl_p:
-                            if rej is not None:
-                                rej["anti_sl"] = rej.get("anti_sl", 0) + 1
-                            continue
+                        p = sm_ml_v7.predict_proba(df, btc, sg["side"], mkt_breadth)
                         if p is not None:
+                            if p < ml_min_p:
+                                if rej is not None:
+                                    rej["ml_v7"] = rej.get("ml_v7", 0) + 1
+                                continue
                             sg["ml_p"] = p
                             sg["rank"] = p
-                        if p_sl is not None:
-                            sg["sl_p"] = p_sl
-                        sg["with_btc"] = with_btc
-                    sg["risk_mult"] = risk_mult
-                    sg["regime_tag"] = reg_icon
-                    sg["is_hot"] = bool(is_hot)
                     qv = df["quote_vol"].values; tb = df["tbq"].values
                     with np.errstate(all="ignore"):
                         dl = float(np.nanmean((2 * tb[-4:] - qv[-4:]) / np.where(qv[-4:] == 0, np.nan, qv[-4:]))) if not np.isnan(tb[-4:]).all() else float("nan")
@@ -500,12 +435,6 @@ class SmartMoneyLive:
             return
         bc = pd.Series(btc["close"].values)
         btc_tr = float(bc.iloc[-1] / bc.iloc[-min(len(bc), 25)] - 1) if BAR == 3600 else float(bc.ewm(span=96, adjust=False).mean().values[-1] / bc.ewm(span=480, adjust=False).mean().values[-1] - 1)
-        btc_ema_tr = float(bc.ewm(span=20, adjust=False).mean().values[-1] / max(float(bc.ewm(span=50, adjust=False).mean().values[-1]), 1e-9) - 1.0) if BAR == 3600 else btc_tr
-        bh = pd.Series(btc["high"].values.astype(np.float64)); bl = pd.Series(btc["low"].values.astype(np.float64)); bpc = bc.astype(np.float64).shift(1)
-        b_tr_raw = np.maximum(bh - bl, np.maximum((bh - bpc).abs(), (bl - bpc).abs()))
-        b_atr14 = float(b_tr_raw.ewm(alpha=1.0 / 14.0, adjust=False).mean().iloc[-1])
-        b_atr72 = float(b_tr_raw.ewm(alpha=1.0 / 72.0, adjust=False).mean().iloc[-1])
-        btc_atr_ratio = b_atr14 / max(b_atr72, 1e-9)
         # 2-этапный охват 240 крипто-перпов биржи (без лишней нагрузки на RAM и API Render).
         allow_tf = config.SM_ALLOW_TRADFI
         tickers = await binance_client.fetch_top_tickers(min_vol_usdt=config.SM_MIN_QV24, limit=max(600, config.SM_UNIVERSE * 2), allow_tradfi=allow_tf)
@@ -577,32 +506,17 @@ class SmartMoneyLive:
                 has_pb_vol = pb_on and avg_qv20 > 0 and float(qv[-1]) >= pb_rv * 0.95 * avg_qv20
                 if has_bos or has_pb_vol:
                     work.append((s, df))
-        # Ширина рынка по ВСЕМ монетам юниверса (до 240: 1H EMA50 для загруженных + знак 24h для остальных, 0 доп. запросов)
+        # Ширина рынка (доля монет топ-50 выше 1H EMA50) для ансамбля ML v7
         ab_cnt, ab_tot = 0, 0
-        for s_b in syms_all:
+        for s_b in syms_all[:50]:
             df_b = dfs_map.get(s_b)
             if df_b is not None and len(df_b) >= 60:
                 c_b = pd.Series(df_b["close"].values.astype(np.float64))
                 if float(c_b.iloc[-1]) > float(c_b.ewm(span=50, adjust=False).mean().iloc[-1]):
                     ab_cnt += 1
                 ab_tot += 1
-            else:
-                t_b = t_map.get(s_b) or {}
-                chg_b = t_b.get("price_change_24h_pct")
-                if chg_b is not None:
-                    if float(chg_b) > 0.0:
-                        ab_cnt += 1
-                    ab_tot += 1
         mkt_breadth = ab_cnt / max(ab_tot, 1) if ab_tot > 0 else 0.5
         self._last_mkt_breadth = mkt_breadth
-        self._last_breadth_n = ab_tot
-        is_hot, regime_tag = self.detect_market_regime(mkt_breadth, btc_tr, btc_atr_ratio)
-        is_cold, cold_why = self.is_cold_streak(getattr(portfolio, "trade_history", []))
-        eff_hot = is_hot and (not is_cold)
-        if is_cold:
-            regime_tag = f"🛡️ АВТО-ЗАЩИТА 0.5x ({cold_why})"
-        self._last_is_hot = eff_hot
-        self._last_regime_tag = regime_tag
 
         # Bot #2 (Exit-ML v7): сопровождает открытые позиции до открытия новых кандидатов (высвобождая слоты)
         self._last_exit_ml_review = time.time()
@@ -612,9 +526,8 @@ class SmartMoneyLive:
         # Очистка старых счётчиков bar_opened (старше 2 баров)
         self.bar_opened = {k: v for k, v in self.bar_opened.items() if bar_t - k[0] <= 2 * BAR}
         rej: Dict[str, int] = {}
-        reg_icon_ovr = "🛡️" if is_cold else ("🔥" if eff_hot else "🧊")
-        cands = await asyncio.to_thread(self._heavy, work, btc, btc_tr, rej, mkt_breadth, btc_ema_tr, eff_hot, reg_icon_ovr)
-        print(f"🔎 [SM] отказы по фильтрам ({regime_tag}, кандидатов предфильтра {len(work)}): " + (", ".join(f"{k}={v}" for k, v in sorted(rej.items(), key=lambda kv: -kv[1])) or "нет"), flush=True)
+        cands = await asyncio.to_thread(self._heavy, work, btc, btc_tr, rej, mkt_breadth)
+        print(f"🔎 [SM] отказы по фильтрам (кандидатов предфильтра {len(work)}): " + (", ".join(f"{k}={v}" for k, v in sorted(rej.items(), key=lambda kv: -kv[1])) or "нет"), flush=True)
         try:
             import resource
             rss = f" | память процесса ~{resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024} МБ (лимит Render free 512)"
@@ -625,11 +538,11 @@ class SmartMoneyLive:
 
         # Обновляем счётчики, радар, воронку и статус для HEARTBEAT / дашборда
         cands.sort(key=lambda c: (c.get("rank", 0.0), c["score"], c["atr"]), reverse=True)
-        ml_rej = int(rej.get("ml_v7", 0)) + int(rej.get("ml_v7_btc", 0)) + int(rej.get("anti_sl", 0))
+        ml_rej = int(rej.get("ml_v7", 0))
         hg_cnt = len(cands) + ml_rej
         portfolio.last_universe_count = len(syms_all)
         portfolio.last_scan_str = time.strftime("%H:%M:%S")
-        portfolio.btc_regime_str = f"{regime_tag} | 1H Don{don_n}+MLv7 | Ширина({ab_tot}): {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%"
+        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7 TP{config.SM_TP1_R:.0f}R (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%"
         portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + len(syms_all)
         portfolio.funnel_stats["gate_failed"] = portfolio.funnel_stats.get("gate_failed", 0) + max(0, len(syms_all) - hg_cnt)
         portfolio.funnel_stats["hard_gates"] = portfolio.funnel_stats.get("hard_gates", 0) + hg_cnt
@@ -639,7 +552,7 @@ class SmartMoneyLive:
         cand_map = {c["sym"]: c for c in cands}
         portfolio.live_ml_ranking = self._build_radar_240(syms_all, t_map, dfs_map, cand_map, don_n)[:15]
 
-        print(f"🧭 [SM v7] {TF_INTERVAL} Don{don_n}+MLv7 (BTC 24h {btc_tr*100:+.2f}%, ширина({ab_tot}) {mkt_breadth*100:.0f}%), монет {len(syms_all)} (свечи {len(fetch_syms)}), кандидатов {len(cands)}", flush=True)
+        print(f"🧭 [SM v7] {TF_INTERVAL} Don{don_n}+MLv7 (BTC 24h {btc_tr*100:+.2f}%, ширина {mkt_breadth*100:.0f}%), монет {len(syms_all)} (свечи {len(fetch_syms)}), кандидатов {len(cands)}", flush=True)
         await self._ai_review(cands, btc_tr)
         for c in cands:
             await self._try_open(c, btc_tr)
@@ -711,9 +624,6 @@ class SmartMoneyLive:
                         pass
                 break
         same_side_cnt = sum(1 for p in portfolio.open_positions.values() if p.get("side") == side)
-        unsh_same_side = sum(1 for p in portfolio.open_positions.values() if p.get("side") == side and not p.get("breakeven_set"))
-        max_unsh = int(getattr(config, "SM_MAX_UNSHIELDED_SAME_SIDE", 3))
-        is_hot_cand = bool(c.get("is_hot", getattr(self, "_last_is_hot", True)))
         if sym in portfolio.open_positions:
             skip = "уже открыта"
         elif (bar - self.last_signal_bar.get(sym, 0) < cd_bars * BAR) or (last_close_ts > 0 and (time.time() - last_close_ts) < cd_bars * BAR):
@@ -723,17 +633,26 @@ class SmartMoneyLive:
             skip = "слоты заняты"
         elif same_side_cnt >= int(getattr(config, "SM_MAX_SAME_SIDE", 6)):
             skip = "лимит стороны"
-        elif (not is_hot_cand) and max_unsh > 0 and unsh_same_side >= max_unsh:
-            skip = f"HeatCap: {unsh_same_side}/{max_unsh} неприкрытых {side}"
         elif self.bar_opened.get((bar, side_i), 0) >= int(getattr(config, "SM_MAX_PER_BAR", 2)):
             skip = "лимит на свечу"
         elif c.get("ai_status") == "reject":
             skip = f"ИИ отказ p={c['ai_p']:.2f}: {c.get('ai_why', '')}"
         elif c.get("ai_status") == "down" and not config.GEMINI_FAIL_OPEN:
             skip = "ИИ недоступен (fail-closed)"
+        is_live = binance_executor.is_live_mode()
+        if not skip and is_live:
+            await binance_executor.ensure_specs_loaded()
+            if not binance_executor.is_tradable(sym):
+                skip = "нет на Binance Futures"
+            else:
+                max_dl_pct = float(getattr(config, "LIVE_MAX_DAILY_LOSS_PCT", 0.30) or 0.0)
+                if max_dl_pct > 0:
+                    base_cap = float(getattr(config, "LIVE_ALLOCATED_CAPITAL_USDT", 0.0) or 0.0) or float(getattr(config, "INITIAL_BALANCE", 20.0) or 20.0)
+                    if portfolio.get_daily_loss() >= base_cap * max_dl_pct:
+                        skip = f"дневной лимит убытка Live ({max_dl_pct*100:.0f}%)"
         price = None
         if not skip:
-            price = await binance_client.fetch_price(sym)
+            price = await (binance_executor.fetch_price(sym) if is_live else binance_client.fetch_price(sym))
             if not price or abs(price / c["close"] - 1) > config.SM_MAX_DRIFT:
                 skip = "цена ушла от сигнала"
         if not skip:
@@ -744,15 +663,19 @@ class SmartMoneyLive:
             tp1 = config.round_price(price * (1 + sgn * sl_pct * r1))
             tp2 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.25, 2)))
             tp3 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.5, 2)))
-            ref_eq = max(10.0, portfolio.cash + sum(float(p.get("margin_usdt", 0.0) or 0.0) for p in portfolio.open_positions.values()))
-            risk_mult = float(c.get("risk_mult", 1.0))
-            eff_risk_pct = float(getattr(config, "SM_RISK_PCT", 0.080)) * risk_mult
+            open_margins = sum(float(p.get("margin_usdt", 0.0) or 0.0) for p in portfolio.open_positions.values())
+            ref_eq = max(2.0, portfolio.cash + open_margins)
+            if is_live and binance_executor.available_balance > 0:
+                ref_eq = max(2.0, min(ref_eq, binance_executor.available_balance + open_margins))
             if config.SM_NOTIONAL_USDT > 0:
-                notional = config.SM_NOTIONAL_USDT * risk_mult * (ref_eq / max(config.INITIAL_BALANCE, 1.0) if config.SM_REINVEST else 1.0)
+                notional = config.SM_NOTIONAL_USDT * (ref_eq / max(config.INITIAL_BALANCE, 1.0) if config.SM_REINVEST else 1.0)
             else:
-                notional = (ref_eq * eff_risk_pct) / max(sl_pct, 1e-6)
+                notional = (ref_eq * float(getattr(config, "SM_RISK_PCT", 0.080))) / max(sl_pct, 1e-6)
             notional = min(notional, ref_eq * config.SM_MAX_NOTIONAL_PCT)   # жёсткий потолок размера позиции
-            margin = round(min(notional / max(config.SM_LEVERAGE, 1), portfolio.cash * 0.5), 4)
+            lev_cap = min(config.SM_LEVERAGE, binance_executor.get_max_leverage(sym, default=config.SM_LEVERAGE)) if is_live else config.SM_LEVERAGE
+            margin = round(min(notional / max(lev_cap, 1), portfolio.cash * 0.5), 4)
+            if is_live:
+                notional = min(notional, margin * max(lev_cap, 1))
             if margin < config.SM_MIN_MARGIN_USDT:
                 skip = "маржа слишком мала"
             else:
@@ -776,23 +699,46 @@ class SmartMoneyLive:
                 rvol_val = float(c.get("rvol", _fv("rvol")))
                 clv_val = float(c.get("clv", _fv("clv")))
                 ml_tag = f" | ML {c['ml_p']*100:.1f}%" if c.get("ml_p") is not None else ""
-                sl_p_tag = f" | SL-риск {c['sl_p']*100:.0f}%" if c.get("sl_p") is not None else ""
-                reg_ic = str(c.get("regime_tag", "🔥"))
                 be_tag = f" | БУ @{safe_r:.1f}R" if safe_r < 90.0 else ""
-                ok = portfolio.open_position(
-                    symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
-                    groq_reason=f"{reg_ic} 1H DON{don_n}{ml_tag}{sl_p_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R{be_tag} (риск {eff_risk_pct*100:.1f}%)"
-                                + (f" | ИИ p={c['ai_p']:.2f}: {c.get('ai_why', '')}" if c.get("ai_p") is not None else ""),
-                    leverage=config.SM_LEVERAGE, atr_pct=c["atr"],
-                    risk_usd=round(margin * config.SM_LEVERAGE * sl_pct, 3), exit_plan=plan)
+                lev_used = config.SM_LEVERAGE
+                live_meta = None
+                ok_exec = True
+                if is_live:
+                    ok_ex, err_ex, ex_info = await binance_executor.open_market_with_sl_tp(sym, side, notional, config.SM_LEVERAGE, sl, tp1)
+                    if not ok_ex:
+                        ok_exec = False
+                        skip = f"Binance: {err_ex[:60]}"
+                    else:
+                        price = float(ex_info["fill_price"])
+                        lev_used = int(ex_info["leverage"])
+                        margin = round(min(float(ex_info["margin_usdt"]), portfolio.cash), 4) if portfolio.cash > 0 else float(ex_info["margin_usdt"])
+                        sl = float(ex_info.get("sl_price") or config.round_price(price * (1 - sgn * sl_pct)))
+                        tp1 = float(ex_info.get("tp_price") or config.round_price(price * (1 + sgn * sl_pct * r1)))
+                        tp2 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.25, 2)))
+                        tp3 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.5, 2)))
+                        live_meta = {
+                            "live_mode": True,
+                            "coins_qty": float(ex_info["qty"]),
+                            "live_order_id": ex_info.get("order_id", ""),
+                            "sl_algo_id": ex_info.get("sl_algo_id"),
+                            "tp_algo_id": ex_info.get("tp_algo_id"),
+                        }
+                ok = False
+                if ok_exec:
+                    ok = portfolio.open_position(
+                        symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
+                        groq_reason=f"1H DON{don_n}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R{be_tag} (риск {config.SM_RISK_PCT*100:.1f}%)"
+                                    + (f" | ИИ p={c['ai_p']:.2f}: {c.get('ai_why', '')}" if c.get("ai_p") is not None else ""),
+                        leverage=lev_used, atr_pct=c["atr"],
+                        risk_usd=round(margin * lev_used * sl_pct, 3), exit_plan=plan, live_meta=live_meta)
                 if ok:
                     self.last_signal_bar[sym] = bar
                     self.bar_opened[(bar, side_i)] = self.bar_opened.get((bar, side_i), 0) + 1
                     self.stats["opened"] += 1
                     row.update(entry=price, sl_pct=round(sl_pct, 5), tp1=tp1)
-                    print(f"🟢 [SM OPEN] {side} {sym} [{setup_tag}] @ {config.round_price(price)} | поза ${notional:.1f} (маржа ${margin:.2f} x{config.SM_LEVERAGE}) | "
+                    print(f"🟢 [SM OPEN] {side} {sym} [{setup_tag}] @ {config.round_price(price)} | поза ${margin*lev_used:.1f} (маржа ${margin:.2f} x{lev_used}) | "
                           f"SL {sl} ({sl_pct*100:.2f}%) | TP {tp1} ({r1}R)", flush=True)
-                else:
+                elif ok_exec:
                     skip = "tracker отклонил"
         row.update(opened=int(skip is None), skip_reason=skip or "")
         self._log(row)
@@ -908,8 +854,12 @@ class SmartMoneyLive:
                 # Пока ждали ответ ИИ, ExitManager мог закрыть позицию по стопу/TP1 (или она закрыта и открыта заново) — проверяем, что это та же сделка.
                 if pos is not None and pos.get("id") == it["id"]:
                     px = float(pos.get("current_price") or it["price"])
-                    portfolio.close_position(sym, px, reason=f"🤖 ИИ-выход ({it['r']:+.2f}R, p={r['p']:.2f}): {r['w']}", partial_pct=1.0)
-                    did = 1
+                    if await binance_executor.close_portfolio_position(
+                        portfolio, sym, px,
+                        reason=f"🤖 ИИ-выход ({it['r']:+.2f}R, p={r['p']:.2f}): {r['w']}",
+                        partial_pct=1.0,
+                    ):
+                        did = 1
                     closed_n += 1
                     self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
             self._exit_log(dict(ts=time.strftime("%Y-%m-%d %H:%M:%S"), symbol=sym, side="LONG" if it["side"] > 0 else "SHORT",
@@ -1055,13 +1005,13 @@ class SmartMoneyLive:
             need_save = True
 
             if will_cut:
-                portfolio.close_position(
-                    sym, cur_px,
+                if await binance_executor.close_portfolio_position(
+                    portfolio, sym, cur_px,
                     reason=f"🤖 Exit-ML срез ({r_now:+.2f}R, E={pred_gain:+.2f}R)",
                     partial_pct=1.0,
-                )
-                cut_n += 1
-                self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
+                ):
+                    cut_n += 1
+                    self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
             elif will_ext:
                 new_sl = config.round_price(entry + sg * risk_dist * ext_lock_r)
                 old_sl = float(cur_pos["wick_sl"])
@@ -1073,6 +1023,7 @@ class SmartMoneyLive:
                 if isinstance(cur_pos.get("exit_plan"), dict):
                     cur_pos["exit_plan"]["tp1_r"] = ext_tp_r
                 cur_pos.setdefault("partial_notes", []).append(f"🚀 Exit-ML({ext_tp_r:.0f}R, lock +{ext_lock_r:.1f}R)")
+                await binance_executor.sync_sl_if_live(cur_pos, sym, new_sl=cur_pos["wick_sl"], new_tp=cur_pos["tp1"])
                 portfolio.save()
                 need_save = False
                 ext_n += 1
@@ -1083,13 +1034,13 @@ class SmartMoneyLive:
             elif will_peak_tp:
                 pk_why = f"E_hold={peak_gain:+.2f}R" if peak_gain is not None else f"EV={ev_hold:+.2f}R"
                 p_txt = f", P(4R)={p_tp*100:.0f}%" if p_tp is not None else ""
-                portfolio.close_position(
-                    sym, cur_px,
+                if await binance_executor.close_portfolio_position(
+                    portfolio, sym, cur_px,
                     reason=f"🎯 Exit-ML пик! ({r_now:+.2f}R, {pk_why}{p_txt})",
                     partial_pct=1.0,
-                )
-                peak_n += 1
-                self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
+                ):
+                    peak_n += 1
+                    self.stats["ai_exits"] = self.stats.get("ai_exits", 0) + 1
         if need_save:
             portfolio.save()
         if checked > 0:
@@ -1219,6 +1170,11 @@ class SmartMoneyLive:
             print("🛑 [SM] PAPER_TRADING=false и SM_ALLOW_LIVE не включён — движок НЕ запущен (стратегия не доказана).", flush=True)
             return
         self.is_running = True
+        if binance_executor.is_live_mode():
+            ok_pre, msg_pre = await binance_executor.preflight_check()
+            print(f"🔌 [BINANCE PREFLIGHT] {msg_pre}", flush=True)
+            if ok_pre:
+                await binance_executor.reconcile_positions(portfolio)
         if BAR == 3600:
             if getattr(config, "SM_ML_V7_ENABLED", True):
                 sm_ml_v7.load()

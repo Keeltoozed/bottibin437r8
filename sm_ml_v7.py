@@ -258,7 +258,7 @@ class SmMlV7Ensemble:
 
                 with open(resolved, "r", encoding="utf-8") as fp:
                     data = json.load(fp)
-                if not isinstance(data, dict) or data.get("format") not in ("xgb_json_v1", "xgb_json_v2") or not data.get("models"):
+                if not isinstance(data, dict) or data.get("format") != "xgb_json_v1" or not data.get("models"):
                     self.last_error = f"Неверный формат модели в {resolved}"
                     self.loaded_file = None
                     return None
@@ -272,19 +272,12 @@ class SmMlV7Ensemble:
                     b = xgb.Booster()
                     b.load_model(bytearray(raw_str.encode("utf-8")))
                     boosters.append(b)
-                sl_boosters = []
-                for raw_str in data.get("sl_models", []):
-                    b = xgb.Booster()
-                    b.load_model(bytearray(raw_str.encode("utf-8")))
-                    sl_boosters.append(b)
                 self._bundle = {
-                    "format": data.get("format", "xgb_json_v1"),
+                    "format": "xgb_json_v1",
                     "boosters": boosters,
-                    "sl_boosters": sl_boosters,
                     "features": data.get("features", FEAT_NAMES),
                     "n_samples": data.get("n_samples", "?"),
                     "base_wr": data.get("base_wr", 0.0),
-                    "base_sl_rate": data.get("base_sl_rate", 0.0),
                     "don_n": data.get("don_n", 24),
                     "tp_r": data.get("tp_r", 4.0),
                     "trained_at": data.get("trained_at", ""),
@@ -294,7 +287,7 @@ class SmMlV7Ensemble:
                 self.last_error = None
                 print(
                     f"🧠 [SM-ML v7] Загружен 3-летний ансамбль Dual-XGBoost JSON ({resolved}, "
-                    f"tp={len(boosters)}, sl={len(sl_boosters)}, обучен на {self._bundle['n_samples']} сигналах Don{self._bundle['don_n']})",
+                    f"{len(boosters)} бустера, обучен на {self._bundle['n_samples']} сигналах Don{self._bundle['don_n']})",
                     flush=True,
                 )
                 return self._bundle
@@ -310,55 +303,31 @@ class SmMlV7Ensemble:
             self.load()
         if self._bundle is not None:
             n_m = len(self._bundle.get("boosters", []))
-            n_sl = len(self._bundle.get("sl_boosters", []))
             fname = os.path.basename(self.loaded_file or self._loaded_path or "sm_1h_v7_xgb.json")
-            mode_lbl = "TP+AntiSL XGB JSON" if n_sl > 0 else f"{n_m}x XGB JSON"
-            return True, f"🟢 Активен ({fname}, {mode_lbl})"
+            return True, f"🟢 Активен ({fname}, {n_m}x XGB JSON)"
         return False, f"🔴 Ошибка: {self.last_error or 'модель не загружена'}"
-
-    def predict_entry_scores(
-        self, df: pd.DataFrame, btc_df: pd.DataFrame, side: int, mkt_breadth: float = 0.5
-    ) -> Tuple[Optional[float], Optional[float]]:
-        """Возвращает (p_tp, p_sl) из одного расчёта признаков и DMatrix."""
-        bundle = self.load()
-        if bundle is None:
-            return None, None
-        vec = extract_last_feature_vec(df, btc_df, side, mkt_breadth)
-        if vec is None:
-            return None, None
-        import xgboost as xgb
-
-        dm = xgb.DMatrix(vec.reshape(1, -1))
-        tp_preds = [float(b.predict(dm)[0]) for b in bundle["boosters"]]
-        p_tp = float(np.mean(tp_preds))
-        p_tp = p_tp if np.isfinite(p_tp) else None
-
-        sl_boosters = bundle.get("sl_boosters") or []
-        p_sl: Optional[float] = None
-        if sl_boosters:
-            sl_preds = [float(b.predict(dm)[0]) for b in sl_boosters]
-            val = float(np.mean(sl_preds))
-            p_sl = val if np.isfinite(val) else None
-        return p_tp, p_sl
 
     def predict_proba(
         self, df: pd.DataFrame, btc_df: pd.DataFrame, side: int, mkt_breadth: float = 0.5
     ) -> Optional[float]:
-        return self.predict_entry_scores(df, btc_df, side, mkt_breadth)[0]
+        bundle = self.load()
+        if bundle is None:
+            return None
+        vec = extract_last_feature_vec(df, btc_df, side, mkt_breadth)
+        if vec is None:
+            return None
+        import xgboost as xgb
 
-    def predict_sl_proba(
-        self, df: pd.DataFrame, btc_df: pd.DataFrame, side: int, mkt_breadth: float = 0.5
-    ) -> Optional[float]:
-        return self.predict_entry_scores(df, btc_df, side, mkt_breadth)[1]
+        dm = xgb.DMatrix(vec.reshape(1, -1))
+        preds = [float(b.predict(dm)[0]) for b in bundle["boosters"]]
+        p = float(np.mean(preds))
+        return p if np.isfinite(p) else None
 
 
 sm_ml_v7 = SmMlV7Ensemble()
 
 
-def _label_tp_and_sl(
-    arrs: Dict[str, np.ndarray], idx: int, side: int, tp_r: float = 4.0, max_hold: int = 240
-) -> Optional[Tuple[int, int]]:
-    """Боевая разметка: y_tp (без БУ, базовая 23.16% под живой Entry-ML) + y_sl (риск полного стопа до БУ 48.62%)."""
+def _label_outcome(arrs: Dict[str, np.ndarray], idx: int, side: int, tp_r: float = 4.0, max_hold: int = 240) -> Optional[int]:
     n = len(arrs["O"])
     if idx + 1 >= n:
         return None
@@ -368,62 +337,29 @@ def _label_tp_and_sl(
     entry = float(arrs["O"][idx + 1]) * (1.0 + side * 0.0003)
     sl_pct = float(np.clip(2.5 * atr, 0.025, 0.10))
     sl = entry * (1.0 - side * sl_pct)
-    be_sl = entry * (1.0 + side * sl_pct * 0.25)
     tp = entry * (1.0 + side * sl_pct * tp_r)
     end = min(n, idx + 1 + max_hold)
-    H, L, C, O = arrs["H"], arrs["L"], arrs["C"], arrs["O"]
-
-    # 1) Оригинальная разметка y_tp (без БУ) — сохраняет точную калибровку 23.16%
-    y_tp: Optional[int] = None
+    H, L, C = arrs["H"], arrs["L"], arrs["C"]
     for j in range(idx + 1, end):
-        hj, lj = float(H[j]), float(L[j])
-        if (lj <= sl) if side > 0 else (hj >= sl):
-            y_tp = 0
-            break
-        if (hj >= tp) if side > 0 else (lj <= tp):
-            y_tp = 1
-            break
-    if y_tp is None:
-        ret = side * (float(C[end - 1]) / entry - 1.0) - 0.0012
-        y_tp = 1 if ret > 0 else 0
-
-    # 2) Отдельная разметка y_sl с учётом БУ +0.25R после +1.0R
-    cur_sl = sl
-    mfe = 0.0
-    y_sl = 0
-    done_sl = False
-    for j in range(idx + 1, end):
-        hj, lj = float(H[j]), float(L[j])
-        if (lj <= cur_sl) if side > 0 else (hj >= cur_sl):
-            fill = (min(float(O[j]), cur_sl) * 0.9995) if side > 0 else (max(float(O[j]), cur_sl) * 1.0005)
-            r_fin = (side * (fill / entry - 1.0) - 0.0012) / sl_pct
-            y_sl = 1 if r_fin < -0.5 else 0
-            done_sl = True
-            break
-        if (hj >= tp) if side > 0 else (lj <= tp):
-            y_sl = 0
-            done_sl = True
-            break
-        r_hi = side * ((hj if side > 0 else lj) / entry - 1.0) / sl_pct
-        mfe = max(mfe, r_hi)
-        if mfe >= 1.0:
-            cur_sl = be_sl
-    if not done_sl:
-        r_fin = (side * (float(C[end - 1]) / entry - 1.0) - 0.0012) / sl_pct
-        y_sl = 1 if r_fin < -0.5 else 0
-    return y_tp, y_sl
-
-
-def _label_outcome(arrs: Dict[str, np.ndarray], idx: int, side: int, tp_r: float = 4.0, max_hold: int = 240) -> Optional[int]:
-    res = _label_tp_and_sl(arrs, idx, side, tp_r=tp_r, max_hold=max_hold)
-    return res[0] if res is not None else None
+        if side > 0:
+            if L[j] <= sl:
+                return 0
+            if H[j] >= tp:
+                return 1
+        else:
+            if H[j] >= sl:
+                return 0
+            if L[j] <= tp:
+                return 1
+    ret = side * (float(C[end - 1]) / entry - 1.0) - 0.0012
+    return 1 if ret > 0 else 0
 
 
 def train_from_cache(
     cache_path: str = "/tmp/binance_3y_1h.pkl",
     out_path: str = "models/sm_1h_v7_xgb.json",
 ) -> Dict[str, Any]:
-    """Обучает финальный 3-летний ансамбль Dual-XGBoost TP+AntiSL (depthwise + lossguide, 2024–2026) и сохраняет в кросс-версионный JSON."""
+    """Обучает финальный 3-летний ансамбль Dual-XGBoost (depthwise + lossguide, 2024–2026) и сохраняет в кросс-версионный JSON."""
     import xgboost as xgb
 
     t0 = time.time()
@@ -454,7 +390,6 @@ def train_from_cache(
 
     X_rows: List[np.ndarray] = []
     y_rows: List[int] = []
-    y_sl_rows: List[int] = []
     for sym, arrs in coins_arrs.items():
         ts = arrs["ts"]
         n = len(ts)
@@ -474,19 +409,16 @@ def train_from_cache(
                 side = -1
             if side == 0:
                 continue
-            lbl = _label_tp_and_sl(arrs, i, side, tp_r=4.0, max_hold=240)
-            if lbl is None:
+            y = _label_outcome(arrs, i, side, tp_r=4.0, max_hold=240)
+            if y is None:
                 continue
-            y_tp, y_sl = lbl
             mb = mkt_breadth.get(int(ts[i]), 0.5)
             X_rows.append(build_feature_vec_at(arrs, i, side, mb))
-            y_rows.append(y_tp)
-            y_sl_rows.append(y_sl)
+            y_rows.append(y)
 
     X = np.array(X_rows, dtype=np.float32)
     y = np.array(y_rows, dtype=np.int32)
-    y_sl = np.array(y_sl_rows, dtype=np.int32)
-    print(f"🧠 [SM-ML v7] Обучение на {len(y):,} сигналах Don24 (2024–2026), TP4={y.mean()*100:.2f}%, SL={y_sl.mean()*100:.2f}%...", flush=True)
+    print(f"🧠 [SM-ML v7] Обучение на {len(y):,} сигналах Don24 (2024–2026), базовая WR={y.mean()*100:.2f}%...", flush=True)
 
     m_dw = xgb.XGBClassifier(
         n_estimators=250, max_depth=3, learning_rate=0.03, subsample=0.8, colsample_bytree=0.7,
@@ -501,34 +433,16 @@ def train_from_cache(
     )
     m_lg.fit(X, y)
 
-    s_dw = xgb.XGBClassifier(
-        n_estimators=220, max_depth=3, learning_rate=0.03, subsample=0.75, colsample_bytree=0.7,
-        min_child_weight=80, reg_lambda=15.0, tree_method="hist", eval_metric="logloss", n_jobs=4, random_state=42,
-    )
-    s_dw.fit(X, y_sl)
-
-    s_lg = xgb.XGBClassifier(
-        n_estimators=200, max_depth=0, max_leaves=7, grow_policy="lossguide", tree_method="hist",
-        learning_rate=0.03, subsample=0.75, colsample_bytree=0.7, min_child_weight=80, reg_lambda=15.0,
-        eval_metric="logloss", n_jobs=4, random_state=99,
-    )
-    s_lg.fit(X, y_sl)
-
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     bundle = {
-        "format": "xgb_json_v2",
+        "format": "xgb_json_v1",
         "models": [
             bytes(m_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
             bytes(m_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
         ],
-        "sl_models": [
-            bytes(s_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
-            bytes(s_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
-        ],
         "features": FEAT_NAMES,
         "n_samples": int(len(y)),
         "base_wr": float(y.mean()),
-        "base_sl_rate": float(y_sl.mean()),
         "don_n": 24,
         "tp_r": 4.0,
         "trained_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),

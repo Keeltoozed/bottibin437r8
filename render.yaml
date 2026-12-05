@@ -23,6 +23,16 @@ services:
         value: "true"
       - key: INITIAL_BALANCE
         value: "100.0"
+      - key: USE_TESTNET
+        value: "true"
+      - key: BINANCE_LIVE_BASE_URL
+        value: ""
+      - key: LIVE_MARGIN_TYPE
+        value: "CROSSED"
+      - key: LIVE_ALLOCATED_CAPITAL_USDT
+        value: "20.0"
+      - key: LIVE_MAX_DAILY_LOSS_PCT
+        value: "0.30"
       - key: SIZING_MODE
         value: "equal_margin"
       - key: FULL_HOLD_MODE
@@ -119,38 +129,8 @@ services:
         value: "0.55"
       - key: SM_ML_V7_ENABLED
         value: "true"
-      - key: SM_ML_V7_MIN_PROB_V7G
+      - key: SM_ML_V7_MIN_PROB
         value: "0.22"
-      - key: SM_ML_V7_COUNTER_BTC_MIN_PROB_V7G
-        value: "0.30"
-      - key: SM_ML_V7_MAX_SL_PROB_V7G
-        value: "0.45"
-      - key: SM_AUTO_REGIME_ENABLED_V7H
-        value: "true"
-      - key: SM_CHOP_MIN_PROB_V7H
-        value: "0.28"
-      - key: SM_CHOP_COUNTER_BTC_MIN_PROB_V7H
-        value: "0.35"
-      - key: SM_CHOP_MAX_SL_PROB_V7H
-        value: "0.38"
-      - key: SM_CHOP_RISK_MULT_V7H
-        value: "0.50"
-      - key: SM_MAX_UNSHIELDED_SAME_SIDE_V7I
-        value: "3"
-      - key: SM_COLD_GUARD_ENABLED_V7I
-        value: "true"
-      - key: SM_COLD_GUARD_STREAK_V7I
-        value: "3"
-      - key: SM_COLD_GUARD_MIN_WR_V7I
-        value: "0.40"
-      - key: SM_COLD_GUARD_DECAY_HOURS_V7I
-        value: "12.0"
-      - key: SM_VAULT_ENABLED_V7I
-        value: "true"
-      - key: SM_VAULT_SKIM_PCT_V7I
-        value: "0.50"
-      - key: SM_VAULT_TARGET_MULT_V7I
-        value: "1.0"
       - key: SM_ML_V7_MODEL_PATH_JSON
         value: "models/sm_1h_v7_xgb.json"
       - key: SM_EXIT_ML_ENABLED

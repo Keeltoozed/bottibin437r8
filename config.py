@@ -30,13 +30,17 @@ USE_TESTNET = os.getenv("USE_TESTNET", "true").lower() == "true"
 
 # Endpoints
 BINANCE_FUTURES_PUBLIC_URL = "https://fapi.binance.com"
-BINANCE_TESTNET_FUTURES_URL = "https://testnet.binancefuture.com"
+BINANCE_TESTNET_FUTURES_URL = os.getenv("BINANCE_TESTNET_FUTURES_URL", "https://demo-fapi.binance.com").strip()
+BINANCE_LIVE_BASE_URL = (os.getenv("BINANCE_LIVE_BASE_URL") or "").strip()
 
 # ==============================================================================
 # 3. TRADING & FIXED-RISK SIZING (STRUCTURAL ROCKET HUNTER)
 # ==============================================================================
 PAPER_TRADING = os.getenv("PAPER_TRADING", "true").lower() == "true"
 INITIAL_BALANCE = float(os.getenv("INITIAL_BALANCE", "100.0"))
+LIVE_MARGIN_TYPE = os.getenv("LIVE_MARGIN_TYPE", "CROSSED").strip().upper()
+LIVE_ALLOCATED_CAPITAL_USDT = float(os.getenv("LIVE_ALLOCATED_CAPITAL_USDT", "0.0"))
+LIVE_MAX_DAILY_LOSS_PCT = float(os.getenv("LIVE_MAX_DAILY_LOSS_PCT", "0.30"))
 
 # Режим сайзинга: equal_margin (с потолком риска MAX_RISK_PER_TRADE_PCT — без дыр по -150%..-189%!) или risk_parity
 SIZING_MODE = os.getenv("SIZING_MODE", "equal_margin")
@@ -419,23 +423,8 @@ SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP_V6", "0.0"))              # 0.0
 SM_DON_N = int(os.getenv("SM_DON_N_V7", "24"))                             # пробой 24-часового максимума/минимума
 SM_DON_MIN_RVOL = float(os.getenv("SM_DON_MIN_RVOL_V6", "1.5"))            # всплеск объёма >= 1.5x от средней за 20ч
 SM_DON_MIN_CLV = float(os.getenv("SM_DON_MIN_CLV_V6", "0.55"))             # плотное закрытие свечи >= 0.55
-SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot #1: 3-летний Dual-XGBoost JSON TP+AntiSL
-SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB_V7G", "0.22"))    # порог P(4R) по тренду BTC EMA20/50
-SM_ML_V7_COUNTER_BTC_MIN_PROB = float(os.getenv("SM_ML_V7_COUNTER_BTC_MIN_PROB_V7G", "0.30"))  # жёсткий порог ПРОТИВ тренда BTC EMA20/50
-SM_ML_V7_MAX_SL_PROB = float(os.getenv("SM_ML_V7_MAX_SL_PROB_V7G", "0.45"))  # отсев входов с высоким риском полного стопа P(SL) >= 45%
-SM_AUTO_REGIME_ENABLED = os.getenv("SM_AUTO_REGIME_ENABLED_V7H", "true").lower() == "true"  # авто-переключатель ТРЕНД <-> БОКОВИК
-SM_CHOP_MIN_PROB = float(os.getenv("SM_CHOP_MIN_PROB_V7H", "0.28"))        # снайпер-порог P(4R) в боковике (по тренду BTC)
-SM_CHOP_COUNTER_BTC_MIN_PROB = float(os.getenv("SM_CHOP_COUNTER_BTC_MIN_PROB_V7H", "0.35"))  # снайпер-порог против BTC в боковике
-SM_CHOP_MAX_SL_PROB = float(os.getenv("SM_CHOP_MAX_SL_PROB_V7H", "0.38")) # макс. риск стопа P(SL) в боковике
-SM_CHOP_RISK_MULT = float(os.getenv("SM_CHOP_RISK_MULT_V7H", "0.50"))     # авто-снижение риска вдвое (0.5x = 4%) в боковике
-SM_MAX_UNSHIELDED_SAME_SIDE = int(os.getenv("SM_MAX_UNSHIELDED_SAME_SIDE_V7I", "3"))  # HeatCap (только в БОКОВИК/ЗАЩИТУ): макс. неприкрытых позиций в одну сторону
-SM_COLD_GUARD_ENABLED = os.getenv("SM_COLD_GUARD_ENABLED_V7I", "true").lower() == "true"  # авто-защита при серии стопов/низком WR
-SM_COLD_GUARD_STREAK = int(os.getenv("SM_COLD_GUARD_STREAK_V7I", "3"))     # порог минусов подряд для перехода в защиту 0.5x
-SM_COLD_GUARD_MIN_WR = float(os.getenv("SM_COLD_GUARD_MIN_WR_V7I", "0.40"))  # или скользящий WR за последние 5-6 сделок < 40%
-SM_COLD_GUARD_DECAY_HOURS = float(os.getenv("SM_COLD_GUARD_DECAY_HOURS_V7I", "12.0"))  # авто-сброс защиты через 12ч без новых минусов
-SM_VAULT_ENABLED = os.getenv("SM_VAULT_ENABLED_V7I", "true").lower() == "true"  # авто-сейф: откладывает 50% сверхприбыли
-SM_VAULT_SKIM_PCT = float(os.getenv("SM_VAULT_SKIM_PCT_V7I", "0.50"))      # доля сверхприбыли до закрытия тела сейфа
-SM_VAULT_TARGET_MULT = float(os.getenv("SM_VAULT_TARGET_MULT_V7I", "1.0"))  # 1.0 = прячем вложенное тело 1.0x ($100), дальше 100% разгон!
+SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot #1: 3-летний Dual-XGBoost JSON на 38 признаках
+SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB", "0.22"))          # порог вероятности TP 4.0R (отсекает ложные пробои)
 SM_ML_V7_MODEL_PATH = os.getenv("SM_ML_V7_MODEL_PATH_JSON", "models/sm_1h_v7_xgb.json")
 
 # Bot #2: Exit-ML v7 (Triple-XGBoost JSON: Loss-Cut + Peak-Reg Exit-Now-vs-Hold + P(4R)):
