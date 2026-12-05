@@ -379,7 +379,7 @@ async def run_suite():
 
     # Проверка Bitget USDT-M Executor (api.bitget.com, specs, Decimal-форматирование, тикер, preflight)
     await bitget_executor.ensure_specs_loaded()
-    assert len(bitget_executor._specs) >= 400 and bitget_executor.is_tradable("BTCUSDT") and bitget_executor.is_tradable("ETHUSDT")
+    assert len(bitget_executor._specs) >= 400 and bitget_executor.is_tradable("BTCUSDT") and bitget_executor.is_tradable("ETHUSDT") and bitget_executor.is_tradable("STRKUSDT")
     _bg_q, _bg_qs = bitget_executor.format_qty("BTCUSDT", 0.012345)
     _bg_p, _bg_ps = bitget_executor.format_price("BTCUSDT", 43210.56)
     _bg_px = await bitget_executor.fetch_price("BTCUSDT")
@@ -388,6 +388,21 @@ async def run_suite():
     assert isinstance(_bg_pre_ok, bool) and isinstance(_bg_pre_msg, str)
     await bitget_executor.close()
     print(f"  ✓ Bitget Futures Executor ({bitget_executor.base_url()}, {bitget_executor.product_type()}): {len(bitget_executor._specs)} контрактов, BTC=${_bg_px}, preflight={_bg_pre_ok} ({_bg_pre_msg})")
+
+    # Регрессионный тест: failover bybit -> bitget посреди запроса _klines НЕ должен бросать 200-барную историю как короткую (коротких N)
+    from sm_live import sm_live
+    sm_live._kcache.clear()
+    binance_client._mirror_cooldowns.clear()
+    bybit_i = next(i for i, m in enumerate(binance_client.mirrors) if m["name"] == "bybit")
+    binance_client.active_mirror_idx = bybit_i
+    binance_client._mirror_cooldowns[bybit_i] = time.time() + 15.0  # симулируем только что сработавший rate-limit на bybit
+    binance_client._mirror_ban_type[bybit_i] = "soft"
+    _strk_df = await sm_live._klines("STRKUSDT")
+    assert _strk_df is not None and len(_strk_df) >= 210, f"После failover bybit->bitget должно докачиваться >=210 свечей (не 199!), получено {0 if _strk_df is None else len(_strk_df)}"
+    binance_client._mirror_cooldowns.clear()
+    binance_client._mirror_ban_type.clear()
+    binance_client.active_mirror_idx = 0
+    print(f"  ✓ Защита от пропуска сделок при смене зеркала (failover bybit->bitget): STRKUSDT докачан до {len(_strk_df)} свечей!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

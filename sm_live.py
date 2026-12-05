@@ -118,29 +118,32 @@ class SmartMoneyLive:
     _PAGE_PARAM = {"bitget": ("endTime", -1), "okx": ("after", 0), "bybit": ("end", -1)}
     KEEP_BARS = 350 if BAR == 3600 else 1100
 
-    async def _full_history(self, sym: str, mirror: str) -> Optional[np.ndarray]:
-        """Полная история (1H: >=250 баров за 1 запрос; при необходимости докачиваем страницами)."""
+    async def _full_history(self, sym: str) -> Tuple[str, Optional[np.ndarray]]:
+        """Полная история (1H: >=250 баров за 1 запрос; при необходимости докачиваем страницами, даже если зеркало сменилось по ходу)."""
         req_limit = 300 if BAR == 3600 else 1000
         min_need = 250 if BAR == 3600 else 950
         max_pages = 3 if BAR == 3600 else 8
         raw = await binance_client._request_with_fallback("klines", params={"symbol": sym, "interval": TF_INTERVAL, "limit": req_limit})
+        cur_mirror = binance_client.active_mirror_name
         if not raw:
-            return None
+            return cur_mirror, None
         arr = _to_arr(raw)
-        if len(arr) < min_need and binance_client.active_mirror_name == mirror and mirror in self._PAGE_PARAM:
-            pname, shift = self._PAGE_PARAM[mirror]
-            for _ in range(max_pages):
-                if len(arr) >= min_need:
-                    break
-                page = await binance_client._request_with_fallback(
-                    "klines", params={"symbol": sym, "interval": TF_INTERVAL, "limit": req_limit, pname: int(arr[:, 0].min()) + shift})
-                if not page or binance_client.active_mirror_name != mirror:
-                    break
-                before = len(arr)
-                arr = _merge(arr, _to_arr(page))
-                if len(arr) == before:                      # история закончилась (молодая монета)
-                    break
-        return arr
+        for _ in range(max_pages):
+            if len(arr) >= min_need:
+                break
+            cur_mirror = binance_client.active_mirror_name
+            if cur_mirror not in self._PAGE_PARAM:
+                break
+            pname, shift = self._PAGE_PARAM[cur_mirror]
+            page = await binance_client._request_with_fallback(
+                "klines", params={"symbol": sym, "interval": TF_INTERVAL, "limit": req_limit, pname: int(arr[:, 0].min()) + shift})
+            if not page:
+                break
+            before = len(arr)
+            arr = _merge(arr, _to_arr(page))
+            if len(arr) == before:                      # история закончилась (молодая монета)
+                break
+        return binance_client.active_mirror_name, arr
 
     async def _klines(self, sym: str) -> Optional[pd.DataFrame]:
         """Свечи (1H по умолчанию). Первый проход качает историю, дальше докачиваем только свежие бары."""
@@ -159,7 +162,7 @@ class SmartMoneyLive:
                             if len(new) and new[:, 0].min() <= last_open:
                                 arr = _merge(cached[1], new)   # новая запись перезаписывает формировавшуюся свечу
                 if arr is None:
-                    arr = await self._full_history(sym, mirror)
+                    mirror, arr = await self._full_history(sym)
                     if arr is None or len(arr) == 0:
                         return None
                 arr = arr[-self.KEEP_BARS:]
