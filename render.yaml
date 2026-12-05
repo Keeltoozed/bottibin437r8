@@ -15,6 +15,18 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: LIVE_EXCHANGE
+        value: "bitget"
+      - key: BITGET_API_KEY
+        sync: false
+      - key: BITGET_SECRET
+        sync: false
+      - key: BITGET_PASSPHRASE
+        sync: false
+      - key: BITGET_DEMO
+        value: "false"
+      - key: BITGET_PRODUCT_TYPE
+        value: "USDT-FUTURES"
       - key: BINANCE_API_KEY
         sync: false
       - key: BINANCE_SECRET

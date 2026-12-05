@@ -353,7 +353,18 @@ async def run_suite():
 
     # Проверка Binance Demo/Live Executor (demo-fapi.binance.com, specs, Decimal-форматирование, leverageBracket, live_meta, preflight)
     from binance_executor import binance_executor
-    assert binance_executor.is_live_mode() is False, "При PAPER_TRADING=true live-исполнение обязано быть выключено!"
+    from bitget_executor import bitget_executor
+    from live_executor import live_executor
+    assert config.LIVE_EXCHANGE == "bitget" and live_executor.selected_exchange() == "bitget"
+    assert binance_executor.is_live_mode() is False and bitget_executor.is_live_mode() is False and live_executor.is_live_mode() is False
+    # Проверяем, что при LIVE_EXCHANGE='bitget' Binance гарантированно выключен даже с ключами и SM_ALLOW_LIVE
+    _old_paper, _old_allow = config.PAPER_TRADING, config.SM_ALLOW_LIVE
+    config.PAPER_TRADING, config.SM_ALLOW_LIVE = False, True
+    try:
+        assert binance_executor.is_live_mode() is False, "При LIVE_EXCHANGE='bitget' Binance должен оставаться выключенным!"
+    finally:
+        config.PAPER_TRADING, config.SM_ALLOW_LIVE = _old_paper, _old_allow
+
     assert "demo-fapi.binance.com" in binance_executor.base_url() if config.USE_TESTNET else "fapi.binance.com" in binance_executor.base_url()
     await binance_executor.ensure_specs_loaded()
     assert len(binance_executor._specs) >= 400 and binance_executor.is_tradable("BTCUSDT") and binance_executor.is_tradable("CKBUSDT")
@@ -364,7 +375,19 @@ async def run_suite():
     _pre_ok, _pre_msg = await binance_executor.preflight_check()
     assert isinstance(_pre_ok, bool) and isinstance(_pre_msg, str) and len(_pre_msg) > 0
     await binance_executor.close()
-    print(f"  ✓ Binance Futures Executor ({binance_executor.base_url()}): {len(binance_executor._specs)} контрактов, preflight={_pre_ok} ({_pre_msg})")
+    print(f"  ✓ Binance Futures Executor ({binance_executor.base_url()}, сейчас выкл через LIVE_EXCHANGE={config.LIVE_EXCHANGE}): {len(binance_executor._specs)} контрактов")
+
+    # Проверка Bitget USDT-M Executor (api.bitget.com, specs, Decimal-форматирование, тикер, preflight)
+    await bitget_executor.ensure_specs_loaded()
+    assert len(bitget_executor._specs) >= 400 and bitget_executor.is_tradable("BTCUSDT") and bitget_executor.is_tradable("ETHUSDT")
+    _bg_q, _bg_qs = bitget_executor.format_qty("BTCUSDT", 0.012345)
+    _bg_p, _bg_ps = bitget_executor.format_price("BTCUSDT", 43210.56)
+    _bg_px = await bitget_executor.fetch_price("BTCUSDT")
+    assert _bg_q > 0 and _bg_p > 0 and isinstance(_bg_qs, str) and isinstance(_bg_ps, str) and (_bg_px or 0) > 1000
+    _bg_pre_ok, _bg_pre_msg = await bitget_executor.preflight_check()
+    assert isinstance(_bg_pre_ok, bool) and isinstance(_bg_pre_msg, str)
+    await bitget_executor.close()
+    print(f"  ✓ Bitget Futures Executor ({bitget_executor.base_url()}, {bitget_executor.product_type()}): {len(bitget_executor._specs)} контрактов, BTC=${_bg_px}, preflight={_bg_pre_ok} ({_bg_pre_msg})")
 
     await binance_client.close()
     print("\n" + "=" * 78)

@@ -22,8 +22,12 @@ MIN_RSI_SHORT = float(os.getenv("MIN_RSI_SHORT", "14.0"))
 MAX_RSI_SHORT = float(os.getenv("MAX_RSI_SHORT", "52.0"))
 
 # ==============================================================================
-# 2. BINANCE API CONFIG
+# 2. LIVE EXCHANGE & BINANCE API CONFIG
 # ==============================================================================
+# Выбор биржи для реального/демо исполнения (при PAPER_TRADING=false и SM_ALLOW_LIVE=true):
+# "bitget" (активна по умолчанию) | "binance" (все настройки сохранены ниже) | "off"
+LIVE_EXCHANGE = os.getenv("LIVE_EXCHANGE", "bitget").strip().lower()
+
 BINANCE_API_KEY = (os.getenv("BINANCE_API_KEY") or "").strip()
 BINANCE_SECRET = (os.getenv("BINANCE_SECRET") or "").strip()
 USE_TESTNET = os.getenv("USE_TESTNET", "true").lower() == "true"
@@ -32,6 +36,16 @@ USE_TESTNET = os.getenv("USE_TESTNET", "true").lower() == "true"
 BINANCE_FUTURES_PUBLIC_URL = "https://fapi.binance.com"
 BINANCE_TESTNET_FUTURES_URL = os.getenv("BINANCE_TESTNET_FUTURES_URL", "https://demo-fapi.binance.com").strip()
 BINANCE_LIVE_BASE_URL = (os.getenv("BINANCE_LIVE_BASE_URL") or "").strip()
+
+# ==============================================================================
+# 2B. BITGET FUTURES API CONFIG (USDT-FUTURES / DEMO PAPTRADING)
+# ==============================================================================
+BITGET_API_KEY = (os.getenv("BITGET_API_KEY") or "").strip()
+BITGET_SECRET = (os.getenv("BITGET_SECRET") or "").strip()
+BITGET_PASSPHRASE = (os.getenv("BITGET_PASSPHRASE") or "").strip()
+BITGET_DEMO = os.getenv("BITGET_DEMO", "false").lower() == "true"
+BITGET_BASE_URL = os.getenv("BITGET_BASE_URL", "https://api.bitget.com").strip().rstrip("/")
+BITGET_PRODUCT_TYPE = os.getenv("BITGET_PRODUCT_TYPE", "USDT-FUTURES").strip()
 
 # ==============================================================================
 # 3. TRADING & FIXED-RISK SIZING (STRUCTURAL ROCKET HUNTER)

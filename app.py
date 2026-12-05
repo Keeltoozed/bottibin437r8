@@ -22,18 +22,18 @@ from tracker import portfolio
 import config
 from main_bot import run_in_background, format_uptime
 from binance_client import binance_client
-from binance_executor import binance_executor
+from live_executor import live_executor
 from obsidian_vault import obsidian_vault
 
 
 def _close_pos_ui(sym: str, cur_px: float, reason: str) -> bool:
     pos_obj = portfolio.open_positions.get(sym)
-    if pos_obj and pos_obj.get("live_mode") and binance_executor.is_live_mode():
+    if pos_obj and pos_obj.get("live_mode") and live_executor.is_live_mode():
         async def _do_close():
             try:
-                return await binance_executor.close_portfolio_position(portfolio, sym, cur_px, reason, partial_pct=1.0)
+                return await live_executor.close_portfolio_position(portfolio, sym, cur_px, reason, partial_pct=1.0)
             finally:
-                sess = binance_executor._sessions.pop(id(asyncio.get_running_loop()), None)
+                sess = live_executor._sessions.pop(id(asyncio.get_running_loop()), None)
                 if sess and not sess.closed:
                     await sess.close()
         loop = asyncio.new_event_loop()
@@ -218,7 +218,7 @@ with st.sidebar:
 
     # Кнопка экстренного закрытия
     if st.button("🚨 Panic Close (Закрыть все)", type="primary", use_container_width=True):
-        if binance_executor.is_live_mode():
+        if live_executor.is_live_mode():
             for _sym_p, _pos_p in list(portfolio.open_positions.items()):
                 _close_pos_ui(_sym_p, _pos_p.get("current_price", _pos_p["entry_price"]), "Экстренное ручное закрытие из дашборда")
         else:
@@ -335,7 +335,7 @@ with st.sidebar:
     st.divider()
     _reset_cap = (
         float(getattr(config, "LIVE_ALLOCATED_CAPITAL_USDT", 0.0) or 0.0)
-        if (binance_executor.is_live_mode() and getattr(config, "LIVE_ALLOCATED_CAPITAL_USDT", 0.0) > 0)
+        if (live_executor.is_live_mode() and getattr(config, "LIVE_ALLOCATED_CAPITAL_USDT", 0.0) > 0)
         else config.INITIAL_BALANCE
     )
     if st.button(f"🔄 Сбросить портфель к ${_reset_cap:.2f}"):
@@ -372,15 +372,17 @@ if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_e
     _ok_ex, _txt_ex = sm_exit_ml_v7.status_summary()
     _ai_badges = f" | 🧠 **Entry-ML:** {'🟢' if _ok_en else '🔴'} **Exit-ML:** {'🟢' if _ok_ex else '🔴'}"
 st.caption(f"🌍 **Макро-щит (Защита от пролива/выноса BTC):** {btc_regime_info} | 🌐 Биржа: **{active_mirror_info}**{_ai_badges} | ⏱️ Аптайм сервера: **{format_uptime()}**")
-if binance_executor.is_live_mode():
-    _ex_env = "BINANCE DEMO" if getattr(config, "USE_TESTNET", True) else "BINANCE LIVE"
+if live_executor.is_live_mode():
+    _ex_env = live_executor.exchange_name()
     _mode_badge = f"⚡ **{_ex_env} ({getattr(config, 'LIVE_MARGIN_TYPE', 'CROSSED')})**"
-    if binance_executor.account_ready:
-        _mode_badge += f" | 🏦 Аккаунт Binance: **${binance_executor.wallet_balance:.2f}** (свободно ${binance_executor.available_balance:.2f})"
-    elif binance_executor.last_status_msg:
-        _mode_badge += f" | ⚠️ {binance_executor.last_status_msg}"
+    if live_executor.account_ready:
+        _mode_badge += f" | 🏦 Аккаунт: **${live_executor.wallet_balance:.2f}** (свободно ${live_executor.available_balance:.2f})"
+    elif live_executor.last_status_msg:
+        _mode_badge += f" | ⚠️ {live_executor.last_status_msg}"
 elif not config.PAPER_TRADING and not getattr(config, "SM_ALLOW_LIVE", False):
     _mode_badge = "🛑 **LIVE ЗАБЛОКИРОВАН (добавь SM_ALLOW_LIVE=true в Render)**"
+elif not config.PAPER_TRADING and getattr(config, "SM_ALLOW_LIVE", False):
+    _mode_badge = f"🛑 **LIVE НЕ ГОТОВ ({live_executor.missing_config_hint()})**"
 else:
     _mode_badge = "🧪 Paper Trading"
 st.caption(f"Конвейер Alpha Rocket + SmartMoney FVG: Радар до {config.SCAN_TICKERS_LIMIT} крипто-фьючерсов (+ новые листинги) → 15m MTF + 3H/80м Пробой + BOS/FVG/ADX + Alpha RS vs BTC → ML + Groq AI → Динамический 3-Stage TP1/TP2 + Trail | Режим: {_mode_badge} | Последний скан: {last_scan_info}")
@@ -468,7 +470,7 @@ with tab_pos:
                 
                 col_a, col_b, col_c, col_d, col_e = st.columns([2, 2, 2, 2, 1])
                 with col_a:
-                    _live_tag = (" ⚡DEMO" if getattr(config, "USE_TESTNET", True) else " ⚡LIVE") if pos.get("live_mode") else ""
+                    _live_tag = f" ⚡{live_executor.exchange_name()}" if pos.get("live_mode") else ""
                     st.markdown(f"### {sym} <span class='{side_badge_cls}'>{side} {pos['leverage']}x</span>{_live_tag}", unsafe_allow_html=True)
                     ep_pos = pos.get('entry_price', 0.0) or 0.0
                     mg_pos = pos.get('margin_usdt', 0.0) or 0.0

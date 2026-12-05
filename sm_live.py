@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import config
 from binance_client import binance_client
-from binance_executor import binance_executor
+from live_executor import live_executor
 from tracker import portfolio
 from smart_money_engine import compute_1h_donchian_features, compute_features, side_flags, sl_pct_for
 from gemini_gate import gemini_gate
@@ -639,11 +639,11 @@ class SmartMoneyLive:
             skip = f"ИИ отказ p={c['ai_p']:.2f}: {c.get('ai_why', '')}"
         elif c.get("ai_status") == "down" and not config.GEMINI_FAIL_OPEN:
             skip = "ИИ недоступен (fail-closed)"
-        is_live = binance_executor.is_live_mode()
+        is_live = live_executor.is_live_mode()
         if not skip and is_live:
-            await binance_executor.ensure_specs_loaded()
-            if not binance_executor.is_tradable(sym):
-                skip = "нет на Binance Futures"
+            await live_executor.ensure_specs_loaded()
+            if not live_executor.is_tradable(sym):
+                skip = f"нет на {live_executor.exchange_name()}"
             else:
                 max_dl_pct = float(getattr(config, "LIVE_MAX_DAILY_LOSS_PCT", 0.30) or 0.0)
                 if max_dl_pct > 0:
@@ -652,7 +652,7 @@ class SmartMoneyLive:
                         skip = f"дневной лимит убытка Live ({max_dl_pct*100:.0f}%)"
         price = None
         if not skip:
-            price = await (binance_executor.fetch_price(sym) if is_live else binance_client.fetch_price(sym))
+            price = await (live_executor.fetch_price(sym) if is_live else binance_client.fetch_price(sym))
             if not price or abs(price / c["close"] - 1) > config.SM_MAX_DRIFT:
                 skip = "цена ушла от сигнала"
         if not skip:
@@ -665,14 +665,14 @@ class SmartMoneyLive:
             tp3 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.5, 2)))
             open_margins = sum(float(p.get("margin_usdt", 0.0) or 0.0) for p in portfolio.open_positions.values())
             ref_eq = max(2.0, portfolio.cash + open_margins)
-            if is_live and binance_executor.available_balance > 0:
-                ref_eq = max(2.0, min(ref_eq, binance_executor.available_balance + open_margins))
+            if is_live and live_executor.available_balance > 0:
+                ref_eq = max(2.0, min(ref_eq, live_executor.available_balance + open_margins))
             if config.SM_NOTIONAL_USDT > 0:
                 notional = config.SM_NOTIONAL_USDT * (ref_eq / max(config.INITIAL_BALANCE, 1.0) if config.SM_REINVEST else 1.0)
             else:
                 notional = (ref_eq * float(getattr(config, "SM_RISK_PCT", 0.080))) / max(sl_pct, 1e-6)
             notional = min(notional, ref_eq * config.SM_MAX_NOTIONAL_PCT)   # жёсткий потолок размера позиции
-            lev_cap = min(config.SM_LEVERAGE, binance_executor.get_max_leverage(sym, default=config.SM_LEVERAGE)) if is_live else config.SM_LEVERAGE
+            lev_cap = min(config.SM_LEVERAGE, live_executor.get_max_leverage(sym, default=config.SM_LEVERAGE)) if is_live else config.SM_LEVERAGE
             margin = round(min(notional / max(lev_cap, 1), portfolio.cash * 0.5), 4)
             if is_live:
                 notional = min(notional, margin * max(lev_cap, 1))
@@ -704,10 +704,10 @@ class SmartMoneyLive:
                 live_meta = None
                 ok_exec = True
                 if is_live:
-                    ok_ex, err_ex, ex_info = await binance_executor.open_market_with_sl_tp(sym, side, notional, config.SM_LEVERAGE, sl, tp1)
+                    ok_ex, err_ex, ex_info = await live_executor.open_market_with_sl_tp(sym, side, notional, config.SM_LEVERAGE, sl, tp1)
                     if not ok_ex:
                         ok_exec = False
-                        skip = f"Binance: {err_ex[:60]}"
+                        skip = f"{live_executor.exchange_name()}: {err_ex[:60]}"
                     else:
                         price = float(ex_info["fill_price"])
                         lev_used = int(ex_info["leverage"])
@@ -854,7 +854,7 @@ class SmartMoneyLive:
                 # Пока ждали ответ ИИ, ExitManager мог закрыть позицию по стопу/TP1 (или она закрыта и открыта заново) — проверяем, что это та же сделка.
                 if pos is not None and pos.get("id") == it["id"]:
                     px = float(pos.get("current_price") or it["price"])
-                    if await binance_executor.close_portfolio_position(
+                    if await live_executor.close_portfolio_position(
                         portfolio, sym, px,
                         reason=f"🤖 ИИ-выход ({it['r']:+.2f}R, p={r['p']:.2f}): {r['w']}",
                         partial_pct=1.0,
@@ -1005,7 +1005,7 @@ class SmartMoneyLive:
             need_save = True
 
             if will_cut:
-                if await binance_executor.close_portfolio_position(
+                if await live_executor.close_portfolio_position(
                     portfolio, sym, cur_px,
                     reason=f"🤖 Exit-ML срез ({r_now:+.2f}R, E={pred_gain:+.2f}R)",
                     partial_pct=1.0,
@@ -1023,7 +1023,7 @@ class SmartMoneyLive:
                 if isinstance(cur_pos.get("exit_plan"), dict):
                     cur_pos["exit_plan"]["tp1_r"] = ext_tp_r
                 cur_pos.setdefault("partial_notes", []).append(f"🚀 Exit-ML({ext_tp_r:.0f}R, lock +{ext_lock_r:.1f}R)")
-                await binance_executor.sync_sl_if_live(cur_pos, sym, new_sl=cur_pos["wick_sl"], new_tp=cur_pos["tp1"])
+                await live_executor.sync_sl_if_live(cur_pos, sym, new_sl=cur_pos["wick_sl"], new_tp=cur_pos["tp1"])
                 portfolio.save()
                 need_save = False
                 ext_n += 1
@@ -1034,7 +1034,7 @@ class SmartMoneyLive:
             elif will_peak_tp:
                 pk_why = f"E_hold={peak_gain:+.2f}R" if peak_gain is not None else f"EV={ev_hold:+.2f}R"
                 p_txt = f", P(4R)={p_tp*100:.0f}%" if p_tp is not None else ""
-                if await binance_executor.close_portfolio_position(
+                if await live_executor.close_portfolio_position(
                     portfolio, sym, cur_px,
                     reason=f"🎯 Exit-ML пик! ({r_now:+.2f}R, {pk_why}{p_txt})",
                     partial_pct=1.0,
@@ -1170,11 +1170,14 @@ class SmartMoneyLive:
             print("🛑 [SM] PAPER_TRADING=false и SM_ALLOW_LIVE не включён — движок НЕ запущен (стратегия не доказана).", flush=True)
             return
         self.is_running = True
-        if binance_executor.is_live_mode():
-            ok_pre, msg_pre = await binance_executor.preflight_check()
-            print(f"🔌 [BINANCE PREFLIGHT] {msg_pre}", flush=True)
+        self._last_preflight_retry = time.time()
+        if live_executor.is_live_mode():
+            ok_pre, msg_pre = await live_executor.preflight_check()
+            print(f"🔌 [LIVE PREFLIGHT] [{live_executor.exchange_name()}] {msg_pre}", flush=True)
             if ok_pre:
-                await binance_executor.reconcile_positions(portfolio)
+                await live_executor.reconcile_positions(portfolio)
+        elif not config.PAPER_TRADING and config.SM_ALLOW_LIVE:
+            print(f"🛑 [LIVE PREFLIGHT] Торговля не активна (LIVE_EXCHANGE={live_executor.selected_exchange()}): {live_executor.missing_config_hint()}", flush=True)
         if BAR == 3600:
             if getattr(config, "SM_ML_V7_ENABLED", True):
                 sm_ml_v7.load()
@@ -1190,6 +1193,12 @@ class SmartMoneyLive:
         while self.is_running:
             try:
                 now = time.time()
+                if live_executor.is_live_mode() and (not live_executor.account_ready) and (now - getattr(self, "_last_preflight_retry", 0.0) >= 60.0):
+                    self._last_preflight_retry = now
+                    ok_pre, msg_pre = await live_executor.preflight_check()
+                    if ok_pre:
+                        print(f"🔌 [LIVE PREFLIGHT] {msg_pre}", flush=True)
+                        await live_executor.reconcile_positions(portfolio)
                 cur_bar = int(now // BAR) * BAR
                 nxt = cur_bar + BAR + 6                      # через 6 с после закрытия 15m свечи
                 if self.last_bar != cur_bar and now >= cur_bar + 6:

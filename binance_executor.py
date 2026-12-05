@@ -54,9 +54,10 @@ class BinanceFuturesExecutor:
 
     @staticmethod
     def is_live_mode() -> bool:
-        """True только когда явно выключен PAPER_TRADING, разрешён SM_ALLOW_LIVE и заданы API-ключи."""
+        """True только когда LIVE_EXCHANGE='binance', выключен PAPER_TRADING, разрешён SM_ALLOW_LIVE и заданы API-ключи."""
         return (
-            (not getattr(config, "PAPER_TRADING", True))
+            (getattr(config, "LIVE_EXCHANGE", "bitget") or "").strip().lower() == "binance"
+            and (not getattr(config, "PAPER_TRADING", True))
             and bool(getattr(config, "SM_ALLOW_LIVE", False))
             and bool((getattr(config, "BINANCE_API_KEY", "") or "").strip())
             and bool((getattr(config, "BINANCE_SECRET", "") or "").strip())

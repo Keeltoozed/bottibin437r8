@@ -3,7 +3,7 @@ import time
 from typing import Dict, Any
 import config
 from binance_client import binance_client
-from binance_executor import binance_executor
+from live_executor import live_executor
 from tracker import portfolio
 
 class ExitManager:
@@ -103,8 +103,8 @@ class ExitManager:
                 # Каждые 20с синхронизируемся с Binance (в Live/Demo режиме) и подтягиваем High/Low свечи по активным сделкам!
                 if (now - getattr(self, "_last_hl_sync", 0.0)) >= 20.0:
                     self._last_hl_sync = now
-                    if binance_executor.is_live_mode():
-                        await binance_executor.reconcile_positions(portfolio)
+                    if live_executor.is_live_mode():
+                        await live_executor.reconcile_positions(portfolio)
                         symbols = list(portfolio.open_positions.keys())
                         if not symbols:
                             await asyncio.sleep(2.0)
@@ -121,10 +121,10 @@ class ExitManager:
                             if bar_l < pos_hl.get("lowest_price", pos_hl["entry_price"]):
                                 pos_hl["lowest_price"] = bar_l
 
-                if binance_executor.is_live_mode():
+                if live_executor.is_live_mode():
                     live_syms = [s for s in symbols if portfolio.open_positions.get(s, {}).get("live_mode")]
                     if live_syms:
-                        ex_prices = await binance_executor.fetch_prices_map(live_syms)
+                        ex_prices = await live_executor.fetch_prices_map(live_syms)
                         if ex_prices:
                             price_map.update(ex_prices)
 
@@ -136,7 +136,7 @@ class ExitManager:
                     if tot_notional > 0 and cur_eq_chk <= tot_notional * 0.005:
                         print(f"💥 [CROSS LIQUIDATION] Equity (${cur_eq_chk:.2f}) упал ниже поддерживающей маржи (${tot_notional*0.005:.2f})!", flush=True)
                         for l_sym, l_pos in list(portfolio.open_positions.items()):
-                            await binance_executor.close_portfolio_position(
+                            await live_executor.close_portfolio_position(
                                 portfolio, l_sym, l_pos.get("current_price", l_pos["entry_price"]),
                                 reason="💥 Cross-Margin Liquidation", partial_pct=1.0,
                             )
@@ -233,13 +233,13 @@ class ExitManager:
                                     pos["dynamic_shield_done"] = True
                                     pos["breakeven_set"] = True
                                     pos.setdefault("partial_notes", []).append("DynamicShield(БУ+)")
-                                    await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                    await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                     portfolio.save()
                                     print(f"🛡️ [DYNAMIC SHIELD] {sym}: пик {peak_pnl:+.1f}% ≥ {lock_pct:.1f}% | SL в БУ+ {pos['wick_sl']}", flush=True)
 
                             current_pnl = float(pos.get("pnl_pct", 0.0) or 0.0)
                             if (not pos.get("dynamic_tp1_done", False)) and peak_pnl >= p1_pct and current_pnl >= max(5.0, p1_pct * 0.4) and p1_share > 0.001:
-                                if await binance_executor.close_portfolio_position(
+                                if await live_executor.close_portfolio_position(
                                     portfolio, sym, cur_price,
                                     reason=f"💰 Dynamic TP1 ({p1_pct:.0f}% пик): {int(p1_share*100)}% в кэш",
                                     partial_pct=p1_share
@@ -248,7 +248,7 @@ class ExitManager:
                                 continue
 
                             if (not pos.get("dynamic_tp2_done", False)) and peak_pnl >= p2_pct and current_pnl >= max(10.0, p2_pct * 0.4) and p2_share > 0.001:
-                                if await binance_executor.close_portfolio_position(
+                                if await live_executor.close_portfolio_position(
                                     portfolio, sym, cur_price,
                                     reason=f"💰 Dynamic TP2 ({p2_pct:.0f}% пик): {int(p2_share*100)}% в кэш",
                                     partial_pct=p2_share
@@ -258,7 +258,7 @@ class ExitManager:
 
                             if (peak_pnl >= trail_act and pos.get("dynamic_shield_done", False) and
                                     current_pnl >= 0.0 and current_pnl <= peak_pnl * (1.0 - giveback)):
-                                await binance_executor.close_portfolio_position(
+                                await live_executor.close_portfolio_position(
                                     portfolio, sym, cur_price,
                                     reason=f"🚀 Dynamic Profit Trail (пик {peak_pnl:+.1f}% → {pos['pnl_pct']:+.1f}%)",
                                     partial_pct=1.0
@@ -269,7 +269,7 @@ class ExitManager:
                         if (is_tg_profile and getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_GUARD", True) and
                                 elapsed_sec <= int(getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_EXIT_MINUTES", 10)) * 60 and
                                 (entry - cur_price) / risk_dist >= float(getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_EXIT_R", 0.60))):
-                            await binance_executor.close_portfolio_position(
+                            await live_executor.close_portfolio_position(
                                 portfolio, sym, cur_price,
                                 reason=f"⚡ Smart-Money Fast Reversal ({(entry-cur_price)/risk_dist:.2f}R против входа)",
                                 partial_pct=1.0
@@ -282,7 +282,7 @@ class ExitManager:
                         if (_fb_min > 0 and not pos.get("tp1_hit") and not pos.get("breakeven_set") and
                                 elapsed_sec <= _fb_min and mfe_r < 0.10 and
                                 (entry - cur_price) / max(entry, 1e-9) >= _fb_thr):
-                            await binance_executor.close_portfolio_position(
+                            await live_executor.close_portfolio_position(
                                 portfolio, sym, cur_price,
                                 reason=f"⚡ First-Bar Exit (цена -{(entry-cur_price)/entry*100:.1f}% без отскока)",
                                 partial_pct=1.0
@@ -305,7 +305,7 @@ class ExitManager:
                                 reason_label = f"🛡️ Profit-Lock Shield ({fill_pnl:+.1f}%)"
                             else:
                                 reason_label = f"🛑 Structural Stop ({fill_pnl:+.1f}%){_gap_tag}"
-                            await binance_executor.close_portfolio_position(portfolio, sym, fill_px, reason=reason_label, partial_pct=1.0)
+                            await live_executor.close_portfolio_position(portfolio, sym, fill_px, reason=reason_label, partial_pct=1.0)
                             continue
 
                         if not pos["tp1_hit"] and not pos.get("breakeven_set") and (
@@ -323,7 +323,7 @@ class ExitManager:
                                 pos["wick_sl"] = be_price
                                 pos["breakeven_set"] = True
                                 pos.setdefault("partial_notes", []).append("Shield(БУ+)")
-                                await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                 portfolio.save()
                                 print(f"🛡️ [ML SHIELD] {sym}: MFE {mfe_r:.2f}R ≥ {eff_early_be_r:.2f}R | Стоп перенесен в чистый плюс {pos['wick_sl']}!", flush=True)
 
@@ -338,7 +338,7 @@ class ExitManager:
                                 pos["breakeven_set"] = True
                                 pos["lock2_set"] = True
                                 pos.setdefault("partial_notes", []).append(f"Lock2(+{l2_lock:.1f}R)")
-                                await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                 portfolio.save()
                                 print(f"🔒 [PROFIT LOCK 2R] {sym}: MFE {mfe_r:.2f}R ≥ {l2_trig:.1f}R | Замок SL → +{l2_lock:.1f}R ({pos['wick_sl']})!", flush=True)
 
@@ -350,7 +350,7 @@ class ExitManager:
                                 # FIX: при 100% на TP1 закрываем ПО ЦЕНЕ TP1 (как лимитный ордер), а не по текущей цене после отката
                                 _tp1_fill = tp1 if tp1_share >= 0.999 else cur_price
                                 _tp1_roi = ((_tp1_fill - entry) if side == "LONG" else (entry - _tp1_fill)) / max(entry, 1e-9) * lev * 100.0
-                                if await binance_executor.close_portfolio_position(
+                                if await live_executor.close_portfolio_position(
                                     portfolio, sym, _tp1_fill,
                                     reason=f"🎯 TP1 {tp1_r_val:.2f}R (+{_tp1_roi:.1f}%): {part_label}% в кэш",
                                     partial_pct=tp1_share
@@ -359,14 +359,14 @@ class ExitManager:
                                         pos["tp1_hit"] = True
                                         pos["wick_sl"] = config.round_price(max(pos["wick_sl"], entry + tp1_lock * risk_dist))
                                         pos["breakeven_set"] = True
-                                        await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                        await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                         portfolio.save()
                                 continue
                             pos["tp1_hit"] = True
                             pos["wick_sl"] = config.round_price(max(pos["wick_sl"], entry + tp1_lock * risk_dist))
                             pos["breakeven_set"] = True
                             pos.setdefault("partial_notes", []).append("Lock1(БУ+)")
-                            await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                            await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                             portfolio.save()
                             print(f"🛡️ [STEP-LOCK 1] {sym}: пробит {tp1_r_val:.2f}R ({pos['pnl_pct']:+.1f}%) | 100% объема в ракете, SL в плюс {pos['wick_sl']}!", flush=True)
 
@@ -378,16 +378,16 @@ class ExitManager:
                             if tp2_share > 0.001:
                                 rem_frac = min(0.95, tp2_share / max(1.0 - tp1_share, 0.05))
                                 tp2_label = int(round(tp2_share * 100))
-                                if await binance_executor.close_portfolio_position(
+                                if await live_executor.close_portfolio_position(
                                     portfolio, sym, cur_price,
                                     reason=f"🚀 TP2 {tp2_r_val:.2f}R (+{pos['pnl_pct']:.1f}%): еще {tp2_label}% в кэш",
                                     partial_pct=rem_frac
                                 ):
-                                    await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                    await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                     portfolio.save()
                                 continue
                             pos.setdefault("partial_notes", []).append("Lock2(Профит)")
-                            await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                            await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                             portfolio.save()
                             print(f"🔒 [STEP-LOCK 2] {sym}: пробит {tp2_r_val:.2f}R ({pos['pnl_pct']:+.1f}%) | 100% объема в ракете, SL поднят до {pos['wick_sl']}!", flush=True)
 
@@ -398,12 +398,12 @@ class ExitManager:
                             pos["wick_sl"] = config.round_price(max(pos["wick_sl"], entry + tp3_lock * risk_dist))
                             rem_frac = min(0.95, tp3_share / max(1.0 - tp1_share - tp2_share, 0.05))
                             tp3_label = int(round(tp3_share * 100))
-                            if await binance_executor.close_portfolio_position(
+                            if await live_executor.close_portfolio_position(
                                 portfolio, sym, cur_price,
                                 reason=f"🎯 TP3 {tp3_r_val:.2f}R (+{pos['pnl_pct']:.1f}%): еще {tp3_label}% в кэш",
                                 partial_pct=rem_frac
                             ):
-                                await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                 portfolio.save()
                             continue
 
@@ -415,12 +415,12 @@ class ExitManager:
                                 pos["wick_sl"] = trailing_sl_price
                                 if abs(trailing_sl_price - float(pos.get("_ex_sl_val") or 0.0)) / max(trailing_sl_price, 1e-9) >= 0.0025:
                                     pos["_ex_sl_val"] = trailing_sl_price
-                                    await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                    await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                 portfolio.save()
 
                         if time_stop_sec > 0 and not pos["tp1_hit"] and elapsed_sec >= time_stop_sec:
                             if cur_r < 0.45:
-                                await binance_executor.close_portfolio_position(
+                                await live_executor.close_portfolio_position(
                                     portfolio, sym, cur_price,
                                     reason=f"⏱️ Time-Stop ({int(elapsed_sec//60)}м без импульса)",
                                     partial_pct=1.0
@@ -436,7 +436,7 @@ class ExitManager:
                                 not pos.get("tp1_hit") and not pos.get("breakeven_set", False) and
                                 elapsed_sec >= stag_sec and mfe_r < stag_min_mfe_r and
                                 cur_price < entry):
-                            await binance_executor.close_portfolio_position(
+                            await live_executor.close_portfolio_position(
                                 portfolio, sym, cur_price,
                                 reason=f"⏱️ Stagnation {stag_bars}b (MFE {mfe_r:.2f}R < {stag_min_mfe_r}R за {int(elapsed_sec//60)}м)",
                                 partial_pct=1.0
@@ -447,7 +447,7 @@ class ExitManager:
                         _stag_min = int(ep.get("stag_min", 0) or 0) if is_tg_profile else 0
                         if (_stag_min > 0 and not pos.get("tp1_hit") and elapsed_sec >= _stag_min * 60
                                 and mfe_r < float(ep.get("stag_mfe_r", 0.30))):
-                            await binance_executor.close_portfolio_position(
+                            await live_executor.close_portfolio_position(
                                 portfolio, sym, cur_price,
                                 reason=f"⏱️ SM-Stagnation ({int(elapsed_sec//60)}м, MFE {mfe_r:.2f}R < {float(ep.get('stag_mfe_r', 0.30)):.2f}R)",
                                 partial_pct=1.0
@@ -458,7 +458,7 @@ class ExitManager:
                         _ep_ttl = ep.get("ttl_hours", None)
                         pos_ttl_sec = int(getattr(config, "TTL_HOURS", 24) if _ep_ttl is None else _ep_ttl) * 3600
                         if pos_ttl_sec > 0 and (getattr(config, "HARD_TTL", True) or (not pos["tp1_hit"] and not pos.get("breakeven_set", False))) and elapsed_sec >= pos_ttl_sec:
-                            await binance_executor.close_portfolio_position(
+                            await live_executor.close_portfolio_position(
                                 portfolio, sym, cur_price,
                                 reason=f"⏱️ TTL {int(pos_ttl_sec//3600)}ч (высвобождение слота)",
                                 partial_pct=1.0
@@ -499,13 +499,13 @@ class ExitManager:
                                     pos["dynamic_shield_done"] = True
                                     pos["breakeven_set"] = True
                                     pos.setdefault("partial_notes", []).append("DynamicShield(БУ+)")
-                                    await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                    await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                     portfolio.save()
                                     print(f"🛡️ [DYNAMIC SHIELD] {sym}: пик {peak_pnl:+.1f}% ≥ {lock_pct:.1f}% | SL в БУ+ {pos['wick_sl']}", flush=True)
 
                             current_pnl = float(pos.get("pnl_pct", 0.0) or 0.0)
                             if (not pos.get("dynamic_tp1_done", False)) and peak_pnl >= p1_pct and current_pnl >= max(5.0, p1_pct * 0.4) and p1_share > 0.001:
-                                if await binance_executor.close_portfolio_position(
+                                if await live_executor.close_portfolio_position(
                                     portfolio, sym, cur_price,
                                     reason=f"💰 Dynamic TP1 ({p1_pct:.0f}% пик): {int(p1_share*100)}% в кэш",
                                     partial_pct=p1_share
@@ -514,7 +514,7 @@ class ExitManager:
                                 continue
 
                             if (not pos.get("dynamic_tp2_done", False)) and peak_pnl >= p2_pct and current_pnl >= max(10.0, p2_pct * 0.4) and p2_share > 0.001:
-                                if await binance_executor.close_portfolio_position(
+                                if await live_executor.close_portfolio_position(
                                     portfolio, sym, cur_price,
                                     reason=f"💰 Dynamic TP2 ({p2_pct:.0f}% пик): {int(p2_share*100)}% в кэш",
                                     partial_pct=p2_share
@@ -524,7 +524,7 @@ class ExitManager:
 
                             if (peak_pnl >= trail_act and pos.get("dynamic_shield_done", False) and
                                     current_pnl >= 0.0 and current_pnl <= peak_pnl * (1.0 - giveback)):
-                                await binance_executor.close_portfolio_position(
+                                await live_executor.close_portfolio_position(
                                     portfolio, sym, cur_price,
                                     reason=f"🚀 Dynamic Profit Trail (пик {peak_pnl:+.1f}% → {pos['pnl_pct']:+.1f}%)",
                                     partial_pct=1.0
@@ -535,7 +535,7 @@ class ExitManager:
                         if (is_tg_profile and getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_GUARD", True) and
                                 elapsed_sec <= int(getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_EXIT_MINUTES", 10)) * 60 and
                                 (cur_price - entry) / risk_dist >= float(getattr(config, "SMART_MONEY_TG_FAST_REVERSAL_EXIT_R", 0.60))):
-                            await binance_executor.close_portfolio_position(
+                            await live_executor.close_portfolio_position(
                                 portfolio, sym, cur_price,
                                 reason=f"⚡ Smart-Money Fast Reversal ({(cur_price-entry)/risk_dist:.2f}R против входа)",
                                 partial_pct=1.0
@@ -548,7 +548,7 @@ class ExitManager:
                         if (_fb_min_s > 0 and not pos.get("tp1_hit") and not pos.get("breakeven_set") and
                                 elapsed_sec <= _fb_min_s and mfe_r < 0.10 and
                                 (cur_price - entry) / max(entry, 1e-9) >= _fb_thr_s):
-                            await binance_executor.close_portfolio_position(
+                            await live_executor.close_portfolio_position(
                                 portfolio, sym, cur_price,
                                 reason=f"⚡ First-Bar Exit SHORT (цена +{(cur_price-entry)/entry*100:.1f}% без отскока)",
                                 partial_pct=1.0
@@ -571,7 +571,7 @@ class ExitManager:
                                 reason_label = f"🛡️ Profit-Lock Shield ({fill_pnl:+.1f}%)"
                             else:
                                 reason_label = f"🛑 Structural Stop ({fill_pnl:+.1f}%){_gap_tag}"
-                            await binance_executor.close_portfolio_position(portfolio, sym, fill_px, reason=reason_label, partial_pct=1.0)
+                            await live_executor.close_portfolio_position(portfolio, sym, fill_px, reason=reason_label, partial_pct=1.0)
                             continue
 
                         if not pos["tp1_hit"] and not pos.get("breakeven_set") and (
@@ -588,7 +588,7 @@ class ExitManager:
                                 pos["wick_sl"] = be_price
                                 pos["breakeven_set"] = True
                                 pos.setdefault("partial_notes", []).append("Shield(БУ+)")
-                                await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                 portfolio.save()
                                 print(f"🛡️ [ML SHIELD] {sym}: MFE {mfe_r:.2f}R ≥ {eff_early_be_r:.2f}R | Стоп перенесен в чистый плюс {pos['wick_sl']}!", flush=True)
 
@@ -603,7 +603,7 @@ class ExitManager:
                                 pos["breakeven_set"] = True
                                 pos["lock2_set"] = True
                                 pos.setdefault("partial_notes", []).append(f"Lock2(+{l2_lock:.1f}R)")
-                                await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                 portfolio.save()
                                 print(f"🔒 [PROFIT LOCK 2R] {sym}: MFE {mfe_r:.2f}R ≥ {l2_trig:.1f}R | Замок SL → +{l2_lock:.1f}R ({pos['wick_sl']})!", flush=True)
 
@@ -615,7 +615,7 @@ class ExitManager:
                                 # FIX: при 100% на TP1 закрываем ПО ЦЕНЕ TP1 (как лимитный ордер), а не по текущей цене после отката
                                 _tp1_fill = tp1 if tp1_share >= 0.999 else cur_price
                                 _tp1_roi = ((_tp1_fill - entry) if side == "LONG" else (entry - _tp1_fill)) / max(entry, 1e-9) * lev * 100.0
-                                if await binance_executor.close_portfolio_position(
+                                if await live_executor.close_portfolio_position(
                                     portfolio, sym, _tp1_fill,
                                     reason=f"🎯 TP1 {tp1_r_val:.2f}R (+{_tp1_roi:.1f}%): {part_label}% в кэш",
                                     partial_pct=tp1_share
@@ -624,14 +624,14 @@ class ExitManager:
                                         pos["tp1_hit"] = True
                                         pos["wick_sl"] = config.round_price(min(pos["wick_sl"], entry - tp1_lock * risk_dist))
                                         pos["breakeven_set"] = True
-                                        await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                        await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                         portfolio.save()
                                 continue
                             pos["tp1_hit"] = True
                             pos["wick_sl"] = config.round_price(min(pos["wick_sl"], entry - tp1_lock * risk_dist))
                             pos["breakeven_set"] = True
                             pos.setdefault("partial_notes", []).append("Lock1(БУ+)")
-                            await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                            await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                             portfolio.save()
                             print(f"🛡️ [STEP-LOCK 1] {sym}: пробит {tp1_r_val:.2f}R ({pos['pnl_pct']:+.1f}%) | 100% объема в ракете, SL в плюс {pos['wick_sl']}!", flush=True)
 
@@ -643,16 +643,16 @@ class ExitManager:
                             if tp2_share > 0.001:
                                 rem_frac = min(0.95, tp2_share / max(1.0 - tp1_share, 0.05))
                                 tp2_label = int(round(tp2_share * 100))
-                                if await binance_executor.close_portfolio_position(
+                                if await live_executor.close_portfolio_position(
                                     portfolio, sym, cur_price,
                                     reason=f"🚀 TP2 {tp2_r_val:.2f}R (+{pos['pnl_pct']:.1f}%): еще {tp2_label}% в кэш",
                                     partial_pct=rem_frac
                                 ):
-                                    await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                    await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                     portfolio.save()
                                 continue
                             pos.setdefault("partial_notes", []).append("Lock2(Профит)")
-                            await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                            await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                             portfolio.save()
                             print(f"🔒 [STEP-LOCK 2] {sym}: пробит {tp2_r_val:.2f}R ({pos['pnl_pct']:+.1f}%) | 100% объема в ракете, SL поднят до {pos['wick_sl']}!", flush=True)
 
@@ -663,12 +663,12 @@ class ExitManager:
                             pos["wick_sl"] = config.round_price(min(pos["wick_sl"], entry - tp3_lock * risk_dist))
                             rem_frac = min(0.95, tp3_share / max(1.0 - tp1_share - tp2_share, 0.05))
                             tp3_label = int(round(tp3_share * 100))
-                            if await binance_executor.close_portfolio_position(
+                            if await live_executor.close_portfolio_position(
                                 portfolio, sym, cur_price,
                                 reason=f"🎯 TP3 {tp3_r_val:.2f}R (+{pos['pnl_pct']:.1f}%): еще {tp3_label}% в кэш",
                                 partial_pct=rem_frac
                             ):
-                                await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                 portfolio.save()
                             continue
 
@@ -680,12 +680,12 @@ class ExitManager:
                                 pos["wick_sl"] = trailing_sl_price
                                 if abs(trailing_sl_price - float(pos.get("_ex_sl_val") or 0.0)) / max(trailing_sl_price, 1e-9) >= 0.0025:
                                     pos["_ex_sl_val"] = trailing_sl_price
-                                    await binance_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                    await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                 portfolio.save()
 
                         if time_stop_sec > 0 and not pos["tp1_hit"] and elapsed_sec >= time_stop_sec:
                             if cur_r < 0.45:
-                                await binance_executor.close_portfolio_position(
+                                await live_executor.close_portfolio_position(
                                     portfolio, sym, cur_price,
                                     reason=f"⏱️ Time-Stop ({int(elapsed_sec//60)}м без импульса)",
                                     partial_pct=1.0
@@ -700,7 +700,7 @@ class ExitManager:
                                 not pos.get("tp1_hit") and not pos.get("breakeven_set", False) and
                                 elapsed_sec >= stag_sec_s and mfe_r < stag_min_mfe_r_s and
                                 cur_price > entry):
-                            await binance_executor.close_portfolio_position(
+                            await live_executor.close_portfolio_position(
                                 portfolio, sym, cur_price,
                                 reason=f"⏱️ Stagnation {stag_bars_s}b SHORT (MFE {mfe_r:.2f}R < {stag_min_mfe_r_s}R за {int(elapsed_sec//60)}м)",
                                 partial_pct=1.0
@@ -711,7 +711,7 @@ class ExitManager:
                         _stag_min = int(ep.get("stag_min", 0) or 0) if is_tg_profile else 0
                         if (_stag_min > 0 and not pos.get("tp1_hit") and elapsed_sec >= _stag_min * 60
                                 and mfe_r < float(ep.get("stag_mfe_r", 0.30))):
-                            await binance_executor.close_portfolio_position(
+                            await live_executor.close_portfolio_position(
                                 portfolio, sym, cur_price,
                                 reason=f"⏱️ SM-Stagnation ({int(elapsed_sec//60)}м, MFE {mfe_r:.2f}R < {float(ep.get('stag_mfe_r', 0.30)):.2f}R)",
                                 partial_pct=1.0
@@ -721,7 +721,7 @@ class ExitManager:
                         _ep_ttl_s = ep.get("ttl_hours", None)
                         pos_ttl_sec_s = int(getattr(config, "TTL_HOURS", 24) if _ep_ttl_s is None else _ep_ttl_s) * 3600
                         if pos_ttl_sec_s > 0 and (getattr(config, "HARD_TTL", True) or (not pos["tp1_hit"] and not pos.get("breakeven_set", False))) and elapsed_sec >= pos_ttl_sec_s:
-                            await binance_executor.close_portfolio_position(
+                            await live_executor.close_portfolio_position(
                                 portfolio, sym, cur_price,
                                 reason=f"⏱️ TTL {int(pos_ttl_sec_s//3600)}ч (высвобождение слота)",
                                 partial_pct=1.0
