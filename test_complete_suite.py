@@ -404,6 +404,153 @@ async def run_suite():
     binance_client.active_mirror_idx = 0
     print(f"  ✓ Защита от пропуска сделок при смене зеркала (failover bybit->bitget): STRKUSDT докачан до {len(_strk_df)} свечей!")
 
+    # Проверка модуля спокойных дней sm_calm_day и модели sm_calm_ml
+    import numpy as np
+    import pandas as pd
+    import sm_calm_day
+    from sm_calm_ml import sm_calm_ml
+    from smart_money_engine import compute_1h_donchian_features
+    assert sm_calm_day.is_calm_regime(0.018) is True and sm_calm_day.is_calm_regime(-0.08) is False
+
+    _calm_bundle = sm_calm_ml.load()
+    assert _calm_bundle is not None and _calm_bundle.get("format") == "xgb_json_v1"
+    assert len(_calm_bundle.get("boosters", [])) == 2 and len(_calm_bundle.get("features", [])) == 45
+    assert sm_calm_ml.status_summary()[0] is True
+
+    class _MockCalmML:
+        def __init__(self, p=0.55):
+            self.p = p
+        def predict_proba(self, *args, **kwargs):
+            return self.p
+
+    _n_bars = 260
+    _ts_arr = np.arange(_n_bars, dtype=np.int64) * 3600 + 1790000000
+    _close_base = np.linspace(1.00, 2.00, _n_bars)
+    _high_base = _close_base * 1.005
+    _low_base = _close_base * 0.995
+    _qv_base = np.full(_n_bars, 100000.0)
+    # Ставим локальный пик 2.08 на 238-м баре (внутри Don24, но за пределами Don16)
+    _high_base[238] = 2.08
+    # Бары 243..258 ниже 2.02
+    _high_base[243:259] = np.minimum(_high_base[243:259], 2.02)
+    _btc_syn = pd.DataFrame({"time_s": _ts_arr, "open": _close_base, "high": _high_base, "low": _low_base, "close": _close_base, "quote_vol": _qv_base})
+
+    # 1) CALM_DON16: close=2.05 (>2.02 Don16, <2.08 Don24), RVOL=1.35, CLV=0.80 + реальный инференс sm_calm_ml
+    _c1, _h1, _l1, _q1 = _close_base.copy(), _high_base.copy(), _low_base.copy(), _qv_base.copy()
+    _c1[-1], _l1[-1], _h1[-1], _q1[-1] = 2.05, 2.01, 2.06, 135000.0
+    _df1 = pd.DataFrame({"time_s": _ts_arr, "open": _c1 * 0.99, "high": _h1, "low": _l1, "close": _c1, "quote_vol": _q1})
+    _p_real_calm = sm_calm_ml.predict_proba(_df1, _btc_syn, 1, 0.5, 0.35)
+    assert _p_real_calm is not None and 0.0 < _p_real_calm < 1.0, f"Некорректный прогноз sm_calm_ml: {_p_real_calm}"
+    _f1 = compute_1h_donchian_features(_df1, don_n=24)
+    _out1 = sm_calm_day.evaluate_calm_1h(_df1, _f1, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55))
+    assert len(_out1) == 1 and _out1[0]["setup"] == "CALM_DON16" and _out1[0]["is_calm"] is True, f"CALM_DON16 err: {_out1}"
+    assert abs(_out1[0]["tp1_r"] - 4.0) < 1e-6 and _out1[0]["ttl_hours"] == 0 and abs(_out1[0]["sl_atr"] - 2.5) < 1e-6, f"CALM exit cfg err: {_out1}"
+    assert _out1[0].get("ml_source") == "SM-Calm-ML v1 Dual-XGB (JSON)"
+
+    # Отсев слабых сигналов при P < 0.48
+    _rej_calm = {}
+    _out1_rej = sm_calm_day.evaluate_calm_1h(_df1, _f1, _btc_syn, 0.5, _MockCalmML(0.30), rej=_rej_calm, mkt_er24=0.35, calm_ml_model=_MockCalmML(0.30))
+    assert _out1_rej == [] and _rej_calm.get("calm_ml", 0) >= 1, f"Должен сработать отсев calm_ml: {_out1_rej}, {_rej_calm}"
+
+    # 2) CALM_QUIET24: close=2.10 (>2.08 Don24), тихий RVOL=1.15
+    _c2, _h2, _l2, _q2 = _close_base.copy(), _high_base.copy(), _low_base.copy(), _qv_base.copy()
+    _c2[-1], _l2[-1], _h2[-1], _q2[-1] = 2.10, 2.04, 2.11, 115000.0
+    _df2 = pd.DataFrame({"time_s": _ts_arr, "open": _c2 * 0.99, "high": _h2, "low": _l2, "close": _c2, "quote_vol": _q2})
+    _f2 = compute_1h_donchian_features(_df2, don_n=24)
+    _out2 = sm_calm_day.evaluate_calm_1h(_df2, _f2, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55))
+    assert len(_out2) == 1 and _out2[0]["setup"] == "CALM_QUIET24" and _out2[0]["is_calm"] is True and _out2[0].get("ml_source") == "SM-Calm-ML v1 Dual-XGB (JSON)", f"CALM_QUIET24 err: {_out2}"
+
+    # 3) Непересечение с базовым Don24 (RVOL=1.80 на пробое Don24 -> [])
+    _q3 = _q2.copy(); _q3[-1] = 180000.0
+    _df3 = pd.DataFrame({"time_s": _ts_arr, "open": _c2 * 0.99, "high": _h2, "low": _l2, "close": _c2, "quote_vol": _q3})
+    _f3 = compute_1h_donchian_features(_df3, don_n=24)
+    assert sm_calm_day.evaluate_calm_1h(_df3, _f3, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55)) == [], "Не должно дублировать базовый Don24!"
+
+    # 4) Нет стека EMA200 (close < e200 -> [])
+    _c4 = np.linspace(3.00, 1.50, _n_bars); _h4 = _c4 * 1.005; _l4 = _c4 * 0.995; _c4[-1] = 1.55; _h4[-1] = 1.56
+    _df4 = pd.DataFrame({"time_s": _ts_arr, "open": _c4 * 0.99, "high": _h4, "low": _l4, "close": _c4, "quote_vol": _q1})
+    _f4 = compute_1h_donchian_features(_df4, don_n=24)
+    assert sm_calm_day.evaluate_calm_1h(_df4, _f4, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55)) == [], "Без полного стека EMA200 вход должен быть запрещён!"
+    print(f"  ✓ Calm-ML v1 (sm_1h_calm_xgb.json, 45 признаков, p_real={_p_real_calm*100:.1f}%) и sm_calm_day подтверждены!")
+
+    # Mocked end-to-end тест BitgetFuturesExecutor.self_test_order_roundtrip (Cross Margin без holdSide, market без force, preset fallback -> tpsl -> SL update -> close)
+    _orig_req = bitget_executor._request
+    _saved_cfg = (
+        config.PAPER_TRADING, config.SM_ALLOW_LIVE, config.LIVE_EXCHANGE,
+        config.BITGET_API_KEY, config.BITGET_SECRET, config.BITGET_PASSPHRASE, config.BITGET_DEMO,
+        bitget_executor.account_ready, bitget_executor.wallet_balance, bitget_executor.available_balance, bitget_executor.pos_mode,
+    )
+    _mock_calls = []
+    _place_ord_cnt = {"n": 0}
+    _placed_sl_once = {"v": False}
+
+    async def _fake_bg_req(method, path, params=None, signed=False, retry=1):
+        _mock_calls.append((method, path, dict(params or {})))
+        if path == "/api/v2/mix/account/accounts":
+            return 200, {"code": "00000", "data": [{"marginCoin": "USDT", "posMode": "hedge_mode", "usdtEquity": "20.0", "crossedMaxAvailable": "20.0"}]}
+        if path == "/api/v2/mix/market/ticker":
+            return 200, {"code": "00000", "data": [{"symbol": "DOGEUSDT", "lastPr": "0.1500"}]}
+        if path == "/api/v2/mix/account/set-margin-mode":
+            return 200, {"code": "00000", "data": {"marginMode": "crossed"}}
+        if path == "/api/v2/mix/account/set-leverage":
+            if "holdSide" in (params or {}):
+                return 400, {"code": "40019", "msg": "holdSide must not be passed in crossed mode"}
+            return 200, {"code": "00000", "data": {"leverage": str((params or {}).get("leverage", "10"))}}
+        if path == "/api/v2/mix/order/place-order":
+            _place_ord_cnt["n"] += 1
+            if "force" in (params or {}):
+                return 400, {"code": "40019", "msg": "force invalid for market"}
+            if "presetStopLossPrice" in (params or {}):
+                return 400, {"code": "40808", "msg": "preset rejected on market"}
+            return 200, {"code": "00000", "data": {"orderId": "mock_bg_ord_1"}}
+        if path == "/api/v2/mix/order/detail":
+            return 200, {"code": "00000", "data": {"priceAvg": "0.1500", "baseVolume": "40"}}
+        if path == "/api/v2/mix/order/orders-plan-pending":
+            if _placed_sl_once["v"]:
+                return 200, {"code": "00000", "data": {"entrustedList": [{"orderId": "sl_plan_1", "planType": "pos_loss", "holdSide": "long"}]}}
+            return 200, {"code": "00000", "data": {"entrustedList": []}}
+        if path == "/api/v2/mix/order/place-tpsl-order":
+            if (params or {}).get("planType") in ("pos_loss", "loss_plan"):
+                _placed_sl_once["v"] = True
+            return 200, {"code": "00000", "data": {"orderId": f"plan_{len(_mock_calls)}"}}
+        if path == "/api/v2/mix/order/cancel-plan-order":
+            return 200, {"code": "00000", "data": {}}
+        if path == "/api/v2/mix/position/single-position":
+            return 200, {"code": "00000", "data": [{"symbol": "DOGEUSDT", "holdSide": "long", "total": "40"}]}
+        if path == "/api/v2/mix/order/close-positions":
+            return 200, {"code": "00000", "data": {}}
+        if path == "/api/v2/mix/position/history-position":
+            return 200, {"code": "00000", "data": {"list": [{"closeAvgPrice": "0.1501"}]}}
+        return 200, {"code": "00000", "data": {}}
+
+    try:
+        bitget_executor._request = _fake_bg_req
+        config.PAPER_TRADING = False
+        config.SM_ALLOW_LIVE = True
+        config.LIVE_EXCHANGE = "bitget"
+        config.BITGET_API_KEY = "mock_k"
+        config.BITGET_SECRET = "mock_s"
+        config.BITGET_PASSPHRASE = "mock_p"
+        config.BITGET_DEMO = True
+        _rt_ok, _rt_logs = await bitget_executor.self_test_order_roundtrip("DOGEUSDT", 6.0)
+        assert _rt_ok is True, f"Mocked Bitget roundtrip failed: {_rt_logs}"
+        _lev_calls = [p for (_, pt, p) in _mock_calls if pt == "/api/v2/mix/account/set-leverage"]
+        _ord_calls = [p for (_, pt, p) in _mock_calls if pt == "/api/v2/mix/order/place-order"]
+        _tpsl_calls = [p for (_, pt, p) in _mock_calls if pt == "/api/v2/mix/order/place-tpsl-order"]
+        _cls_calls = [p for (_, pt, p) in _mock_calls if pt == "/api/v2/mix/order/close-positions"]
+        assert _lev_calls and all("holdSide" not in p for p in _lev_calls), f"Cross set-leverage не должен передавать holdSide: {_lev_calls}"
+        assert len(_ord_calls) == 2 and all("force" not in p and p.get("marginMode") == "crossed" and p.get("tradeSide") == "open" for p in _ord_calls)
+        assert any(p.get("planType") == "pos_loss" for p in _tpsl_calls) and any(p.get("planType") == "pos_profit" for p in _tpsl_calls)
+        assert len(_cls_calls) == 1
+        print("  ✓ Bitget Cross Margin Roundtrip (set-leverage без holdSide, market без force, фолбэк SL/TP, перенос SL, закрытие) подтверждён!")
+    finally:
+        bitget_executor._request = _orig_req
+        (
+            config.PAPER_TRADING, config.SM_ALLOW_LIVE, config.LIVE_EXCHANGE,
+            config.BITGET_API_KEY, config.BITGET_SECRET, config.BITGET_PASSPHRASE, config.BITGET_DEMO,
+            bitget_executor.account_ready, bitget_executor.wallet_balance, bitget_executor.available_balance, bitget_executor.pos_mode,
+        ) = _saved_cfg
+
     await binance_client.close()
     print("\n" + "=" * 78)
     print("🎉 ВСЕ 8 СИСТЕМ STRUCTURAL ROCKET HUNTER ПРОШЛИ ПРОВЕРКУ НА 100%!")

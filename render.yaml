@@ -207,3 +207,27 @@ services:
         value: "false"
       - key: GEMINI_EXIT_ENABLED_V6
         value: "false"
+      - key: SM_CALM_ENABLED
+        value: "true"
+      - key: SM_CALM_ML_ENABLED
+        value: "true"
+      - key: SM_CALM_ML_MODEL_PATH
+        value: "models/sm_1h_calm_xgb.json"
+      - key: SM_CALM_ML_MIN_PROB
+        value: "0.48"
+      - key: SM_CALM_MAX_BTC_24H
+        value: "0.040"
+      - key: SM_CALM_MAX_SLOTS
+        value: "3"
+      - key: SM_CALM_RISK_MULT
+        value: "0.60"
+      - key: SM_CALM_SL_ATR_V2
+        value: "2.5"
+      - key: SM_CALM_SL_MIN_V2
+        value: "0.025"
+      - key: SM_CALM_SL_MAX_V2
+        value: "0.10"
+      - key: SM_CALM_TP1_R_V2
+        value: "4.0"
+      - key: SM_CALM_TTL_HOURS_V2
+        value: "0"

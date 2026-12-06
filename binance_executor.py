@@ -778,5 +778,46 @@ class BinanceFuturesExecutor:
         portfolio_obj.close_position(symbol, fill_px, reason=reason, partial_pct=partial_pct)
         return True
 
+    async def self_test_order_roundtrip(self, symbol: str = "DOGEUSDT", notional_usdt: float = 6.0) -> Tuple[bool, List[str]]:
+        """Безопасный live/demo тест: открывает ~$6 ордер, проверяет перенос SL и сразу закрывает без правки portfolio.json."""
+        logs: List[str] = []
+        ok_pre, msg_pre = await self.preflight_check()
+        logs.append(f"1. Preflight: ok={ok_pre} | {msg_pre}")
+        if not ok_pre:
+            return False, logs
+
+        await self.ensure_specs_loaded()
+        if not self.is_tradable(symbol):
+            logs.append(f"2. Контракт {symbol} недоступен на Binance Futures")
+            return False, logs
+
+        px = await self.fetch_price(symbol)
+        if not px or px <= 0:
+            logs.append(f"2. Нет котировки для {symbol}")
+            return False, logs
+        logs.append(f"2. Рынок {symbol}: цена=${px}")
+
+        opened = False
+        ok_o = False
+        ok_c = False
+        try:
+            ok_o, err_o, info = await self.open_market_with_sl_tp(symbol, "LONG", notional_usdt, 10, px * 0.95, px * 1.08)
+            if not ok_o:
+                logs.append(f"3. Ошибка открытия {symbol}: {err_o}")
+                return False, logs
+            opened = True
+            logs.append(
+                f"3. Открыт {symbol} LONG: qty={info.get('qty')} @ ${info.get('fill_price')} | "
+                f"{info.get('leverage')}x Cross | SL=${info.get('sl_price')} | TP=${info.get('tp_price')}"
+            )
+            ok_sl = await self.update_exchange_sl_tp(symbol, "LONG", new_sl=float(info["fill_price"]) * 0.96)
+            logs.append(f"4. Перенос SL: ok={ok_sl}")
+        finally:
+            if opened:
+                ok_c, c_info = await self.close_position_market(symbol, "LONG", partial_pct=1.0)
+                logs.append(f"5. Закрытие {symbol}: ok={ok_c} | info={c_info}")
+
+        return bool(ok_o and ok_c), logs
+
 
 binance_executor = BinanceFuturesExecutor()

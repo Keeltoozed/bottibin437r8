@@ -497,6 +497,32 @@ SM_HARD_EXCLUDED = ((EXCLUDED_TICKERS - TRADFI_EXCLUSION_SET) - {"MEGAUSDT", "CR
 
 
 # ------------------------------------------------------------------------------
+# 9B. CALM-DAY MODULE (sm_calm_day.py + sm_calm_ml.py): сетапы для спокойных/обычных дней (|BTC 24h| < 4%)
+# Строго не пересекаются с базовым Don24; работают на 1H EMA20/50/200 + отдельной Calm-ML (45 признаков) с риском 0.60x и сопровождением Exit-ML.
+# ------------------------------------------------------------------------------
+SM_CALM_ENABLED = os.getenv("SM_CALM_ENABLED", "true").lower() == "true"
+SM_CALM_ML_ENABLED = os.getenv("SM_CALM_ML_ENABLED", "true").lower() == "true"
+SM_CALM_ML_MODEL_PATH = os.getenv("SM_CALM_ML_MODEL_PATH", "models/sm_1h_calm_xgb.json")
+SM_CALM_ML_MIN_PROB = float(os.getenv("SM_CALM_ML_MIN_PROB", "0.48"))
+SM_CALM_MAX_BTC_24H = float(os.getenv("SM_CALM_MAX_BTC_24H", "0.040"))
+SM_CALM_DON16_N = int(os.getenv("SM_CALM_DON16_N", "16"))
+SM_CALM_DON16_RVOL = float(os.getenv("SM_CALM_DON16_RVOL", "1.30"))
+SM_CALM_DON16_CLV = float(os.getenv("SM_CALM_DON16_CLV", "0.58"))
+SM_CALM_DON16_ML_MIN = float(os.getenv("SM_CALM_DON16_ML_MIN", "0.25"))
+SM_CALM_QUIET24_RVOL_MIN = float(os.getenv("SM_CALM_QUIET24_RVOL_MIN", "1.00"))
+SM_CALM_QUIET24_CLV = float(os.getenv("SM_CALM_QUIET24_CLV", "0.60"))
+SM_CALM_QUIET24_ML_MIN = float(os.getenv("SM_CALM_QUIET24_ML_MIN", "0.23"))
+SM_CALM_MAX_SLOTS = int(os.getenv("SM_CALM_MAX_SLOTS", "3"))
+SM_CALM_MAX_PER_BAR = int(os.getenv("SM_CALM_MAX_PER_BAR", "1"))
+SM_CALM_RISK_MULT = float(os.getenv("SM_CALM_RISK_MULT", "0.60"))
+SM_CALM_SL_ATR = float(os.getenv("SM_CALM_SL_ATR_V2", "2.5"))
+SM_CALM_SL_MIN = float(os.getenv("SM_CALM_SL_MIN_V2", "0.025"))
+SM_CALM_SL_MAX = float(os.getenv("SM_CALM_SL_MAX_V2", "0.10"))
+SM_CALM_TP1_R = float(os.getenv("SM_CALM_TP1_R_V2", "4.0"))
+SM_CALM_TTL_HOURS = int(os.getenv("SM_CALM_TTL_HOURS_V2", "0"))
+
+
+# ------------------------------------------------------------------------------
 # 10. ФИЛЬТР КАЧЕСТВА ПРОБОЯ (SM15): ищем импульс из сжатия, а не касание уровня внутри боковика.
 # Все пороги — ГИПОТЕЗЫ, не проверенные бэктестом. Каждая причина отказа считается и печатается в логе скана — подгоняй по данным.
 # ------------------------------------------------------------------------------

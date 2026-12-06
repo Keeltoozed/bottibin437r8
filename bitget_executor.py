@@ -372,15 +372,17 @@ class BitgetFuturesExecutor:
             signed=True,
         )
         if st_m != 200 or not isinstance(res_m, dict) or str(res_m.get("code")) != "00000":
-            # Если уже установлен нужный режим или ошибка некритична при открытом счете — продолжаем с осторожностью только при "same"
             msg_m = str(res_m.get("msg", "") if isinstance(res_m, dict) else res_m).lower()
-            if "same" not in msg_m and "no change" not in msg_m and "already" not in msg_m:
-                return False, int(req_leverage), f"Bitget marginMode err: {res_m}"
+            code_m = str(res_m.get("code", "") if isinstance(res_m, dict) else "")
+            # На Bitget set-margin-mode может вернуть предупреждение, если режим уже crossed или не поддерживается на демо — в ордер всё равно передаём marginMode="crossed"
+            if ("same" not in msg_m) and ("no change" not in msg_m) and ("already" not in msg_m) and (code_m not in ("40915", "40774")):
+                print(f"⚠️ [BITGET MARGIN] {symbol} set-margin-mode ({code_m}): {res_m} — продолжаем с marginMode={bg_margin}", flush=True)
 
         max_lev = self.get_max_leverage(symbol, default=20)
         eff_lev = max(1, min(int(req_leverage), max_lev))
         hold_side = "long" if side == "LONG" else "short"
 
+        res_l: Any = None
         for try_lev in dict.fromkeys([eff_lev, min(eff_lev, 20), min(eff_lev, 10), 5]):
             lev_payload: Dict[str, Any] = {
                 "symbol": symbol,
@@ -388,11 +390,18 @@ class BitgetFuturesExecutor:
                 "marginCoin": "USDT",
                 "leverage": str(try_lev),
             }
-            if self.pos_mode == "hedge_mode":
+            # На Bitget v2 в режиме crossed параметр holdSide опускается даже при hedge_mode!
+            if bg_margin == "isolated" and self.pos_mode == "hedge_mode":
                 lev_payload["holdSide"] = hold_side
             st_l, res_l = await self._request("POST", "/api/v2/mix/account/set-leverage", lev_payload, signed=True)
             if st_l == 200 and isinstance(res_l, dict) and str(res_l.get("code")) == "00000":
                 return True, int(try_lev), ""
+            if bg_margin == "crossed" and self.pos_mode == "hedge_mode":
+                lev_retry = dict(lev_payload)
+                lev_retry["holdSide"] = hold_side
+                st_l2, res_l2 = await self._request("POST", "/api/v2/mix/account/set-leverage", lev_retry, signed=True)
+                if st_l2 == 200 and isinstance(res_l2, dict) and str(res_l2.get("code")) == "00000":
+                    return True, int(try_lev), ""
         return False, eff_lev, f"Bitget leverage err: {res_l}"
 
     async def _list_pending_tpsl(self, symbol: str) -> List[Dict[str, Any]]:
@@ -572,7 +581,6 @@ class BitgetFuturesExecutor:
                 "size": qty_str,
                 "side": open_side,
                 "orderType": "market",
-                "force": "gtc",
                 "clientOid": f"rh_{symbol}_{int(time.time()*1000)%10000000}",
                 "presetStopLossPrice": pre_sl_str,
                 "presetStopSurplusPrice": pre_tp_str,
@@ -582,7 +590,15 @@ class BitgetFuturesExecutor:
 
             st_o, res_o = await self._request("POST", "/api/v2/mix/order/place-order", ord_payload, signed=True)
             if st_o != 200 or not isinstance(res_o, dict) or str(res_o.get("code")) != "00000":
-                return False, f"Bitget order rejected ({st_o}): {res_o}", {}
+                # Фолбэк: на некоторых контрактах/демо presetStop* отклонён на market-ордере -> открываем market без preset и ставим SL/TP через place-tpsl-order ниже
+                ord_fallback = dict(ord_payload)
+                ord_fallback.pop("presetStopLossPrice", None)
+                ord_fallback.pop("presetStopSurplusPrice", None)
+                ord_fallback["clientOid"] = f"rh_{symbol}_{(int(time.time()*1000)+7)%10000000}"
+                st_o2, res_o2 = await self._request("POST", "/api/v2/mix/order/place-order", ord_fallback, signed=True)
+                if st_o2 != 200 or not isinstance(res_o2, dict) or str(res_o2.get("code")) != "00000":
+                    return False, f"Bitget order rejected ({st_o}/{st_o2}): {res_o} | {res_o2}", {}
+                res_o = res_o2
 
             order_id = str((res_o.get("data") or {}).get("orderId") or "")
             fill_px, exec_qty = await self._fetch_order_fill(symbol, order_id)
@@ -715,10 +731,11 @@ class BitgetFuturesExecutor:
                 await asyncio.sleep(0.25)
                 fill_px = (await self._fetch_last_exit_fill(symbol)) or (await self.fetch_price(symbol)) or 0.0
                 return True, {"already_closed": False, "fill_price": fill_px, "qty": pos_qty}
-            return False, {"err": str(res_c)}
+            print(f"⚠️ [BITGET CLOSE FALLBACK] close-positions {symbol} -> {res_c}, пробуем market place-order", flush=True)
 
-        # Частичное закрытие
-        q_val, q_str = self.format_qty(symbol, pos_qty * partial_pct)
+        # Полный фолбэк или частичное закрытие через market place-order
+        target_qty = pos_qty if partial_pct >= 0.99 else pos_qty * partial_pct
+        q_val, q_str = self.format_qty(symbol, target_qty)
         if q_val <= 0:
             q_val, q_str = self.format_qty(symbol, pos_qty)
         raw_m = str(getattr(config, "LIVE_MARGIN_TYPE", "CROSSED") or "CROSSED").strip().lower()
@@ -730,7 +747,6 @@ class BitgetFuturesExecutor:
             "marginCoin": "USDT",
             "size": q_str,
             "orderType": "market",
-            "force": "gtc",
         }
         if self.pos_mode == "hedge_mode":
             ord_p["side"] = "buy" if side == "LONG" else "sell"
@@ -936,6 +952,47 @@ class BitgetFuturesExecutor:
             fill_px = float(c_info.get("fill_price") or cur_price or pos.get("current_price") or pos["entry_price"])
         portfolio_obj.close_position(symbol, fill_px, reason=reason, partial_pct=partial_pct)
         return True
+
+    async def self_test_order_roundtrip(self, symbol: str = "DOGEUSDT", notional_usdt: float = 6.0) -> Tuple[bool, List[str]]:
+        """Безопасный live/demo тест: открывает ~$6 ордер, проверяет перенос SL и сразу закрывает без правки portfolio.json."""
+        logs: List[str] = []
+        ok_pre, msg_pre = await self.preflight_check()
+        logs.append(f"1. Preflight: ok={ok_pre} | {msg_pre}")
+        if not ok_pre:
+            return False, logs
+
+        await self.ensure_specs_loaded()
+        if not self.is_tradable(symbol):
+            logs.append(f"2. Контракт {symbol} недоступен на {self.product_type()}")
+            return False, logs
+
+        px = await self.fetch_price(symbol)
+        if not px or px <= 0:
+            logs.append(f"2. Нет котировки для {symbol}")
+            return False, logs
+        logs.append(f"2. Рынок {symbol}: цена=${px}")
+
+        opened = False
+        ok_o = False
+        ok_c = False
+        try:
+            ok_o, err_o, info = await self.open_market_with_sl_tp(symbol, "LONG", notional_usdt, 10, px * 0.95, px * 1.08)
+            if not ok_o:
+                logs.append(f"3. Ошибка открытия {symbol}: {err_o}")
+                return False, logs
+            opened = True
+            logs.append(
+                f"3. Открыт {symbol} LONG: qty={info.get('qty')} @ ${info.get('fill_price')} | "
+                f"{info.get('leverage')}x Cross | SL=${info.get('sl_price')} | TP=${info.get('tp_price')}"
+            )
+            ok_sl = await self.update_exchange_sl_tp(symbol, "LONG", new_sl=float(info["fill_price"]) * 0.96)
+            logs.append(f"4. Перенос SL: ok={ok_sl}")
+        finally:
+            if opened:
+                ok_c, c_info = await self.close_position_market(symbol, "LONG", partial_pct=1.0)
+                logs.append(f"5. Закрытие {symbol}: ok={ok_c} | info={c_info}")
+
+        return bool(ok_o and ok_c), logs
 
 
 bitget_executor = BitgetFuturesExecutor()

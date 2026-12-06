@@ -46,9 +46,11 @@ def _close_pos_ui(sym: str, cur_px: float, reason: str) -> bool:
 try:
     from sm_ml_v7 import sm_ml_v7
     from sm_exit_ml_v7 import sm_exit_ml_v7
+    from sm_calm_ml import sm_calm_ml
 except Exception:
     sm_ml_v7 = None
     sm_exit_ml_v7 = None
+    sm_calm_ml = None
 
 def fmt_price(val: float) -> str:
     """Точное форматирование цены под любой номинал (от $0.000012 мемов до $90000 BTC)."""
@@ -225,6 +227,27 @@ with st.sidebar:
             portfolio.close_all("Экстренное ручное закрытие из дашборда")
         st.success("Все открытые позиции закрыты!")
         st.rerun()
+
+    if live_executor.is_live_mode():
+        if st.button("🧪 Тест ордера на бирже ($6)", use_container_width=True):
+            with st.spinner(f"Тест открытия и закрытия $6 на {live_executor.exchange_name()}..."):
+                async def _run_roundtrip():
+                    try:
+                        return await live_executor.self_test_order_roundtrip("DOGEUSDT", 6.0)
+                    finally:
+                        sess = live_executor.active()._sessions.pop(id(asyncio.get_running_loop()), None)
+                        if sess and not sess.closed:
+                            await sess.close()
+                _rt_loop = asyncio.new_event_loop()
+                try:
+                    _rt_ok, _rt_logs = _rt_loop.run_until_complete(_run_roundtrip())
+                finally:
+                    _rt_loop.close()
+                _rt_text = "\n".join(_rt_logs)
+                if _rt_ok:
+                    st.success(f"Тест ордера на {live_executor.exchange_name()} прошёл успешно!\n\n{_rt_text}")
+                else:
+                    st.error(f"Тест ордера на {live_executor.exchange_name()} завершился с ошибкой:\n\n{_rt_text}")
         
     st.divider()
     _sb_summary = portfolio.get_portfolio_summary()
@@ -304,6 +327,9 @@ with st.sidebar:
         _, _st_ex = sm_exit_ml_v7.status_summary()
         st.text(f"Bot #1 Entry-ML: {_st_en}")
         st.text(f"Bot #2 Exit-ML: {_st_ex}")
+        if getattr(config, "SM_CALM_ENABLED", True) and sm_calm_ml is not None:
+            _, _st_cm = sm_calm_ml.status_summary()
+            st.text(f"Bot #3 Calm-ML: {_st_cm}")
     else:
         st.text(f"Модель Groq: {config.GROQ_PRIMARY_MODEL}")
         has_key = bool(config.GROQ_API_KEY)
@@ -370,7 +396,11 @@ _ai_badges = ""
 if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_exit_ml_v7 is not None:
     _ok_en, _txt_en = sm_ml_v7.status_summary()
     _ok_ex, _txt_ex = sm_exit_ml_v7.status_summary()
-    _ai_badges = f" | 🧠 **Entry-ML:** {'🟢' if _ok_en else '🔴'} **Exit-ML:** {'🟢' if _ok_ex else '🔴'}"
+    _calm_badge = ""
+    if getattr(config, "SM_CALM_ENABLED", True) and sm_calm_ml is not None:
+        _ok_cm, _ = sm_calm_ml.status_summary()
+        _calm_badge = f" **Calm-ML:** {'🟢' if _ok_cm else '🔴'}"
+    _ai_badges = f" | 🧠 **Entry-ML:** {'🟢' if _ok_en else '🔴'} **Exit-ML:** {'🟢' if _ok_ex else '🔴'}{_calm_badge}"
 st.caption(f"🌍 **Макро-щит (Защита от пролива/выноса BTC):** {btc_regime_info} | 🌐 Биржа: **{active_mirror_info}**{_ai_badges} | ⏱️ Аптайм сервера: **{format_uptime()}**")
 if live_executor.is_live_mode():
     _ex_env = live_executor.exchange_name()
@@ -471,7 +501,8 @@ with tab_pos:
                 col_a, col_b, col_c, col_d, col_e = st.columns([2, 2, 2, 2, 1])
                 with col_a:
                     _live_tag = f" ⚡{live_executor.exchange_name()}" if pos.get("live_mode") else ""
-                    st.markdown(f"### {sym} <span class='{side_badge_cls}'>{side} {pos['leverage']}x</span>{_live_tag}", unsafe_allow_html=True)
+                    _calm_tag = " 🌤️Calm" if pos.get("is_calm") else ""
+                    st.markdown(f"### {sym} <span class='{side_badge_cls}'>{side} {pos['leverage']}x</span>{_live_tag}{_calm_tag}", unsafe_allow_html=True)
                     ep_pos = pos.get('entry_price', 0.0) or 0.0
                     mg_pos = pos.get('margin_usdt', 0.0) or 0.0
                     init_mg = pos.get('initial_margin_usdt', mg_pos) or mg_pos
@@ -832,7 +863,11 @@ with tab_brain:
             _ok1, _s1 = sm_ml_v7.status_summary()
             _ok2, _s2 = sm_exit_ml_v7.status_summary()
             st.markdown("### ⚡ Dual-ML v7 JSON (1H Don24 + Exit-ML)")
-            st.info(f"**Bot #1 Entry-ML:** {_s1}\n\n**Bot #2 Exit-ML:** {_s2}")
+            _calm_line = ""
+            if getattr(config, "SM_CALM_ENABLED", True) and sm_calm_ml is not None:
+                _, _s3 = sm_calm_ml.status_summary()
+                _calm_line = f"\n\n**Bot #3 Calm-ML (|BTC 24h|<4%):** {_s3} (порог P ≥ {getattr(config, 'SM_CALM_ML_MIN_PROB', 0.48)*100:.0f}%)"
+            st.info(f"**Bot #1 Entry-ML:** {_s1}\n\n**Bot #2 Exit-ML:** {_s2}{_calm_line}")
             m_c1, m_c2 = st.columns(2)
             with m_c1:
                 st.metric("Покрытие рынка", f"Топ-{config.SM_UNIVERSE} пар")
