@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import config
 from binance_client import binance_client
+from bitget_executor import bitget_executor
 from live_executor import live_executor
 from tracker import portfolio
 from smart_money_engine import compute_1h_donchian_features, compute_features, side_flags, sl_pct_for
@@ -445,6 +446,7 @@ class SmartMoneyLive:
     # ------------------------------------------------------------ один проход по закрытию 1H/15m бара
     async def scan_once(self):
         self.stats["scans"] += 1
+        self._prefer_exchange_mirror()
         if not getattr(config, "SM_TRADE_24H", True) and not config.in_trade_window():
             print("🕗 [SM] вне окна 08:00-24:00 (новые входы не открываем)", flush=True)
             return
@@ -465,7 +467,7 @@ class SmartMoneyLive:
         btc_tr = float(bc.iloc[-1] / bc.iloc[-min(len(bc), 25)] - 1) if BAR == 3600 else float(bc.ewm(span=96, adjust=False).mean().values[-1] / bc.ewm(span=480, adjust=False).mean().values[-1] - 1)
         # 2-этапный охват 240 крипто-перпов биржи (без лишней нагрузки на RAM и API Render).
         allow_tf = config.SM_ALLOW_TRADFI
-        tickers = await binance_client.fetch_top_tickers(min_vol_usdt=config.SM_MIN_QV24, limit=max(600, config.SM_UNIVERSE * 2), allow_tradfi=allow_tf)
+        tickers = await binance_client.fetch_top_tickers(min_vol_usdt=config.SM_MIN_QV24, limit=max(600, config.SM_UNIVERSE * 2), allow_tradfi=allow_tf, ignore_24h_cap=True)
         bad = config.SM_HARD_EXCLUDED if allow_tf else config.EXCLUDED_TICKERS
         ok = [t for t in tickers if t["symbol"].endswith("USDT") and t["symbol"] not in bad
               and (allow_tf or t["symbol"][:-4] not in config.STOCK_TICKER_ROOTS) and t["symbol"] != "BTCUSDT"
@@ -718,7 +720,10 @@ class SmartMoneyLive:
             tp2 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.25, 2)))
             tp3 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.5, 2)))
             open_margins = sum(float(p.get("margin_usdt", 0.0) or 0.0) for p in portfolio.open_positions.values())
-            ref_eq = max(2.0, portfolio.cash + open_margins)
+            unr_pnl_sum = sum(float(p.get("unrealized_pnl", 0.0) or 0.0) for p in portfolio.open_positions.values())
+            unr_loss = sum(min(0.0, float(p.get("unrealized_pnl", 0.0) or 0.0)) for p in portfolio.open_positions.values())
+            use_paper_bitget = (not is_live) and self._is_realistic_paper_bitget()
+            ref_eq = max(2.0, portfolio.cash + open_margins + (unr_pnl_sum if use_paper_bitget else 0.0))
             if is_live and live_executor.available_balance > 0:
                 ref_eq = max(2.0, min(ref_eq, live_executor.available_balance + open_margins))
             if config.SM_NOTIONAL_USDT > 0:
@@ -759,13 +764,15 @@ class SmartMoneyLive:
                     ml_tag = ""
                 be_tag = f" | БУ @{safe_r:.1f}R" if safe_r < 90.0 else ""
                 lev_used = config.SM_LEVERAGE
+                sim_note = ""
                 live_meta: Optional[Dict[str, Any]] = {"is_calm": True} if is_calm else None
                 ok_exec = True
                 if is_live:
                     ok_ex, err_ex, ex_info = await live_executor.open_market_with_sl_tp(sym, side, notional, config.SM_LEVERAGE, sl, tp1)
                     if not ok_ex:
                         ok_exec = False
-                        skip = f"{live_executor.exchange_name()}: {err_ex[:60]}"
+                        print(f"⚠️ [LIVE ORDER REJECTED] {side} {sym}: {err_ex}", flush=True)
+                        skip = f"{live_executor.exchange_name()}: {err_ex[:180]}"
                     else:
                         price = float(ex_info["fill_price"])
                         lev_used = int(ex_info["leverage"])
@@ -782,12 +789,37 @@ class SmartMoneyLive:
                             "tp_algo_id": ex_info.get("tp_algo_id"),
                             "is_calm": is_calm,
                         }
+                elif use_paper_bitget:
+                    await bitget_executor.ensure_specs_loaded(use_live_specs=True)
+                    free_cross = max(0.0, portfolio.cash + unr_loss)
+                    ok_sim, err_sim, sim_info = bitget_executor.simulate_paper_order_constraints(
+                        sym, side, price, notional, config.SM_LEVERAGE, sl, tp1, portfolio.cash, free_cross
+                    )
+                    if not ok_sim:
+                        ok_exec = False
+                        skip = f"Bitget-Sim: {err_sim[:180]}"
+                    else:
+                        price = float(sim_info["fill_price"])
+                        lev_used = int(sim_info["leverage"])
+                        margin = float(sim_info["margin_usdt"])
+                        sl = float(sim_info["sl_price"])
+                        tp1 = float(sim_info["tp_price"])
+                        tp2 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.25, 2)))
+                        tp3 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.5, 2)))
+                        sim_note = f" | Bitget {lev_used}x (max {sim_info['max_leverage']}x)"
+                        live_meta = {
+                            "paper_realistic": True,
+                            "coins_qty": float(sim_info["qty"]),
+                            "notional_value": float(sim_info["notional_usdt"]),
+                            "max_leverage": int(sim_info["max_leverage"]),
+                            "is_calm": is_calm,
+                        }
                 ok = False
                 if ok_exec:
                     hdr_tag = f"🌤️ {setup_tag}" if is_calm else f"1H DON{don_n}"
                     ok = portfolio.open_position(
                         symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
-                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R{be_tag} (риск {risk_pct_eff*100:.1f}%)"
+                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%)"
                                     + (f" | ИИ p={c['ai_p']:.2f}: {c.get('ai_why', '')}" if c.get("ai_p") is not None else ""),
                         leverage=lev_used, atr_pct=c["atr"],
                         risk_usd=round(margin * lev_used * sl_pct, 3), exit_plan=plan, live_meta=live_meta)
@@ -800,7 +832,7 @@ class SmartMoneyLive:
                     self.stats["opened"] += 1
                     row.update(entry=price, sl_pct=round(sl_pct, 5), tp1=tp1)
                     open_prefix = "🌤️ [CALM OPEN]" if is_calm else "🟢 [SM OPEN]"
-                    print(f"{open_prefix} {side} {sym} [{setup_tag}] @ {config.round_price(price)} | поза ${margin*lev_used:.1f} (маржа ${margin:.2f} x{lev_used}) | "
+                    print(f"{open_prefix} {side} {sym} [{setup_tag}] @ {config.round_price(price)} | поза ${margin*lev_used:.1f} (маржа ${margin:.2f} x{lev_used}{sim_note}) | "
                           f"SL {sl} ({sl_pct*100:.2f}%) | TP {tp1} ({r1}R)", flush=True)
                 elif ok_exec:
                     skip = "tracker отклонил"
@@ -1171,7 +1203,7 @@ class SmartMoneyLive:
     async def refresh_radar_15m(self):
         """Быстрое обновление радара всех 240 пар за 1 HTTP-запрос (0 доп. свечей, <0.5с) каждые 15 минут."""
         allow_tf = config.SM_ALLOW_TRADFI
-        tickers = await binance_client.fetch_top_tickers(min_vol_usdt=config.SM_MIN_QV24, limit=max(600, config.SM_UNIVERSE * 2), allow_tradfi=allow_tf)
+        tickers = await binance_client.fetch_top_tickers(min_vol_usdt=config.SM_MIN_QV24, limit=max(600, config.SM_UNIVERSE * 2), allow_tradfi=allow_tf, ignore_24h_cap=True)
         if not tickers:
             return
         bad = config.SM_HARD_EXCLUDED if allow_tf else config.EXCLUDED_TICKERS
@@ -1227,6 +1259,31 @@ class SmartMoneyLive:
             self.stats["errors"] += 1
             print(f"⚠️ [SM-EXIT] ошибка ИИ-выхода: {type(e).__name__}: {e}", flush=True)
 
+    @staticmethod
+    def _is_realistic_paper_bitget() -> bool:
+        return (
+            (not live_executor.is_live_mode())
+            and bool(getattr(config, "PAPER_REALISTIC_EXCHANGE", True))
+            and live_executor.selected_exchange() == "bitget"
+        )
+
+    @staticmethod
+    def _prefer_exchange_mirror():
+        """При торговле или реалистичном Paper-режиме на Bitget синхронизируем зеркало котировок с Bitget (100% совпадение монет и листингов)."""
+        want_bitget = (
+            (live_executor.is_live_mode() and live_executor.selected_exchange() == "bitget")
+            or SmartMoneyLive._is_realistic_paper_bitget()
+        )
+        if not want_bitget:
+            return
+        bg_idx = next((i for i, m in enumerate(binance_client.mirrors) if m.get("name") == "bitget"), -1)
+        if bg_idx < 0:
+            return
+        if binance_client.active_mirror_name != "bitget" and time.time() >= binance_client._mirror_cooldowns.get(bg_idx, 0.0):
+            binance_client.active_mirror_idx = bg_idx
+            binance_client._ticker24_cache = ("", 0.0, [])
+            print("🌐 [SM] Синхронизировано зеркало данных с биржей Bitget USDT-FUTURES: BITGET", flush=True)
+
     # ------------------------------------------------------------ главный цикл
     async def run_loop(self):
         if not config.SM_ENGINE_ENABLED:
@@ -1242,6 +1299,15 @@ class SmartMoneyLive:
             print(f"🔌 [LIVE PREFLIGHT] [{live_executor.exchange_name()}] {msg_pre}", flush=True)
             if ok_pre:
                 await live_executor.reconcile_positions(portfolio)
+            self._prefer_exchange_mirror()
+        elif self._is_realistic_paper_bitget():
+            await bitget_executor.ensure_specs_loaded(use_live_specs=True)
+            self._prefer_exchange_mirror()
+            print(
+                f"🧪 [PAPER BITGET-SIM] Реалистичный Paper режим (${portfolio.cash:.2f}): "
+                f"{len(bitget_executor._specs)} контрактов Bitget LIVE (реальные maxLever, minTradeUSDT, minTradeNum, шаг лота, Cross Margin)",
+                flush=True,
+            )
         elif not config.PAPER_TRADING and config.SM_ALLOW_LIVE:
             print(f"🛑 [LIVE PREFLIGHT] Торговля не активна (LIVE_EXCHANGE={live_executor.selected_exchange()}): {live_executor.missing_config_hint()}", flush=True)
         if BAR == 3600:

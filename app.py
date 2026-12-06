@@ -413,6 +413,8 @@ elif not config.PAPER_TRADING and not getattr(config, "SM_ALLOW_LIVE", False):
     _mode_badge = "🛑 **LIVE ЗАБЛОКИРОВАН (добавь SM_ALLOW_LIVE=true в Render)**"
 elif not config.PAPER_TRADING and getattr(config, "SM_ALLOW_LIVE", False):
     _mode_badge = f"🛑 **LIVE НЕ ГОТОВ ({live_executor.missing_config_hint()})**"
+elif getattr(config, "PAPER_REALISTIC_EXCHANGE", True) and getattr(config, "LIVE_EXCHANGE", "bitget") == "bitget":
+    _mode_badge = "🧪 Paper Trading (Bitget LIVE-симуляция: реальные плечи/мин.маржа/лоты)"
 else:
     _mode_badge = "🧪 Paper Trading"
 st.caption(f"Конвейер Alpha Rocket + SmartMoney FVG: Радар до {config.SCAN_TICKERS_LIMIT} крипто-фьючерсов (+ новые листинги) → 15m MTF + 3H/80м Пробой + BOS/FVG/ADX + Alpha RS vs BTC → ML + Groq AI → Динамический 3-Stage TP1/TP2 + Trail | Режим: {_mode_badge} | Последний скан: {last_scan_info}")

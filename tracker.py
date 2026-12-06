@@ -138,6 +138,10 @@ class PortfolioTracker:
                 self.pause_until = state.get("pause_until", 0.0)
                 self.is_paused = state.get("is_paused", False)
                 self.peak_equity = float(state.get("peak_equity", self.cash))
+                if not self.open_positions and not self.trade_history:
+                    self.initial_balance = float(config.INITIAL_BALANCE)
+                    self.cash = float(config.INITIAL_BALANCE)
+                    self.peak_equity = float(config.INITIAL_BALANCE)
                 if not getattr(config, "ENABLE_CIRCUIT_BREAKER", False):
                     self.pause_until = 0.0
                     self.is_paused = False

@@ -36,6 +36,7 @@ class BitgetFuturesExecutor:
         self._last_time_sync: float = 0.0
         self._specs: Dict[str, Dict[str, Any]] = {}
         self._specs_ts: float = 0.0
+        self._specs_demo_mode: Optional[bool] = None
         self._max_lev: Dict[str, int] = {}
         self.pos_mode: str = "hedge_mode"  # "hedge_mode" | "one_way_mode"
         self.account_ready: bool = False
@@ -137,6 +138,7 @@ class BitgetFuturesExecutor:
         params: Optional[Dict[str, Any]] = None,
         signed: bool = False,
         retry: int = 1,
+        force_no_demo: bool = False,
     ) -> Tuple[int, Any]:
         clean: Dict[str, Any] = {}
         if params:
@@ -158,6 +160,8 @@ class BitgetFuturesExecutor:
                 body_str = json.dumps(clean, separators=(",", ":")) if clean else ""
 
             headers: Dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json"}
+            if getattr(config, "BITGET_DEMO", False) and (not force_no_demo):
+                headers["paptrading"] = "1"
             if signed:
                 ts = str(int(time.time() * 1000 + self._time_offset_ms))
                 api_key = (getattr(config, "BITGET_API_KEY", "") or "").strip()
@@ -169,8 +173,6 @@ class BitgetFuturesExecutor:
                     "ACCESS-TIMESTAMP": ts,
                     "ACCESS-PASSPHRASE": passphrase,
                 })
-                if getattr(config, "BITGET_DEMO", False):
-                    headers["paptrading"] = "1"
 
             url = f"{self.base_url()}{req_path}"
             try:
@@ -202,12 +204,19 @@ class BitgetFuturesExecutor:
                 return 0, {"err": f"{type(e).__name__}: {e}"}
         return 0, {"err": "max retries"}
 
-    async def ensure_specs_loaded(self, force: bool = False):
+    async def ensure_specs_loaded(self, force: bool = False, use_live_specs: Optional[bool] = None):
         """Загружает контракты Bitget USDT-FUTURES (sizeMultiplier, pricePlace/EndStep, minTradeUSDT, maxLever)."""
         now = time.time()
-        if not force and self._specs and (now - self._specs_ts) < 1800.0:
+        effective_demo = (not use_live_specs) if use_live_specs is not None else bool(getattr(config, "BITGET_DEMO", False))
+        if not force and self._specs and self._specs_demo_mode == effective_demo and (now - self._specs_ts) < 1800.0:
             return
-        st, d = await self._request("GET", "/api/v2/mix/market/contracts", {"productType": self.product_type()}, signed=False)
+        st, d = await self._request(
+            "GET",
+            "/api/v2/mix/market/contracts",
+            {"productType": self.product_type()},
+            signed=False,
+            force_no_demo=(not effective_demo),
+        )
         if st == 200 and isinstance(d, dict) and str(d.get("code")) == "00000" and isinstance(d.get("data"), list):
             new_specs: Dict[str, Dict[str, Any]] = {}
             new_lev: Dict[str, int] = {}
@@ -232,6 +241,7 @@ class BitgetFuturesExecutor:
                     min_qty = float(s.get("minTradeNum") or step)
                     min_notional = max(float(s.get("minTradeUSDT") or 5.0), 5.0)
                     max_lev = int(float(s.get("maxLever") or 20) or 20)
+                    taker_fee = float(s.get("takerFeeRate") or 0.0006)
                 except Exception:
                     continue
                 new_specs[sym] = {
@@ -239,12 +249,14 @@ class BitgetFuturesExecutor:
                     "step": step,
                     "min_qty": min_qty,
                     "min_notional": min_notional,
+                    "taker_fee": taker_fee,
                 }
                 new_lev[sym] = max(1, max_lev)
             if new_specs:
                 self._specs = new_specs
                 self._max_lev = new_lev
                 self._specs_ts = now
+                self._specs_demo_mode = effective_demo
 
     def is_tradable(self, symbol: str) -> bool:
         return symbol in self._specs
@@ -275,6 +287,103 @@ class BitgetFuturesExecutor:
         if "." in s:
             s = s.rstrip("0").rstrip(".") or "0"
         return float(p_dec), s
+
+    def simulate_paper_order_constraints(
+        self,
+        symbol: str,
+        side: str,
+        ref_price: float,
+        target_notional: float,
+        req_leverage: int,
+        sl_price: float,
+        tp_price: float,
+        cash_usdt: float,
+        free_cross_margin_usdt: float,
+    ) -> Tuple[bool, str, Dict[str, Any]]:
+        """Моделирует реальные ограничения Bitget LIVE для Paper Trading (maxLever, minTradeUSDT, minTradeNum, шаг лота, тик, проскальзывание, Cross Margin)."""
+        if symbol not in self._specs:
+            return False, f"{symbol} не торгуется на Bitget USDT-FUTURES", {}
+        if ref_price <= 0:
+            return False, f"некорректная цена {ref_price} для {symbol}", {}
+
+        sp = self._specs[symbol]
+        max_lev = self.get_max_leverage(symbol, default=20)
+        eff_lev = max(1, min(int(req_leverage), max_lev))
+
+        slip = float(getattr(config, "PAPER_SLIPPAGE_PCT", 0.0003))
+        raw_fill = ref_price * (1.0 + slip) if side == "LONG" else ref_price * (1.0 - slip)
+        fill_px, _ = self.format_price(symbol, raw_fill)
+        if fill_px <= 0:
+            fill_px = raw_fill
+
+        min_not = max(float(sp.get("min_notional", 5.0)), 5.05)
+        min_qty = float(sp.get("min_qty", 0.0))
+        min_order_notional = max(min_not, min_qty * fill_px)
+        min_order_margin = min_order_notional / eff_lev
+        taker_fee = float(sp.get("taker_fee", 0.0006))
+
+        max_margin_cap = min(max(0.0, float(free_cross_margin_usdt)), max(0.0, float(cash_usdt)) * 0.50)
+        margin_avail_net = max(0.0, max_margin_cap / (1.0 + 2.0 * taker_fee * eff_lev))
+        max_notional_by_margin = margin_avail_net * eff_lev
+
+        if max_notional_by_margin < min_order_notional:
+            return (
+                False,
+                f"не хватает маржи Bitget для {symbol}: мин.маржа ${min_order_margin:.2f} (плечо {eff_lev}x, мин.поза ${min_order_notional:.2f}), свободно ${free_cross_margin_usdt:.2f}",
+                {},
+            )
+
+        eff_notional = min(float(target_notional), max_notional_by_margin)
+        if eff_notional < min_order_notional:
+            if min_order_notional <= float(target_notional) * 1.25 and min_order_notional <= max_notional_by_margin:
+                eff_notional = min_order_notional
+            else:
+                return (
+                    False,
+                    f"поза ${eff_notional:.2f} < мин. Bitget ${min_order_notional:.2f} (плечо {eff_lev}x, мин.маржа ${min_order_margin:.2f})",
+                    {},
+                )
+
+        qty, qty_str = self.format_qty(symbol, eff_notional / fill_px)
+        if qty < min_qty or qty * fill_px < min_not:
+            step_f = float(sp["step"])
+            bumped_qty, bumped_str = self.format_qty(symbol, max(qty + step_f * 1.01, min_qty))
+            if (
+                bumped_qty >= min_qty
+                and bumped_qty * fill_px >= min_not
+                and bumped_qty * fill_px <= max(float(target_notional), min_order_notional) * 1.25
+                and bumped_qty * fill_px <= max_notional_by_margin
+            ):
+                qty, qty_str = bumped_qty, bumped_str
+            else:
+                return (
+                    False,
+                    f"шаг лота {symbol}: qty={qty_str} (${qty * fill_px:.2f}) < мин. Bitget ${min_order_notional:.2f}",
+                    {},
+                )
+
+        real_notional = round(qty * fill_px, 4)
+        real_margin = round(real_notional / eff_lev, 4)
+        sl_dist_pct = abs(float(sl_price) - float(ref_price)) / max(float(ref_price), 1e-9)
+        tp_dist_pct = abs(float(tp_price) - float(ref_price)) / max(float(ref_price), 1e-9)
+        adj_sl = fill_px * (1.0 - sl_dist_pct) if side == "LONG" else fill_px * (1.0 + sl_dist_pct)
+        adj_tp = fill_px * (1.0 + tp_dist_pct) if side == "LONG" else fill_px * (1.0 - tp_dist_pct)
+        sl_q, _ = self.format_price(symbol, adj_sl)
+        tp_q, _ = self.format_price(symbol, adj_tp)
+        return True, "OK", {
+            "fill_price": fill_px,
+            "qty": qty,
+            "qty_str": qty_str,
+            "leverage": eff_lev,
+            "max_leverage": max_lev,
+            "notional_usdt": real_notional,
+            "margin_usdt": real_margin,
+            "min_notional": round(min_order_notional, 2),
+            "min_margin": round(min_order_margin, 2),
+            "sl_price": sl_q,
+            "tp_price": tp_q,
+            "taker_fee": taker_fee,
+        }
 
     async def preflight_check(self) -> Tuple[bool, str]:
         """Проверяет Bitget API v2, определяет posMode (hedge/one_way) и баланс USDT-FUTURES."""
@@ -326,8 +435,11 @@ class BitgetFuturesExecutor:
 
         self.can_trade = True
         self.account_ready = True
+        demo_warn = ""
+        if getattr(config, "BITGET_DEMO", False) and len(self._specs) < 100:
+            demo_warn = f" | ⚠️ DEMO ограничен {len(self._specs)} парами (для всех 240 альтов нужен BITGET_DEMO=false)"
         self.last_status_msg = (
-            f"🟢 Bitget {env_tag} активен | Баланс: ${self.wallet_balance:.2f} (свободно ${self.available_balance:.2f}) | Cross Margin ({self.pos_mode})"
+            f"🟢 Bitget {env_tag} активен | Баланс: ${self.wallet_balance:.2f} (свободно ${self.available_balance:.2f}) | Cross Margin ({self.pos_mode}){demo_warn}"
         )
         return True, self.last_status_msg
 

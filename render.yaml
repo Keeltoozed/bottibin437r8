@@ -34,7 +34,9 @@ services:
       - key: PAPER_TRADING
         value: "true"
       - key: INITIAL_BALANCE
-        value: "100.0"
+        value: "20.0"
+      - key: PAPER_REALISTIC_EXCHANGE
+        value: "true"
       - key: USE_TESTNET
         value: "true"
       - key: BINANCE_LIVE_BASE_URL
@@ -207,8 +209,8 @@ services:
         value: "false"
       - key: GEMINI_EXIT_ENABLED_V6
         value: "false"
-      - key: SM_CALM_ENABLED
-        value: "true"
+      - key: SM_CALM_ENABLED_V2
+        value: "false"
       - key: SM_CALM_ML_ENABLED
         value: "true"
       - key: SM_CALM_ML_MODEL_PATH

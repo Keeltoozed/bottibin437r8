@@ -51,7 +51,10 @@ BITGET_PRODUCT_TYPE = os.getenv("BITGET_PRODUCT_TYPE", "USDT-FUTURES").strip()
 # 3. TRADING & FIXED-RISK SIZING (STRUCTURAL ROCKET HUNTER)
 # ==============================================================================
 PAPER_TRADING = os.getenv("PAPER_TRADING", "true").lower() == "true"
-INITIAL_BALANCE = float(os.getenv("INITIAL_BALANCE", "100.0"))
+INITIAL_BALANCE = float(os.getenv("INITIAL_BALANCE", "20.0"))
+PAPER_REALISTIC_EXCHANGE = os.getenv("PAPER_REALISTIC_EXCHANGE", "true").lower() == "true"
+PAPER_SLIPPAGE_PCT = float(os.getenv("PAPER_SLIPPAGE_PCT", "0.0003"))
+PAPER_MMR_PCT = float(os.getenv("PAPER_MMR_PCT", "0.005"))
 LIVE_MARGIN_TYPE = os.getenv("LIVE_MARGIN_TYPE", "CROSSED").strip().upper()
 LIVE_ALLOCATED_CAPITAL_USDT = float(os.getenv("LIVE_ALLOCATED_CAPITAL_USDT", "0.0"))
 LIVE_MAX_DAILY_LOSS_PCT = float(os.getenv("LIVE_MAX_DAILY_LOSS_PCT", "0.30"))
@@ -500,7 +503,7 @@ SM_HARD_EXCLUDED = ((EXCLUDED_TICKERS - TRADFI_EXCLUSION_SET) - {"MEGAUSDT", "CR
 # 9B. CALM-DAY MODULE (sm_calm_day.py + sm_calm_ml.py): сетапы для спокойных/обычных дней (|BTC 24h| < 4%)
 # Строго не пересекаются с базовым Don24; работают на 1H EMA20/50/200 + отдельной Calm-ML (45 признаков) с риском 0.60x и сопровождением Exit-ML.
 # ------------------------------------------------------------------------------
-SM_CALM_ENABLED = os.getenv("SM_CALM_ENABLED", "true").lower() == "true"
+SM_CALM_ENABLED = os.getenv("SM_CALM_ENABLED_V2", "false").lower() == "true"
 SM_CALM_ML_ENABLED = os.getenv("SM_CALM_ML_ENABLED", "true").lower() == "true"
 SM_CALM_ML_MODEL_PATH = os.getenv("SM_CALM_ML_MODEL_PATH", "models/sm_1h_calm_xgb.json")
 SM_CALM_ML_MIN_PROB = float(os.getenv("SM_CALM_ML_MIN_PROB", "0.48"))

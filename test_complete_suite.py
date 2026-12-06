@@ -378,16 +378,67 @@ async def run_suite():
     print(f"  ✓ Binance Futures Executor ({binance_executor.base_url()}, сейчас выкл через LIVE_EXCHANGE={config.LIVE_EXCHANGE}): {len(binance_executor._specs)} контрактов")
 
     # Проверка Bitget USDT-M Executor (api.bitget.com, specs, Decimal-форматирование, тикер, preflight)
-    await bitget_executor.ensure_specs_loaded()
-    assert len(bitget_executor._specs) >= 400 and bitget_executor.is_tradable("BTCUSDT") and bitget_executor.is_tradable("ETHUSDT") and bitget_executor.is_tradable("STRKUSDT")
-    _bg_q, _bg_qs = bitget_executor.format_qty("BTCUSDT", 0.012345)
-    _bg_p, _bg_ps = bitget_executor.format_price("BTCUSDT", 43210.56)
-    _bg_px = await bitget_executor.fetch_price("BTCUSDT")
-    assert _bg_q > 0 and _bg_p > 0 and isinstance(_bg_qs, str) and isinstance(_bg_ps, str) and (_bg_px or 0) > 1000
-    _bg_pre_ok, _bg_pre_msg = await bitget_executor.preflight_check()
-    assert isinstance(_bg_pre_ok, bool) and isinstance(_bg_pre_msg, str)
-    await bitget_executor.close()
-    print(f"  ✓ Bitget Futures Executor ({bitget_executor.base_url()}, {bitget_executor.product_type()}): {len(bitget_executor._specs)} контрактов, BTC=${_bg_px}, preflight={_bg_pre_ok} ({_bg_pre_msg})")
+    _orig_bg_demo = config.BITGET_DEMO
+    try:
+        config.BITGET_DEMO = False
+        await bitget_executor.ensure_specs_loaded(force=True)
+        assert len(bitget_executor._specs) >= 400 and bitget_executor.is_tradable("BTCUSDT") and bitget_executor.is_tradable("ETHUSDT") and bitget_executor.is_tradable("STRKUSDT")
+        assert all(bitget_executor.is_tradable(s) for s in ("POWERUSDT", "ESPUSDT", "FOLKSUSDT", "BGBUSDT")), "На Bitget LIVE должны торговаться все 28+ альтов!"
+        _bg_q, _bg_qs = bitget_executor.format_qty("BTCUSDT", 0.012345)
+        _bg_p, _bg_ps = bitget_executor.format_price("BTCUSDT", 43210.56)
+        _bg_px = await bitget_executor.fetch_price("BTCUSDT")
+        assert _bg_q > 0 and _bg_p > 0 and isinstance(_bg_qs, str) and isinstance(_bg_ps, str) and (_bg_px or 0) > 1000
+        _bg_pre_ok, _bg_pre_msg = await bitget_executor.preflight_check()
+        assert isinstance(_bg_pre_ok, bool) and isinstance(_bg_pre_msg, str)
+        print(f"  ✓ Bitget Futures Executor ({bitget_executor.base_url()}, {bitget_executor.product_type()}): {len(bitget_executor._specs)} контрактов LIVE (вкл. POWER/ESP/FOLKS/BGB), BTC=${_bg_px}")
+
+        # Проверка реалистичного Paper-режима на $20 с реальными ограничениями Bitget LIVE (плечи/мин.маржа/шаг лота)
+        _ok_f, _err_f, _sim_f = bitget_executor.simulate_paper_order_constraints("FIGHTUSDT", "LONG", 0.020, 16.0, 50, 0.019, 0.024, 20.0, 20.0)
+        assert _ok_f and _sim_f["leverage"] == 10 and _sim_f["max_leverage"] == 10 and abs(_sim_f["margin_usdt"] - 1.60) < 0.05, f"FIGHTUSDT должен ограничиваться 10x и маржой ~$1.60: {_err_f} {_sim_f}"
+        _ok_p, _err_p, _sim_p = bitget_executor.simulate_paper_order_constraints("POWERUSDT", "LONG", 0.100, 16.0, 50, 0.095, 0.120, 20.0, 20.0)
+        assert _ok_p and _sim_p["leverage"] == 20 and _sim_p["max_leverage"] == 20 and abs(_sim_p["margin_usdt"] - 0.80) < 0.05, f"POWERUSDT должен ограничиваться 20x и маржой ~$0.80: {_err_p} {_sim_p}"
+        _ok_s, _err_s, _sim_s = bitget_executor.simulate_paper_order_constraints("STRKUSDT", "LONG", 0.050, 16.0, 50, 0.0475, 0.060, 20.0, 20.0)
+        assert _ok_s and _sim_s["leverage"] == 50 and abs(_sim_s["margin_usdt"] - 0.32) < 0.05, f"STRKUSDT (max 75x) должен открываться на 50x с маржой ~$0.32: {_err_s} {_sim_s}"
+        _eth_px = (await bitget_executor.fetch_price("ETHUSDT")) or 2500.0
+        _ok_e, _err_e, _ = bitget_executor.simulate_paper_order_constraints("ETHUSDT", "LONG", _eth_px, 6.0, 50, _eth_px * 0.96, _eth_px * 1.12, 20.0, 20.0)
+        assert not _ok_e, f"ETHUSDT на $6 (< 0.01 ETH) должен отклоняться в Paper Bitget-Sim!"
+        _ok_lowm, _err_lowm, _ = bitget_executor.simulate_paper_order_constraints("FIGHTUSDT", "LONG", 0.020, 16.0, 50, 0.019, 0.024, 20.0, 0.20)
+        assert not _ok_lowm, "При свободной Cross-марже $0.20 FIGHTUSDT (мин.маржа $0.51 @ 10x) должен отклоняться!"
+        _ok_fake, _, _ = bitget_executor.simulate_paper_order_constraints("FAKECOINUSDT", "LONG", 1.0, 10.0, 50, 0.95, 1.2, 20.0, 20.0)
+        assert not _ok_fake, "Отсутствующая на Bitget пара должна отклоняться!"
+        print(f"  ✓ Реалистичный $20 Bitget Paper-Sim: FIGHT 10x=${_sim_f['margin_usdt']:.2f}, POWER 20x=${_sim_p['margin_usdt']:.2f}, STRK 50x=${_sim_s['margin_usdt']:.2f}, блок ETH(<0.01)/нехватки маржи/листинга OK!")
+
+        # Проверка Bitget DEMO (paptrading=1 -> 42 контракта, DOGEUSDT есть, POWERUSDT нет)
+        config.BITGET_DEMO = True
+        await bitget_executor.ensure_specs_loaded()
+        assert len(bitget_executor._specs) < 100 and bitget_executor.is_tradable("DOGEUSDT") and (not bitget_executor.is_tradable("POWERUSDT")), f"Bitget Demo specs неожиданные: len={len(bitget_executor._specs)}"
+        print(f"  ✓ Bitget DEMO (paptrading=1): загружены реальные {len(bitget_executor._specs)} демо-контрактов (DOGEUSDT=True, POWERUSDT=False)!")
+    finally:
+        config.BITGET_DEMO = _orig_bg_demo
+        await bitget_executor.ensure_specs_loaded(force=True)
+        await bitget_executor.close()
+
+    # Проверка фикса Bybit 'innovation' и ignore_24h_cap на Bitget
+    _saved_m_idx = binance_client.active_mirror_idx
+    try:
+        binance_client._mirror_cooldowns.clear()
+        binance_client._mirror_ban_type.clear()
+        binance_client.active_mirror_idx = bybit_idx
+        binance_client._valid_crypto_perps.pop("bybit", None)
+        binance_client._new_crypto_perps.pop("bybit", None)
+        _bybit_perps = await binance_client.fetch_valid_crypto_perps()
+        _bybit_new = binance_client._new_crypto_perps.get("bybit", set())
+        assert "POWERUSDT" in _bybit_perps and "FOLKSUSDT" in _bybit_perps
+        assert "POWERUSDT" not in _bybit_new and "FOLKSUSDT" not in _bybit_new, f"Bybit innovation монеты не должны вечно числиться в new_crypto_perps!"
+
+        binance_client.active_mirror_idx = bg_idx
+        binance_client._ticker24_cache = ("", 0.0, [])
+        _bg_all = await binance_client.fetch_top_tickers(min_vol_usdt=config.SM_MIN_QV24, limit=600, allow_tradfi=False, ignore_24h_cap=True)
+        _bg_syms = {t["symbol"] for t in _bg_all}
+        assert all(s in _bg_syms for s in ("POWERUSDT", "FOLKSUSDT", "STRKUSDT", "BGBUSDT")), f"В Bitget юниверсе не хватает альтов: {[s for s in ('POWERUSDT','FOLKSUSDT','STRKUSDT','BGBUSDT') if s not in _bg_syms]}"
+        print("  ✓ Bybit innovation-фикс и Bitget ignore_24h_cap (POWERUSDT/FOLKSUSDT/BGBUSDT в радаре) подтверждены!")
+    finally:
+        binance_client.active_mirror_idx = _saved_m_idx
 
     # Регрессионный тест: failover bybit -> bitget посреди запроса _klines НЕ должен бросать 200-барную историю как короткую (коротких N)
     from sm_live import sm_live
@@ -404,74 +455,80 @@ async def run_suite():
     binance_client.active_mirror_idx = 0
     print(f"  ✓ Защита от пропуска сделок при смене зеркала (failover bybit->bitget): STRKUSDT докачан до {len(_strk_df)} свечей!")
 
-    # Проверка модуля спокойных дней sm_calm_day и модели sm_calm_ml
+    # Проверка модуля спокойных дней sm_calm_day (по умолчанию выключен: SM_CALM_ENABLED=False) и модели sm_calm_ml
     import numpy as np
     import pandas as pd
     import sm_calm_day
     from sm_calm_ml import sm_calm_ml
     from smart_money_engine import compute_1h_donchian_features
-    assert sm_calm_day.is_calm_regime(0.018) is True and sm_calm_day.is_calm_regime(-0.08) is False
+    assert config.SM_CALM_ENABLED is False, f"Режим спокойной торговли должен быть отключён по умолчанию, получено {config.SM_CALM_ENABLED}"
+    _old_calm_en = config.SM_CALM_ENABLED
+    config.SM_CALM_ENABLED = True
+    try:
+        assert sm_calm_day.is_calm_regime(0.018) is True and sm_calm_day.is_calm_regime(-0.08) is False
 
-    _calm_bundle = sm_calm_ml.load()
-    assert _calm_bundle is not None and _calm_bundle.get("format") == "xgb_json_v1"
-    assert len(_calm_bundle.get("boosters", [])) == 2 and len(_calm_bundle.get("features", [])) == 45
-    assert sm_calm_ml.status_summary()[0] is True
+        _calm_bundle = sm_calm_ml.load()
+        assert _calm_bundle is not None and _calm_bundle.get("format") == "xgb_json_v1"
+        assert len(_calm_bundle.get("boosters", [])) == 2 and len(_calm_bundle.get("features", [])) == 45
+        assert sm_calm_ml.status_summary()[0] is True
 
-    class _MockCalmML:
-        def __init__(self, p=0.55):
-            self.p = p
-        def predict_proba(self, *args, **kwargs):
-            return self.p
+        class _MockCalmML:
+            def __init__(self, p=0.55):
+                self.p = p
+            def predict_proba(self, *args, **kwargs):
+                return self.p
 
-    _n_bars = 260
-    _ts_arr = np.arange(_n_bars, dtype=np.int64) * 3600 + 1790000000
-    _close_base = np.linspace(1.00, 2.00, _n_bars)
-    _high_base = _close_base * 1.005
-    _low_base = _close_base * 0.995
-    _qv_base = np.full(_n_bars, 100000.0)
-    # Ставим локальный пик 2.08 на 238-м баре (внутри Don24, но за пределами Don16)
-    _high_base[238] = 2.08
-    # Бары 243..258 ниже 2.02
-    _high_base[243:259] = np.minimum(_high_base[243:259], 2.02)
-    _btc_syn = pd.DataFrame({"time_s": _ts_arr, "open": _close_base, "high": _high_base, "low": _low_base, "close": _close_base, "quote_vol": _qv_base})
+        _n_bars = 260
+        _ts_arr = np.arange(_n_bars, dtype=np.int64) * 3600 + 1790000000
+        _close_base = np.linspace(1.00, 2.00, _n_bars)
+        _high_base = _close_base * 1.005
+        _low_base = _close_base * 0.995
+        _qv_base = np.full(_n_bars, 100000.0)
+        # Ставим локальный пик 2.08 на 238-м баре (внутри Don24, но за пределами Don16)
+        _high_base[238] = 2.08
+        # Бары 243..258 ниже 2.02
+        _high_base[243:259] = np.minimum(_high_base[243:259], 2.02)
+        _btc_syn = pd.DataFrame({"time_s": _ts_arr, "open": _close_base, "high": _high_base, "low": _low_base, "close": _close_base, "quote_vol": _qv_base})
 
-    # 1) CALM_DON16: close=2.05 (>2.02 Don16, <2.08 Don24), RVOL=1.35, CLV=0.80 + реальный инференс sm_calm_ml
-    _c1, _h1, _l1, _q1 = _close_base.copy(), _high_base.copy(), _low_base.copy(), _qv_base.copy()
-    _c1[-1], _l1[-1], _h1[-1], _q1[-1] = 2.05, 2.01, 2.06, 135000.0
-    _df1 = pd.DataFrame({"time_s": _ts_arr, "open": _c1 * 0.99, "high": _h1, "low": _l1, "close": _c1, "quote_vol": _q1})
-    _p_real_calm = sm_calm_ml.predict_proba(_df1, _btc_syn, 1, 0.5, 0.35)
-    assert _p_real_calm is not None and 0.0 < _p_real_calm < 1.0, f"Некорректный прогноз sm_calm_ml: {_p_real_calm}"
-    _f1 = compute_1h_donchian_features(_df1, don_n=24)
-    _out1 = sm_calm_day.evaluate_calm_1h(_df1, _f1, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55))
-    assert len(_out1) == 1 and _out1[0]["setup"] == "CALM_DON16" and _out1[0]["is_calm"] is True, f"CALM_DON16 err: {_out1}"
-    assert abs(_out1[0]["tp1_r"] - 4.0) < 1e-6 and _out1[0]["ttl_hours"] == 0 and abs(_out1[0]["sl_atr"] - 2.5) < 1e-6, f"CALM exit cfg err: {_out1}"
-    assert _out1[0].get("ml_source") == "SM-Calm-ML v1 Dual-XGB (JSON)"
+        # 1) CALM_DON16: close=2.05 (>2.02 Don16, <2.08 Don24), RVOL=1.35, CLV=0.80 + реальный инференс sm_calm_ml
+        _c1, _h1, _l1, _q1 = _close_base.copy(), _high_base.copy(), _low_base.copy(), _qv_base.copy()
+        _c1[-1], _l1[-1], _h1[-1], _q1[-1] = 2.05, 2.01, 2.06, 135000.0
+        _df1 = pd.DataFrame({"time_s": _ts_arr, "open": _c1 * 0.99, "high": _h1, "low": _l1, "close": _c1, "quote_vol": _q1})
+        _p_real_calm = sm_calm_ml.predict_proba(_df1, _btc_syn, 1, 0.5, 0.35)
+        assert _p_real_calm is not None and 0.0 < _p_real_calm < 1.0, f"Некорректный прогноз sm_calm_ml: {_p_real_calm}"
+        _f1 = compute_1h_donchian_features(_df1, don_n=24)
+        _out1 = sm_calm_day.evaluate_calm_1h(_df1, _f1, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55))
+        assert len(_out1) == 1 and _out1[0]["setup"] == "CALM_DON16" and _out1[0]["is_calm"] is True, f"CALM_DON16 err: {_out1}"
+        assert abs(_out1[0]["tp1_r"] - 4.0) < 1e-6 and _out1[0]["ttl_hours"] == 0 and abs(_out1[0]["sl_atr"] - 2.5) < 1e-6, f"CALM exit cfg err: {_out1}"
+        assert _out1[0].get("ml_source") == "SM-Calm-ML v1 Dual-XGB (JSON)"
 
-    # Отсев слабых сигналов при P < 0.48
-    _rej_calm = {}
-    _out1_rej = sm_calm_day.evaluate_calm_1h(_df1, _f1, _btc_syn, 0.5, _MockCalmML(0.30), rej=_rej_calm, mkt_er24=0.35, calm_ml_model=_MockCalmML(0.30))
-    assert _out1_rej == [] and _rej_calm.get("calm_ml", 0) >= 1, f"Должен сработать отсев calm_ml: {_out1_rej}, {_rej_calm}"
+        # Отсев слабых сигналов при P < 0.48
+        _rej_calm = {}
+        _out1_rej = sm_calm_day.evaluate_calm_1h(_df1, _f1, _btc_syn, 0.5, _MockCalmML(0.30), rej=_rej_calm, mkt_er24=0.35, calm_ml_model=_MockCalmML(0.30))
+        assert _out1_rej == [] and _rej_calm.get("calm_ml", 0) >= 1, f"Должен сработать отсев calm_ml: {_out1_rej}, {_rej_calm}"
 
-    # 2) CALM_QUIET24: close=2.10 (>2.08 Don24), тихий RVOL=1.15
-    _c2, _h2, _l2, _q2 = _close_base.copy(), _high_base.copy(), _low_base.copy(), _qv_base.copy()
-    _c2[-1], _l2[-1], _h2[-1], _q2[-1] = 2.10, 2.04, 2.11, 115000.0
-    _df2 = pd.DataFrame({"time_s": _ts_arr, "open": _c2 * 0.99, "high": _h2, "low": _l2, "close": _c2, "quote_vol": _q2})
-    _f2 = compute_1h_donchian_features(_df2, don_n=24)
-    _out2 = sm_calm_day.evaluate_calm_1h(_df2, _f2, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55))
-    assert len(_out2) == 1 and _out2[0]["setup"] == "CALM_QUIET24" and _out2[0]["is_calm"] is True and _out2[0].get("ml_source") == "SM-Calm-ML v1 Dual-XGB (JSON)", f"CALM_QUIET24 err: {_out2}"
+        # 2) CALM_QUIET24: close=2.10 (>2.08 Don24), тихий RVOL=1.15
+        _c2, _h2, _l2, _q2 = _close_base.copy(), _high_base.copy(), _low_base.copy(), _qv_base.copy()
+        _c2[-1], _l2[-1], _h2[-1], _q2[-1] = 2.10, 2.04, 2.11, 115000.0
+        _df2 = pd.DataFrame({"time_s": _ts_arr, "open": _c2 * 0.99, "high": _h2, "low": _l2, "close": _c2, "quote_vol": _q2})
+        _f2 = compute_1h_donchian_features(_df2, don_n=24)
+        _out2 = sm_calm_day.evaluate_calm_1h(_df2, _f2, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55))
+        assert len(_out2) == 1 and _out2[0]["setup"] == "CALM_QUIET24" and _out2[0]["is_calm"] is True and _out2[0].get("ml_source") == "SM-Calm-ML v1 Dual-XGB (JSON)", f"CALM_QUIET24 err: {_out2}"
 
-    # 3) Непересечение с базовым Don24 (RVOL=1.80 на пробое Don24 -> [])
-    _q3 = _q2.copy(); _q3[-1] = 180000.0
-    _df3 = pd.DataFrame({"time_s": _ts_arr, "open": _c2 * 0.99, "high": _h2, "low": _l2, "close": _c2, "quote_vol": _q3})
-    _f3 = compute_1h_donchian_features(_df3, don_n=24)
-    assert sm_calm_day.evaluate_calm_1h(_df3, _f3, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55)) == [], "Не должно дублировать базовый Don24!"
+        # 3) Непересечение с базовым Don24 (RVOL=1.80 на пробое Don24 -> [])
+        _q3 = _q2.copy(); _q3[-1] = 180000.0
+        _df3 = pd.DataFrame({"time_s": _ts_arr, "open": _c2 * 0.99, "high": _h2, "low": _l2, "close": _c2, "quote_vol": _q3})
+        _f3 = compute_1h_donchian_features(_df3, don_n=24)
+        assert sm_calm_day.evaluate_calm_1h(_df3, _f3, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55)) == [], "Не должно дублировать базовый Don24!"
 
-    # 4) Нет стека EMA200 (close < e200 -> [])
-    _c4 = np.linspace(3.00, 1.50, _n_bars); _h4 = _c4 * 1.005; _l4 = _c4 * 0.995; _c4[-1] = 1.55; _h4[-1] = 1.56
-    _df4 = pd.DataFrame({"time_s": _ts_arr, "open": _c4 * 0.99, "high": _h4, "low": _l4, "close": _c4, "quote_vol": _q1})
-    _f4 = compute_1h_donchian_features(_df4, don_n=24)
-    assert sm_calm_day.evaluate_calm_1h(_df4, _f4, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55)) == [], "Без полного стека EMA200 вход должен быть запрещён!"
-    print(f"  ✓ Calm-ML v1 (sm_1h_calm_xgb.json, 45 признаков, p_real={_p_real_calm*100:.1f}%) и sm_calm_day подтверждены!")
+        # 4) Нет стека EMA200 (close < e200 -> [])
+        _c4 = np.linspace(3.00, 1.50, _n_bars); _h4 = _c4 * 1.005; _l4 = _c4 * 0.995; _c4[-1] = 1.55; _h4[-1] = 1.56
+        _df4 = pd.DataFrame({"time_s": _ts_arr, "open": _c4 * 0.99, "high": _h4, "low": _l4, "close": _c4, "quote_vol": _q1})
+        _f4 = compute_1h_donchian_features(_df4, don_n=24)
+        assert sm_calm_day.evaluate_calm_1h(_df4, _f4, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55)) == [], "Без полного стека EMA200 вход должен быть запрещён!"
+        print(f"  ✓ SM_CALM_ENABLED=False по умолчанию; при включении Calm-ML v1 (45 признаков, p_real={_p_real_calm*100:.1f}%) работает корректно!")
+    finally:
+        config.SM_CALM_ENABLED = _old_calm_en
 
     # Mocked end-to-end тест BitgetFuturesExecutor.self_test_order_roundtrip (Cross Margin без holdSide, market без force, preset fallback -> tpsl -> SL update -> close)
     _orig_req = bitget_executor._request
@@ -484,8 +541,10 @@ async def run_suite():
     _place_ord_cnt = {"n": 0}
     _placed_sl_once = {"v": False}
 
-    async def _fake_bg_req(method, path, params=None, signed=False, retry=1):
+    async def _fake_bg_req(method, path, params=None, signed=False, retry=1, force_no_demo=False):
         _mock_calls.append((method, path, dict(params or {})))
+        if path == "/api/v2/mix/market/contracts":
+            return 200, {"code": "00000", "data": [{"symbol": "DOGEUSDT", "symbolStatus": "normal", "symbolType": "perpetual", "isRwa": "NO", "pricePlace": "4", "priceEndStep": "1", "sizeMultiplier": "1", "minTradeNum": "1", "minTradeUSDT": "5", "maxLever": "75"}]}
         if path == "/api/v2/mix/account/accounts":
             return 200, {"code": "00000", "data": [{"marginCoin": "USDT", "posMode": "hedge_mode", "usdtEquity": "20.0", "crossedMaxAvailable": "20.0"}]}
         if path == "/api/v2/mix/market/ticker":

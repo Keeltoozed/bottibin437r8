@@ -567,7 +567,7 @@ class BinanceClient:
                                 ):
                                     sym = s["symbol"]
                                     perps.add(sym)
-                                    if s.get("symbolType") == "innovation" or int(s.get("launchTime", 0) or 0) >= new_cutoff_ms:
+                                    if int(s.get("launchTime", 0) or 0) >= new_cutoff_ms:
                                         new_set.add(sym)
                             if len(perps) >= 100:
                                 self._valid_crypto_perps[m_name] = (now, perps)
@@ -676,7 +676,7 @@ class BinanceClient:
                 self.active_mirror_idx = saved_idx
         return None
 
-    async def fetch_top_tickers(self, min_vol_usdt: float = config.MIN_24H_VOLUME_USDT, limit: int = config.SCAN_TICKERS_LIMIT, allow_tradfi: bool = False) -> List[Dict[str, Any]]:
+    async def fetch_top_tickers(self, min_vol_usdt: float = config.MIN_24H_VOLUME_USDT, limit: int = config.SCAN_TICKERS_LIMIT, allow_tradfi: bool = False, ignore_24h_cap: bool = False) -> List[Dict[str, Any]]:
         """
         Формирует профессиональный радар Охотника за Ракетами (Structural Rocket Radar):
         1. Автоматически адаптирует порог объема при работе через Spot-зеркало (data-api.binance.vision на US сервере Render),
@@ -873,14 +873,14 @@ class BinanceClient:
         for item in top_movers[:max(40, int(limit * 0.18))]:
             if len(combined_dict) >= limit:
                 break
-            if abs(item["price_change_24h_pct"]) <= max_24h_cap:
+            if ignore_24h_cap or abs(item["price_change_24h_pct"]) <= max_24h_cap:
                 combined_dict[item["symbol"]] = item
 
         # Добор до полного limit (240+ самых живых пар): лидеры ликвидности и элита
         for item in by_volume:
             if len(combined_dict) >= limit:
                 break
-            if item["symbol"] not in combined_dict and abs(item["price_change_24h_pct"]) <= max_24h_cap * 1.15:
+            if item["symbol"] not in combined_dict and (ignore_24h_cap or abs(item["price_change_24h_pct"]) <= max_24h_cap * 1.15):
                 combined_dict[item["symbol"]] = item
 
         return list(combined_dict.values())[:limit]
