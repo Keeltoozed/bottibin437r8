@@ -323,6 +323,11 @@ async def run_suite():
     assert config.SM_TIMEFRAME == "1h" and config.SM_DON_N == 24 and config.SM_TRADE_24H is True
     assert config.SM_TP1_R == 4.0 and abs(config.SM_BE_TRIGGER_R - 1.0) < 1e-6 and abs(config.SM_SAFE_LOCK_R - 0.25) < 1e-6 and config.SM_TTL_HOURS == 0
     assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.080) < 1e-6
+    assert config.SM_ANTI_CHOP_ENABLED is True and abs(config.SM_ANTI_CHOP_RISK_MULT - 0.50) < 1e-6
+    assert config.SM_ANTI_CHOP_LOSS_STREAK == 2 and abs(config.SM_ANTI_CHOP_DD_PCT - 0.15) < 1e-6 and config.SM_ANTI_CHOP_RECOVER_WINS == 2
+    assert config.SM_ML_TIERED_RISK_ENABLED is True and abs(config.SM_ANTI_CHOP_MIN_RISK - 0.030) < 1e-6
+    assert abs(config.SM_ML_TIER_LOW_MAX - 0.25) < 1e-6 and abs(config.SM_ML_TIER_LOW_RISK - 0.040) < 1e-6
+    assert abs(config.SM_ML_TIER_HIGH_MIN - 0.30) < 1e-6 and abs(config.SM_ML_TIER_HIGH_RISK - 0.100) < 1e-6
     assert abs(config.SM_MAX_NOTIONAL_PCT - 4.0) < 1e-6
     assert config.SM_MAX_SLOTS == 10 and config.SM_MAX_SAME_SIDE == 6 and config.SM_MAX_PER_BAR == 2
     assert config.SM_UNIVERSE == 240 and config.SM_TOP_N == 240 and abs(config.SM_MIN_QV24 - 300000) < 1e-6
@@ -540,6 +545,10 @@ async def run_suite():
     _mock_calls = []
     _place_ord_cnt = {"n": 0}
     _placed_sl_once = {"v": False}
+    _reject_sl_trig = {"v": None}
+    _custom_plans = {"v": None}
+    _custom_all_pos = {"v": None}
+    _custom_hist = {"v": None}
 
     async def _fake_bg_req(method, path, params=None, signed=False, retry=1, force_no_demo=False):
         _mock_calls.append((method, path, dict(params or {})))
@@ -565,10 +574,14 @@ async def run_suite():
         if path == "/api/v2/mix/order/detail":
             return 200, {"code": "00000", "data": {"priceAvg": "0.1500", "baseVolume": "40"}}
         if path == "/api/v2/mix/order/orders-plan-pending":
+            if _custom_plans["v"] is not None:
+                return 200, {"code": "00000", "data": {"entrustedList": list(_custom_plans["v"])}}
             if _placed_sl_once["v"]:
-                return 200, {"code": "00000", "data": {"entrustedList": [{"orderId": "sl_plan_1", "planType": "pos_loss", "holdSide": "long"}]}}
+                return 200, {"code": "00000", "data": {"entrustedList": [{"orderId": "sl_plan_1", "planType": "pos_loss", "holdSide": "long", "triggerPrice": "0.1425"}]}}
             return 200, {"code": "00000", "data": {"entrustedList": []}}
         if path == "/api/v2/mix/order/place-tpsl-order":
+            if _reject_sl_trig["v"] is not None and str((params or {}).get("triggerPrice") or "") == str(_reject_sl_trig["v"]):
+                return 400, {"code": "40999", "msg": "mock reject new_sl"}
             if (params or {}).get("planType") in ("pos_loss", "loss_plan"):
                 _placed_sl_once["v"] = True
             return 200, {"code": "00000", "data": {"orderId": f"plan_{len(_mock_calls)}"}}
@@ -576,10 +589,12 @@ async def run_suite():
             return 200, {"code": "00000", "data": {}}
         if path == "/api/v2/mix/position/single-position":
             return 200, {"code": "00000", "data": [{"symbol": "DOGEUSDT", "holdSide": "long", "total": "40"}]}
+        if path == "/api/v2/mix/position/all-position":
+            return 200, {"code": "00000", "data": list(_custom_all_pos["v"] or [])}
         if path == "/api/v2/mix/order/close-positions":
             return 200, {"code": "00000", "data": {}}
         if path == "/api/v2/mix/position/history-position":
-            return 200, {"code": "00000", "data": {"list": [{"closeAvgPrice": "0.1501"}]}}
+            return 200, {"code": "00000", "data": {"list": list(_custom_hist["v"] if _custom_hist["v"] is not None else [{"closeAvgPrice": "0.1501"}])}}
         return 200, {"code": "00000", "data": {}}
 
     try:
@@ -601,7 +616,52 @@ async def run_suite():
         assert len(_ord_calls) == 2 and all("force" not in p and p.get("marginMode") == "crossed" and p.get("tradeSide") == "open" for p in _ord_calls)
         assert any(p.get("planType") == "pos_loss" for p in _tpsl_calls) and any(p.get("planType") == "pos_profit" for p in _tpsl_calls)
         assert len(_cls_calls) == 1
-        print("  ✓ Bitget Cross Margin Roundtrip (set-leverage без holdSide, market без force, фолбэк SL/TP, перенос SL, закрытие) подтверждён!")
+
+        # 1) Rollback защитного SL при отказе нового SL в update_exchange_sl_tp
+        _custom_plans["v"] = [{"orderId": "sl_prev", "planType": "pos_loss", "holdSide": "long", "triggerPrice": "0.1425"}]
+        _reject_sl_trig["v"] = "0.148"
+        _ok_rb = await bitget_executor.update_exchange_sl_tp("DOGEUSDT", "LONG", new_sl=0.148)
+        assert _ok_rb is False, "При отказе нового SL update_exchange_sl_tp должен вернуть False!"
+        _sl_restore_calls = [p for (_, pt, p) in _mock_calls if pt == "/api/v2/mix/order/place-tpsl-order" and p.get("planType") in ("pos_loss", "loss_plan")]
+        assert _sl_restore_calls and _sl_restore_calls[-1].get("triggerPrice") == "0.1425", f"Не восстановился прежний SL 0.1425: {_sl_restore_calls[-2:]}"
+        _reject_sl_trig["v"] = None
+
+        # 2) Авто-дотягивание $4.60 -> >=$5.05 в open_market_with_sl_tp
+        _ok_bmp, _err_bmp, _info_bmp = await bitget_executor.open_market_with_sl_tp("DOGEUSDT", "LONG", 4.60, 10, 0.14, 0.17)
+        assert _ok_bmp and (_info_bmp["qty"] * _info_bmp["fill_price"]) >= 5.05, f"Ожидалось дотягивание до >=$5.05: {_err_bmp} {_info_bmp}"
+
+        # 3) Фильтр устаревшего history-position + восстановление реального SL/TP при reconcile_positions
+        _custom_hist["v"] = [{"closeAvgPrice": "0.9999", "utime": str(int((time.time() - 7200) * 1000))}]
+        _px_fresh = await bitget_executor._fetch_last_exit_fill("DOGEUSDT", min_ts_ms=int((time.time() - 60) * 1000))
+        assert _px_fresh is not None and abs(_px_fresh - 0.1500) < 1e-6, f"Устаревшая запись закрытия не должна использоваться: {_px_fresh}"
+
+        _saved_pf_rec = (
+            portfolio.persist_enabled, dict(portfolio.open_positions), list(portfolio.trade_history),
+            portfolio.cash, portfolio.initial_balance, portfolio.peak_equity,
+            dict(portfolio.symbol_lockouts), portfolio.consecutive_losses, portfolio.daily_losses_count,
+        )
+        try:
+            portfolio.persist_enabled = False
+            portfolio.open_positions = {}
+            portfolio.trade_history = []
+            _custom_all_pos["v"] = [{"symbol": "DOGEUSDT", "holdSide": "long", "total": "40", "openPriceAvg": "0.1400", "leverage": "10", "marginSize": "0.56", "unrealizedPL": "0.40"}]
+            _custom_plans["v"] = [
+                {"orderId": "sl_real", "planType": "pos_loss", "holdSide": "long", "triggerPrice": "0.1420"},
+                {"orderId": "tp_real", "planType": "pos_profit", "holdSide": "long", "triggerPrice": "0.1800"},
+            ]
+            await bitget_executor.reconcile_positions(portfolio)
+            assert "DOGEUSDT" in portfolio.open_positions
+            _imp = portfolio.open_positions["DOGEUSDT"]
+            assert abs(_imp["wick_sl"] - 0.1420) < 1e-6 and abs(_imp["tp1"] - 0.1800) < 1e-6
+            assert _imp["breakeven_set"] is True and abs(_imp["risk_dist"] - 0.01) < 1e-6
+            assert portfolio.cash <= 20.0
+        finally:
+            (
+                portfolio.persist_enabled, portfolio.open_positions, portfolio.trade_history,
+                portfolio.cash, portfolio.initial_balance, portfolio.peak_equity,
+                portfolio.symbol_lockouts, portfolio.consecutive_losses, portfolio.daily_losses_count,
+            ) = _saved_pf_rec
+        print("  ✓ Bitget Cross Margin Roundtrip + защита от голого SL + auto-bump $5.05 + sync реальных SL/TP при рестарте подтверждены!")
     finally:
         bitget_executor._request = _orig_req
         (
@@ -609,6 +669,224 @@ async def run_suite():
             config.BITGET_API_KEY, config.BITGET_SECRET, config.BITGET_PASSPHRASE, config.BITGET_DEMO,
             bitget_executor.account_ready, bitget_executor.wallet_balance, bitget_executor.available_balance, bitget_executor.pos_mode,
         ) = _saved_cfg
+
+    # Проверка календаря PnL, агрегации зелёных/красных дней, часовых поясов и сохранения >100 сделок
+    import calendar as _cal_mod
+    from tracker import compute_daily_pnl_stats, portfolio as _pf_cal
+
+    _ts_kyiv_next = float(_cal_mod.timegm((2026, 12, 6, 23, 30, 0, 0, 0, 0)))  # 2026-12-07 01:30 Europe/Kyiv
+    _ts_day1 = float(_cal_mod.timegm((2026, 12, 4, 12, 0, 0, 0, 0)))
+    _ts_day2 = float(_cal_mod.timegm((2026, 12, 5, 15, 0, 0, 0, 0)))
+    _cal_trades = [
+        {"symbol": "AAAUSDT", "realized_pnl": 5.0, "closed_at_ts": _ts_day1, "closed_at": "2026-12-04 12:00:00"},
+        {"symbol": "BBBUSDT", "realized_pnl": -1.0, "closed_at_ts": _ts_day1 + 3600, "closed_at": "2026-12-04 13:00:00"},
+        {"symbol": "CCCUSDT", "realized_pnl": -3.0, "closed_at_ts": _ts_day2, "closed_at": "2026-12-05 15:00:00"},
+        {"symbol": "DDDUSDT", "realized_pnl": 0.0, "closed_at": "2026-12-06 10:00:00"},  # legacy без closed_at_ts -> flat
+        {"symbol": "EEEUSDT", "realized_pnl": 6.0, "closed_at_ts": _ts_kyiv_next, "closed_at": "2026-12-06 23:30:00"},
+    ]
+    _kyiv_st = compute_daily_pnl_stats(_cal_trades, initial_balance=20.0, tz_name="Europe/Kyiv")
+    _ks = _kyiv_st["summary"]
+    assert _ks["green_days"] == 2 and _ks["red_days"] == 1 and _ks["flat_days"] == 1 and _ks["total_days"] == 4, f"Unexpected Kyiv summary: {_ks}"
+    assert abs(_ks["total_pnl"] - 7.0) < 1e-6
+    assert abs(_kyiv_st["days_by_date"]["2026-12-04"]["pnl_pct"] - 20.0) < 1e-6
+    assert abs(_kyiv_st["days_by_date"]["2026-12-07"]["end_equity"] - 27.0) < 1e-6
+    assert _kyiv_st["days_by_date"]["2026-12-06"]["status"] == "flat"
+    assert _ks["best_day"] == {"date": "2026-12-07", "pnl_usd": 6.0}
+    assert _ks["worst_day"] == {"date": "2026-12-05", "pnl_usd": -3.0}
+    assert _ks["current_streak_type"] == "green" and _ks["current_streak_len"] == 1
+
+    _utc_st = compute_daily_pnl_stats(_cal_trades, initial_balance=20.0, tz_name="UTC")
+    assert "2026-12-06" in _utc_st["days_by_date"] and "2026-12-07" not in _utc_st["days_by_date"]
+    assert abs(_utc_st["days_by_date"]["2026-12-06"]["pnl_usd"] - 6.0) < 1e-6
+
+    _saved_hist_cal = _pf_cal.trade_history
+    try:
+        _pf_cal.trade_history = [{"symbol": f"T{i}USDT", "realized_pnl": 0.5, "closed_at": "2026-12-07 10:00:00"} for i in range(150)]
+        _exp_cal = _pf_cal.export_state_dict()
+        assert len(_exp_cal["trade_history"]) == 150, f"Ожидалось 150 сделок в экспорте, получено {len(_exp_cal['trade_history'])}"
+    finally:
+        _pf_cal.trade_history = _saved_hist_cal
+    print("  ✓ Календарь PnL (зелёные/красные дни, Europe/Kyiv vs UTC, legacy closed_at, история >100 сделок) подтверждён!")
+
+    # Проверка двустороннего Anti-Chop риска (8.0% ⇄ 4.0%: падение при пиле и возврат при восстановлении)
+    from tracker import compute_anti_chop_state
+    _saved_ac_cfg = (
+        config.SM_ANTI_CHOP_ENABLED, config.SM_RISK_PCT, config.SM_ANTI_CHOP_RISK_MULT,
+        config.SM_ANTI_CHOP_LOSS_STREAK, config.SM_ANTI_CHOP_DD_PCT, config.SM_ANTI_CHOP_RECOVER_WINS,
+    )
+    _saved_ac_pf = (_pf_cal.cash, _pf_cal.peak_equity, list(_pf_cal.trade_history), len(_pf_cal.open_positions))
+    try:
+        config.SM_ANTI_CHOP_ENABLED = True
+        config.SM_RISK_PCT = 0.080
+        config.SM_ANTI_CHOP_RISK_MULT = 0.50
+        config.SM_ANTI_CHOP_LOSS_STREAK = 2
+        config.SM_ANTI_CHOP_DD_PCT = 0.15
+        config.SM_ANTI_CHOP_RECOVER_WINS = 2
+
+        st_0 = compute_anti_chop_state([], 20.0, 20.0)
+        assert st_0["active"] is False and abs(st_0["risk_pct"] - 0.080) < 1e-6
+
+        st_1l = compute_anti_chop_state([{"realized_pnl": -1.5}], 18.5, 20.0)
+        assert st_1l["active"] is False and abs(st_1l["risk_pct"] - 0.080) < 1e-6
+
+        st_2l = compute_anti_chop_state([{"realized_pnl": -1.4}, {"realized_pnl": -1.3}], 17.3, 20.0)
+        assert st_2l["active"] is True and abs(st_2l["risk_pct"] - 0.040) < 1e-6
+
+        # После 2L (DD < 15%) первый же плюс сразу возвращает риск обратно на 8.0%
+        st_rec1 = compute_anti_chop_state(
+            [{"realized_pnl": -1.4}, {"realized_pnl": -1.3}, {"realized_pnl": 1.2}], 18.5, 20.0
+        )
+        assert st_rec1["active"] is False and abs(st_rec1["risk_pct"] - 0.080) < 1e-6
+
+        # При просадке >= 15% даже после 1 плюса остаётся 4.0%, но 2 плюса подряд переключают обратно на 8.0%
+        st_dd_1w = compute_anti_chop_state([{"realized_pnl": -5.0}, {"realized_pnl": 0.5}], 15.0, 20.0)
+        assert st_dd_1w["active"] is True and abs(st_dd_1w["risk_pct"] - 0.040) < 1e-6
+
+        st_dd_2w = compute_anti_chop_state(
+            [{"realized_pnl": -5.0}, {"realized_pnl": 0.5}, {"realized_pnl": 0.6}], 16.1, 20.0
+        )
+        assert st_dd_2w["active"] is False and abs(st_dd_2w["risk_pct"] - 0.080) < 1e-6
+
+        # Если после возврата на 8% при DD >= 15% снова случается минус — возвращается защита 4%, а при выходе DD < 15% снова 8%
+        st_dd_back = compute_anti_chop_state(
+            [{"realized_pnl": -5.0}, {"realized_pnl": 0.5}, {"realized_pnl": 0.6}, {"realized_pnl": -0.8}], 15.3, 20.0
+        )
+        assert st_dd_back["active"] is True and abs(st_dd_back["risk_pct"] - 0.040) < 1e-6
+
+        st_dd_healed = compute_anti_chop_state(
+            [{"realized_pnl": -5.0}, {"realized_pnl": 0.5}, {"realized_pnl": 0.6}, {"realized_pnl": -0.8}, {"realized_pnl": 2.7}], 18.0, 20.0
+        )
+        assert st_dd_healed["active"] is False and abs(st_dd_healed["risk_pct"] - 0.080) < 1e-6
+
+        _pf_cal.trade_history = [{"realized_pnl": -1.5}, {"realized_pnl": -1.5}]
+        _pf_cal.cash = 17.0
+        _pf_cal.peak_equity = 20.0
+        _pf_st = _pf_cal.get_anti_chop_state()
+        assert _pf_st["active"] is True and abs(_pf_st["risk_pct"] - 0.040) < 1e-6
+
+        config.SM_ANTI_CHOP_ENABLED = False
+        _pf_off = _pf_cal.get_anti_chop_state()
+        assert _pf_off["active"] is False and abs(_pf_off["risk_pct"] - 0.080) < 1e-6
+
+        # Проверка Умного ML-риска (4%/8%/10% ⇄ 3%/4%/5% при Anti-Chop и возврате)
+        from tracker import compute_smart_ml_risk
+        config.SM_ANTI_CHOP_ENABLED = True
+        _saved_tiered = config.SM_ML_TIERED_RISK_ENABLED
+        try:
+            config.SM_ML_TIERED_RISK_ENABLED = True
+            r_low = compute_smart_ml_risk(0.229, st_0)
+            r_mid = compute_smart_ml_risk(0.266, st_0)
+            r_hi = compute_smart_ml_risk(0.320, st_0)
+            assert abs(r_low["risk_pct"] - 0.040) < 1e-6 and r_low["tier_tag"] == "ML22-25%"
+            assert abs(r_mid["risk_pct"] - 0.080) < 1e-6 and r_mid["tier_tag"] == "ML25-30%"
+            assert abs(r_hi["risk_pct"] - 0.100) < 1e-6 and "ML>=30%" in r_hi["tier_tag"]
+
+            c_low = compute_smart_ml_risk(0.229, st_2l)
+            c_mid = compute_smart_ml_risk(0.266, st_2l)
+            c_hi = compute_smart_ml_risk(0.320, st_2l)
+            assert abs(c_low["risk_pct"] - 0.030) < 1e-6
+            assert abs(c_mid["risk_pct"] - 0.040) < 1e-6
+            assert abs(c_hi["risk_pct"] - 0.050) < 1e-6
+
+            rec_mid = compute_smart_ml_risk(0.266, st_dd_2w)
+            rec_hi = compute_smart_ml_risk(0.320, st_dd_2w)
+            assert abs(rec_mid["risk_pct"] - 0.080) < 1e-6 and abs(rec_hi["risk_pct"] - 0.100) < 1e-6
+
+            config.SM_ML_TIERED_RISK_ENABLED = False
+            assert abs(compute_smart_ml_risk(0.229, st_0)["risk_pct"] - 0.080) < 1e-6
+            assert abs(compute_smart_ml_risk(0.229, st_2l)["risk_pct"] - 0.040) < 1e-6
+        finally:
+            config.SM_ML_TIERED_RISK_ENABLED = _saved_tiered
+    finally:
+        (
+            config.SM_ANTI_CHOP_ENABLED, config.SM_RISK_PCT, config.SM_ANTI_CHOP_RISK_MULT,
+            config.SM_ANTI_CHOP_LOSS_STREAK, config.SM_ANTI_CHOP_DD_PCT, config.SM_ANTI_CHOP_RECOVER_WINS,
+        ) = _saved_ac_cfg
+        _pf_cal.cash, _pf_cal.peak_equity, _pf_cal.trade_history, _ = _saved_ac_pf
+    print("  ✓ Двусторонний Anti-Chop (8.0% ⇄ 4.0% и автоматический возврат в 8.0%) подтверждён!")
+
+    # Проверка sticky Bitget 429 retry (без мгновенного сброса на OKX) и авто-восстановления скорости сканера
+    class _FakeResp:
+        def __init__(self, status, payload, headers=None):
+            self.status = status
+            self._payload = payload
+            self.headers = headers or {}
+        async def json(self):
+            return self._payload
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class _FakeSession:
+        def __init__(self, responses):
+            self._responses = list(responses)
+            self.urls = []
+        def get(self, url, params=None):
+            self.urls.append(url)
+            return self._responses.pop(0)
+
+    _orig_get_session = binance_client.get_session
+    _saved_bc = (
+        binance_client.preferred_mirror_name,
+        dict(binance_client._mirror_min_interval),
+        dict(binance_client._mirror_ok_streak),
+        dict(binance_client._mirror_cooldowns),
+        dict(binance_client._mirror_ban_type),
+        binance_client.active_mirror_idx,
+    )
+    try:
+        bg_i = next(i for i, m in enumerate(binance_client.mirrors) if m["name"] == "bitget")
+        okx_i = next(i for i, m in enumerate(binance_client.mirrors) if m["name"] == "okx")
+        binance_client._mirror_cooldowns.clear()
+        binance_client._mirror_ban_type.clear()
+        binance_client.preferred_mirror_name = "bitget"
+        binance_client.active_mirror_idx = bg_i
+        binance_client._mirror_min_interval["bitget"] = binance_client._mirror_base_interval["bitget"]
+        binance_client._mirror_ok_streak.clear()
+
+        ok_bg = {"code": "00000", "data": [{"lastPr": "100.0", "bidPr": "99.9", "askPr": "100.1"}]}
+        fs1 = _FakeSession([_FakeResp(429, {}), _FakeResp(429, {}), _FakeResp(200, ok_bg)])
+        async def _fake_sess_1():
+            return fs1
+        binance_client.get_session = _fake_sess_1
+        res1 = await binance_client._request_with_fallback("price", {"symbol": "BTCUSDT"})
+        assert res1 and float(res1["price"]) > 0
+        assert binance_client.active_mirror_name == "bitget", f"После 2x 429 должен остаться Bitget, получено {binance_client.active_mirror_name}"
+        assert all("bitget.com" in u for u in fs1.urls) and len(fs1.urls) == 3
+        assert binance_client._mirror_min_interval["bitget"] <= 0.35
+
+        # 10 успешных запросов плавно возвращают скорость сканера обратно вниз к базовой
+        slowed_gap = binance_client._mirror_min_interval["bitget"]
+        fs2 = _FakeSession([_FakeResp(200, ok_bg) for _ in range(10)])
+        async def _fake_sess_2():
+            return fs2
+        binance_client.get_session = _fake_sess_2
+        for _ in range(10):
+            await binance_client._request_with_fallback("price", {"symbol": "BTCUSDT"})
+        assert binance_client._mirror_min_interval["bitget"] < slowed_gap, "После 10 успешных запросов интервал должен восстановиться!"
+
+        # После 3 подряд 429 на Bitget (при недоступных fapi/bybit) должен корректно сработать резерв (OKX)
+        binance_client._mirror_cooldowns[0] = time.time() + 60.0
+        binance_client._mirror_cooldowns[1] = time.time() + 60.0
+        ok_okx = {"code": "0", "data": [{"last": "100.0", "bidPx": "99.9", "askPx": "100.1"}]}
+        fs3 = _FakeSession([_FakeResp(429, {}), _FakeResp(429, {}), _FakeResp(429, {}), _FakeResp(200, ok_okx)])
+        async def _fake_sess_3():
+            return fs3
+        binance_client.get_session = _fake_sess_3
+        res3 = await binance_client._request_with_fallback("price", {"symbol": "BTCUSDT"})
+        assert res3 and binance_client.active_mirror_idx == okx_i
+    finally:
+        binance_client.get_session = _orig_get_session
+        (
+            binance_client.preferred_mirror_name,
+            binance_client._mirror_min_interval,
+            binance_client._mirror_ok_streak,
+            binance_client._mirror_cooldowns,
+            binance_client._mirror_ban_type,
+            binance_client.active_mirror_idx,
+        ) = _saved_bc
+    print("  ✓ Sticky Bitget 429-retry (без ложного ухода на OKX) и авто-восстановление скорости подтверждены!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

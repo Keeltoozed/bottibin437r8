@@ -1,13 +1,295 @@
 import os
 import json
+import math
+import re
 import time
 import threading
+from datetime import datetime, timezone, timedelta
 import requests
 from typing import Dict, List, Any, Optional, Tuple
 import config
 from obsidian_vault import obsidian_vault
 
+try:
+    from zoneinfo import ZoneInfo
+except Exception:
+    ZoneInfo = None
+
 PORTFOLIO_FILE = "portfolio.json"
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def resolve_pnl_timezone(tz_name: str = "Europe/Kyiv", fallback_utc_offset: float = 2.0):
+    """Возвращает объект tzinfo для группировки сделок по календарным дням."""
+    if str(tz_name or "").strip().upper() == "UTC":
+        return timezone.utc
+    if ZoneInfo is not None and tz_name:
+        try:
+            return ZoneInfo(tz_name)
+        except Exception:
+            pass
+    return timezone(timedelta(hours=float(fallback_utc_offset)))
+
+
+def compute_daily_pnl_stats(
+    trade_history: List[Dict[str, Any]],
+    initial_balance: float = 20.0,
+    tz_name: str = "Europe/Kyiv",
+    fallback_utc_offset: float = 2.0,
+) -> Dict[str, Any]:
+    """Группирует закрытые сделки по календарным дням (зелёные/красные дни, % к балансу, винрейт, серии)."""
+    tz = resolve_pnl_timezone(tz_name=tz_name, fallback_utc_offset=fallback_utc_offset)
+    grouped: Dict[str, Dict[str, Any]] = {}
+
+    for tr in trade_history or []:
+        if not isinstance(tr, dict):
+            continue
+        date_key: Optional[str] = None
+        ts_raw = tr.get("closed_at_ts")
+        if ts_raw is not None:
+            try:
+                ts_val = float(ts_raw)
+                if math.isfinite(ts_val) and ts_val > 0:
+                    date_key = datetime.fromtimestamp(ts_val, tz).strftime("%Y-%m-%d")
+            except (TypeError, ValueError, OverflowError, OSError):
+                date_key = None
+        if not date_key:
+            closed_s = str(tr.get("closed_at") or "").strip()[:10]
+            if _DATE_RE.match(closed_s):
+                date_key = closed_s
+        if not date_key:
+            continue
+
+        try:
+            pnl = float(tr.get("realized_pnl", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            pnl = 0.0
+        if not math.isfinite(pnl):
+            pnl = 0.0
+        sym = str(tr.get("symbol") or "N/A")
+
+        bucket = grouped.get(date_key)
+        if bucket is None:
+            bucket = {
+                "raw_pnl": 0.0,
+                "trades": 0,
+                "wins": 0,
+                "losses": 0,
+                "flat": 0,
+                "best_trade": (sym, pnl),
+                "worst_trade": (sym, pnl),
+                "trade_items": [],
+            }
+            grouped[date_key] = bucket
+
+        bucket["raw_pnl"] += pnl
+        bucket["trades"] += 1
+        if pnl > 0:
+            bucket["wins"] += 1
+        elif pnl < 0:
+            bucket["losses"] += 1
+        else:
+            bucket["flat"] += 1
+        if pnl > bucket["best_trade"][1]:
+            bucket["best_trade"] = (sym, pnl)
+        if pnl < bucket["worst_trade"][1]:
+            bucket["worst_trade"] = (sym, pnl)
+        bucket["trade_items"].append(tr)
+
+    running_eq = float(initial_balance if initial_balance and initial_balance > 0 else 20.0)
+    days: List[Dict[str, Any]] = []
+    days_by_date: Dict[str, Dict[str, Any]] = {}
+
+    for date_key in sorted(grouped.keys()):
+        b = grouped[date_key]
+        raw_pnl = b["raw_pnl"]
+        start_equity = round(running_eq, 2)
+        pnl_usd = round(raw_pnl, 2)
+        pnl_pct = round((pnl_usd / max(running_eq, 1.0)) * 100.0, 2)
+        running_eq = max(0.0, running_eq + raw_pnl)
+        end_equity = round(running_eq, 2)
+        status = "green" if pnl_usd > 0 else ("red" if pnl_usd < 0 else "flat")
+        trades = b["trades"]
+        win_rate = round((b["wins"] / trades) * 100.0, 1) if trades > 0 else 0.0
+
+        day_obj = {
+            "date": date_key,
+            "month": date_key[:7],
+            "pnl_usd": pnl_usd,
+            "pnl_pct": pnl_pct,
+            "trades": trades,
+            "wins": b["wins"],
+            "losses": b["losses"],
+            "flat": b["flat"],
+            "win_rate": win_rate,
+            "start_equity": start_equity,
+            "end_equity": end_equity,
+            "status": status,
+            "best_trade": (b["best_trade"][0], round(b["best_trade"][1], 2)),
+            "worst_trade": (b["worst_trade"][0], round(b["worst_trade"][1], 2)),
+            "trade_items": b["trade_items"],
+        }
+        days.append(day_obj)
+        days_by_date[date_key] = day_obj
+
+    green_days = sum(1 for d in days if d["status"] == "green")
+    red_days = sum(1 for d in days if d["status"] == "red")
+    flat_days = sum(1 for d in days if d["status"] == "flat")
+    decided_days = green_days + red_days
+    day_win_rate = round((green_days / decided_days) * 100.0, 1) if decided_days > 0 else 0.0
+    total_pnl = round(sum(d["pnl_usd"] for d in days), 2)
+
+    best_day_obj = max(days, key=lambda d: d["pnl_usd"]) if days else None
+    worst_day_obj = min(days, key=lambda d: d["pnl_usd"]) if days else None
+    best_day = {"date": best_day_obj["date"], "pnl_usd": best_day_obj["pnl_usd"]} if best_day_obj else None
+    worst_day = {"date": worst_day_obj["date"], "pnl_usd": worst_day_obj["pnl_usd"]} if worst_day_obj else None
+
+    non_flat = [d for d in days if d["status"] in ("green", "red")]
+    if non_flat:
+        streak_type: Optional[str] = non_flat[-1]["status"]
+        streak_len = 0
+        for d in reversed(non_flat):
+            if d["status"] == streak_type:
+                streak_len += 1
+            else:
+                break
+    else:
+        streak_type = "flat" if days else None
+        streak_len = len(days) if days else 0
+
+    return {
+        "days": days,
+        "days_by_date": days_by_date,
+        "months": sorted({d["month"] for d in days}, reverse=True),
+        "summary": {
+            "green_days": green_days,
+            "red_days": red_days,
+            "flat_days": flat_days,
+            "total_days": len(days),
+            "day_win_rate": day_win_rate,
+            "total_pnl": total_pnl,
+            "best_day": best_day,
+            "worst_day": worst_day,
+            "current_streak_type": streak_type,
+            "current_streak_len": streak_len,
+        },
+    }
+
+
+def compute_anti_chop_state(
+    trade_history: List[Dict[str, Any]],
+    equity: float,
+    peak_equity: float,
+) -> Dict[str, Any]:
+    """Двусторонний адаптивный риск Anti-Chop (8.0% ⇄ 4.0%) без зависимости от рестартов."""
+    base_risk = float(getattr(config, "SM_RISK_PCT", 0.080))
+    enabled = bool(getattr(config, "SM_ANTI_CHOP_ENABLED", True))
+    mult = float(getattr(config, "SM_ANTI_CHOP_RISK_MULT", 0.50))
+    loss_thr = max(1, int(getattr(config, "SM_ANTI_CHOP_LOSS_STREAK", 2)))
+    dd_thr = float(getattr(config, "SM_ANTI_CHOP_DD_PCT", 0.15))
+    recover_wins = max(1, int(getattr(config, "SM_ANTI_CHOP_RECOVER_WINS", 2)))
+
+    consec_losses = 0
+    consec_wins = 0
+    streak_dir = 0
+    for tr in reversed(trade_history or []):
+        if not isinstance(tr, dict):
+            continue
+        try:
+            pnl = float(tr.get("realized_pnl", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(pnl) or pnl == 0.0:
+            continue
+        if streak_dir == 0:
+            streak_dir = 1 if pnl > 0.0 else -1
+        if streak_dir < 0:
+            if pnl < 0.0:
+                consec_losses += 1
+            else:
+                break
+        else:
+            if pnl > 0.0:
+                consec_wins += 1
+            else:
+                break
+
+    eq = max(0.0, float(equity or 0.0))
+    peak = max(float(peak_equity or 0.0), eq)
+    dd_pct = ((peak - eq) / peak) if peak > 0 else 0.0
+
+    active = False
+    reason = "норма"
+    if enabled:
+        if consec_losses >= loss_thr:
+            active = True
+            reason = f"{consec_losses} стопа подряд"
+        elif dd_pct >= dd_thr and consec_wins < recover_wins:
+            active = True
+            reason = f"DD {dd_pct * 100:.1f}%"
+        elif dd_pct >= dd_thr and consec_wins >= recover_wins:
+            active = False
+            reason = f"возврат ({consec_wins}W подряд)"
+
+    risk_pct = round(base_risk * mult, 6) if active else base_risk
+    return {
+        "enabled": enabled,
+        "active": active,
+        "risk_pct": risk_pct,
+        "base_risk_pct": base_risk,
+        "consec_losses": consec_losses,
+        "consec_wins": consec_wins,
+        "dd_pct": dd_pct,
+        "reason": reason,
+    }
+
+
+def compute_smart_ml_risk(
+    ml_prob: Optional[float],
+    anti_chop_state: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Умный ML-сайзинг: 4%/8%/10% в обычном режиме ⇄ 3%/4%/5% при активном Anti-Chop."""
+    base_risk = float(anti_chop_state.get("base_risk_pct", getattr(config, "SM_RISK_PCT", 0.080)))
+    tiered_on = bool(getattr(config, "SM_ML_TIERED_RISK_ENABLED", True))
+    low_max = float(getattr(config, "SM_ML_TIER_LOW_MAX", 0.25))
+    low_risk = float(getattr(config, "SM_ML_TIER_LOW_RISK", 0.040))
+    high_min = float(getattr(config, "SM_ML_TIER_HIGH_MIN", 0.30))
+    high_risk = float(getattr(config, "SM_ML_TIER_HIGH_RISK", 0.100))
+    ac_mult = float(getattr(config, "SM_ANTI_CHOP_RISK_MULT", 0.50))
+    ac_floor = float(getattr(config, "SM_ANTI_CHOP_MIN_RISK", 0.030))
+
+    p_val: Optional[float] = None
+    if tiered_on and ml_prob is not None:
+        try:
+            cand = float(ml_prob)
+            if math.isfinite(cand):
+                p_val = cand
+        except (TypeError, ValueError):
+            p_val = None
+
+    if p_val is not None:
+        if p_val < low_max:
+            tier_base_risk = low_risk
+            tier_tag = "ML22-25%"
+        elif p_val >= high_min:
+            tier_base_risk = high_risk
+            tier_tag = "🚀ML>=30%"
+        else:
+            tier_base_risk = base_risk
+            tier_tag = "ML25-30%"
+    else:
+        tier_base_risk = base_risk
+        tier_tag = ""
+
+    ac_active = bool(anti_chop_state.get("active", False))
+    eff_risk = round(max(ac_floor, tier_base_risk * ac_mult), 6) if ac_active else round(tier_base_risk, 6)
+    return {
+        "risk_pct": eff_risk,
+        "tier_base_risk": round(tier_base_risk, 6),
+        "tier_tag": tier_tag,
+        "anti_chop_active": ac_active,
+        "anti_chop_reason": str(anti_chop_state.get("reason", "")),
+    }
 
 class PortfolioTracker:
     """
@@ -59,7 +341,7 @@ class PortfolioTracker:
             "initial_balance": self.initial_balance,
             "current_leverage": self.current_leverage,
             "open_positions": self.open_positions,
-            "trade_history": self.trade_history[-100:],
+            "trade_history": self.trade_history[-2000:],
             "funnel_stats": self.funnel_stats,
             "recent_evaluations": self.recent_evaluations[-30:],
             "shadow_trades": self.shadow_trades[-50:],
@@ -636,6 +918,22 @@ class PortfolioTracker:
             "flat": flat,
             "accuracy": acc
         }
+
+    def get_daily_pnl_stats(self, tz_name: str = "Europe/Kyiv", fallback_utc_offset: float = 2.0) -> Dict[str, Any]:
+        """Агрегированная статистика закрытых сделок по дням для календаря и таблицы доходности."""
+        return compute_daily_pnl_stats(
+            self.trade_history,
+            self.initial_balance,
+            tz_name=tz_name,
+            fallback_utc_offset=fallback_utc_offset,
+        )
+
+    def get_anti_chop_state(self) -> Dict[str, Any]:
+        """Рассчитывает текущее состояние двустороннего Anti-Chop риска (8.0% ⇄ 4.0%)."""
+        summary = self.get_portfolio_summary()
+        eq = float(summary.get("equity", self.cash))
+        peak = max(float(getattr(self, "peak_equity", eq) or eq), eq)
+        return compute_anti_chop_state(self.trade_history, eq, peak)
 
     def get_portfolio_summary(self) -> Dict[str, Any]:
         """Возвращает агрегированную сводку (с честным учетом залоговой маржи в Equity!)."""

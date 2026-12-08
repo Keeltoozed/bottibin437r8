@@ -425,6 +425,17 @@ SM_LEVERAGE = int(os.getenv("SM_LEVERAGE_V6", "50"))                       # 50x
 # Агрессивный режим разгона депозита: 8.0% риска на полный стоп, потолок 4.0x депозита (50x Cross).
 # 1 тейк 4R = +32% к депо, ранер 7R = +56%, но в боковике риск слива до ~50%/мес — выводите профит!
 SM_RISK_PCT = float(os.getenv("SM_RISK_PCT_V7", "0.080"))                  # 8.0% депозита риска на 1 полный SL
+SM_ANTI_CHOP_ENABLED = os.getenv("SM_ANTI_CHOP_ENABLED_V8", "true").lower() == "true"
+SM_ANTI_CHOP_RISK_MULT = float(os.getenv("SM_ANTI_CHOP_RISK_MULT_V8", "0.50"))        # 8.0% -> 4.0% в защите от пилы
+SM_ANTI_CHOP_LOSS_STREAK = int(os.getenv("SM_ANTI_CHOP_LOSS_STREAK_V8", "2"))         # >= 2 убыточных сделок подряд -> 4.0%
+SM_ANTI_CHOP_DD_PCT = float(os.getenv("SM_ANTI_CHOP_DD_PCT_V8", "0.15"))              # просадка >= 15% от пика -> 4.0%
+SM_ANTI_CHOP_RECOVER_WINS = int(os.getenv("SM_ANTI_CHOP_RECOVER_WINS_V8", "2"))       # 2 плюса подряд возвращают риск даже при DD >= 15%
+SM_ANTI_CHOP_MIN_RISK = float(os.getenv("SM_ANTI_CHOP_MIN_RISK_V9", "0.030"))          # пол 3.0% в Anti-Chop (выше мин. ордера Bitget $5.05 при $20)
+SM_ML_TIERED_RISK_ENABLED = os.getenv("SM_ML_TIERED_RISK_ENABLED_V9", "true").lower() == "true"
+SM_ML_TIER_LOW_MAX = float(os.getenv("SM_ML_TIER_LOW_MAX_V9", "0.25"))                 # ML 22..25% -> 4.0% (не пропускаем ракеты вроде BLESS, но страхуемся)
+SM_ML_TIER_LOW_RISK = float(os.getenv("SM_ML_TIER_LOW_RISK_V9", "0.040"))
+SM_ML_TIER_HIGH_MIN = float(os.getenv("SM_ML_TIER_HIGH_MIN_V9", "0.30"))               # ML >= 30% -> 10.0% (выжимаем максимум с элитных сетапов)
+SM_ML_TIER_HIGH_RISK = float(os.getenv("SM_ML_TIER_HIGH_RISK_V9", "0.100"))
 SM_NOTIONAL_PCT = float(os.getenv("SM_NOTIONAL_PCT_V6", "0.50"))           # совместимость
 SM_MAX_NOTIONAL_PCT = float(os.getenv("SM_MAX_NOTIONAL_PCT_V7", "4.00"))   # потолок нотионала на 1 сделку (4.0x депозита)
 SM_NOTIONAL_USDT = float(os.getenv("SM_NOTIONAL_USDT_V6", "0"))            # 0 = риск-нормализованный сайзинг
@@ -441,7 +452,7 @@ SM_DON_N = int(os.getenv("SM_DON_N_V7", "24"))                             # п�
 SM_DON_MIN_RVOL = float(os.getenv("SM_DON_MIN_RVOL_V6", "1.5"))            # всплеск объёма >= 1.5x от средней за 20ч
 SM_DON_MIN_CLV = float(os.getenv("SM_DON_MIN_CLV_V6", "0.55"))             # плотное закрытие свечи >= 0.55
 SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot #1: 3-летний Dual-XGBoost JSON на 38 признаках
-SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB", "0.22"))          # порог вероятности TP 4.0R (отсекает ложные пробои)
+SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB_V9", "0.22"))          # порог входа 22% (слабая зона 22-25% идёт с половинным риском 4%)
 SM_ML_V7_MODEL_PATH = os.getenv("SM_ML_V7_MODEL_PATH_JSON", "models/sm_1h_v7_xgb.json")
 
 # Bot #2: Exit-ML v7 (Triple-XGBoost JSON: Loss-Cut + Peak-Reg Exit-Now-vs-Hold + P(4R)):

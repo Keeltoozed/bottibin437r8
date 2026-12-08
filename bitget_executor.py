@@ -443,6 +443,25 @@ class BitgetFuturesExecutor:
         )
         return True, self.last_status_msg
 
+    async def refresh_account_balance(self) -> bool:
+        """Обновляет wallet_balance, available_balance и pos_mode напрямую с Bitget Futures."""
+        if not self.is_live_mode():
+            return False
+        st_a, d_a = await self._request("GET", "/api/v2/mix/account/accounts", {"productType": self.product_type()}, signed=True)
+        if st_a == 200 and isinstance(d_a, dict) and str(d_a.get("code")) == "00000":
+            rows = d_a.get("data") or []
+            acct = next((x for x in rows if str(x.get("marginCoin", "")).upper() == "USDT"), rows[0] if rows else {})
+            if isinstance(acct, dict) and acct:
+                self.pos_mode = str(acct.get("posMode") or self.pos_mode)
+                try:
+                    self.wallet_balance = float(acct.get("usdtEquity") or acct.get("accountEquity") or 0.0)
+                    self.available_balance = float(acct.get("crossedMaxAvailable") or acct.get("available") or 0.0)
+                    self.can_trade = self.wallet_balance > 0.0
+                    self.account_ready = self.can_trade
+                except (TypeError, ValueError):
+                    pass
+        return self.account_ready
+
     async def fetch_price(self, symbol: str) -> Optional[float]:
         st, d = await self._request(
             "GET", "/api/v2/mix/market/ticker",
@@ -657,19 +676,32 @@ class BitgetFuturesExecutor:
                 return False, f"нет котировки Bitget для {symbol}", {}
 
             min_not = max(float(sp.get("min_notional", 5.0)), 5.05)
+            min_qty = float(sp.get("min_qty", 0.0))
+            min_order_notional = max(min_not, min_qty * ref_px)
+            max_lev = self.get_max_leverage(symbol, default=20)
+            eff_req_lev = max(1, min(int(req_leverage), max_lev))
             eff_notional = max(float(notional_usdt), 0.0)
-            if eff_notional < min_not:
-                return False, f"объём ${eff_notional:.2f} < мин. Bitget ${min_not:.2f}", {}
+            if eff_notional < min_order_notional:
+                if min_order_notional <= eff_notional * 1.25 and (
+                    self.available_balance <= 0 or (min_order_notional / eff_req_lev) <= self.available_balance * 0.95
+                ):
+                    eff_notional = min_order_notional
+                else:
+                    return False, f"объём ${eff_notional:.2f} < мин. Bitget ${min_order_notional:.2f}", {}
 
             raw_qty = eff_notional / ref_px
             qty, qty_str = self.format_qty(symbol, raw_qty)
-            if qty < sp["min_qty"] or qty * ref_px < min_not:
+            if qty < min_qty or qty * ref_px < min_not:
                 step_f = float(sp["step"])
-                bumped_qty, bumped_str = self.format_qty(symbol, qty + step_f * 1.01)
-                if bumped_qty > 0 and bumped_qty * ref_px >= min_not and bumped_qty * ref_px <= eff_notional * 1.25:
+                bumped_qty, bumped_str = self.format_qty(symbol, max(qty + step_f * 1.01, min_qty))
+                if (
+                    bumped_qty >= min_qty
+                    and bumped_qty * ref_px >= min_not
+                    and bumped_qty * ref_px <= max(eff_notional, min_order_notional) * 1.25
+                ):
                     qty, qty_str = bumped_qty, bumped_str
                 else:
-                    return False, f"qty {qty_str} (${qty*ref_px:.2f}) < minTradeUSDT ${min_not:.2f}", {}
+                    return False, f"qty {qty_str} (${qty*ref_px:.2f}) < minTradeUSDT ${min_order_notional:.2f}", {}
 
             ok_m, eff_lev, m_err = await self._ensure_cross_and_leverage(symbol, side, req_leverage)
             if not ok_m:
@@ -770,6 +802,40 @@ class BitgetFuturesExecutor:
                 "tp_algo_id": tp_id,
             }
 
+    @staticmethod
+    def _extract_plan_prices(plans: List[Dict[str, Any]], hold_side_filter: Optional[str] = None) -> Tuple[float, float]:
+        """Извлекает активные триггеры SL и TP из списка отложенных план-ордеров Bitget."""
+        sl_px, tp_px = 0.0, 0.0
+        want_hs = hold_side_filter.lower() if hold_side_filter else None
+        for pl in plans or []:
+            hs = str(pl.get("holdSide") or "").lower()
+            if want_hs and hs and hs != want_hs:
+                continue
+            pt = str(pl.get("planType") or "")
+            try:
+                trig = float(pl.get("triggerPrice") or 0.0)
+            except (TypeError, ValueError):
+                trig = 0.0
+            if pt in ("pos_loss", "loss_plan") and trig > 0 and sl_px <= 0:
+                sl_px = trig
+            elif pt in ("pos_profit", "profit_plan") and trig > 0 and tp_px <= 0:
+                tp_px = trig
+            if sl_px <= 0:
+                try:
+                    sl_alt = float(pl.get("stopLossTriggerPrice") or 0.0)
+                    if sl_alt > 0:
+                        sl_px = sl_alt
+                except (TypeError, ValueError):
+                    pass
+            if tp_px <= 0:
+                try:
+                    tp_alt = float(pl.get("stopSurplusTriggerPrice") or 0.0)
+                    if tp_alt > 0:
+                        tp_px = tp_alt
+                except (TypeError, ValueError):
+                    pass
+        return sl_px, tp_px
+
     async def update_exchange_sl_tp(
         self,
         symbol: str,
@@ -789,6 +855,8 @@ class BitgetFuturesExecutor:
             pos_qty = await self._fetch_position_qty(symbol, side)
             _, q_str = self.format_qty(symbol, pos_qty) if pos_qty > 0 else (0.0, "")
             hold_filter = ("long" if side == "LONG" else "short") if self.pos_mode == "hedge_mode" else None
+            existing_plans = await self._list_pending_tpsl(symbol)
+            prev_sl_px, prev_tp_px = self._extract_plan_prices(existing_plans, hold_side_filter=hold_filter)
 
             if new_sl is not None and new_sl > 0:
                 if cur_px and ((side == "LONG" and new_sl >= cur_px * 0.999) or (side == "SHORT" and new_sl <= cur_px * 1.001)):
@@ -796,17 +864,34 @@ class BitgetFuturesExecutor:
                 await self._cancel_symbol_plans(symbol, ("pos_loss", "loss_plan"), hold_side=hold_filter)
                 ok_sl, _, err_sl = await self._place_tpsl(symbol, side, "pos_loss", new_sl, q_str or None)
                 if not ok_sl:
-                    print(f"⚠️ [BITGET SL UPDATE] {symbol} SL=${new_sl}: {err_sl}", flush=True)
+                    latest_px = (await self.fetch_price(symbol)) or cur_px or 0.0
+                    prev_valid = prev_sl_px > 0 and (
+                        latest_px <= 0
+                        or (side == "LONG" and prev_sl_px < latest_px * 0.998)
+                        or (side == "SHORT" and prev_sl_px > latest_px * 1.002)
+                    )
+                    fallback_sl = prev_sl_px if prev_valid else (
+                        latest_px * (0.994 if side == "LONG" else 1.006) if latest_px > 0 else 0.0
+                    )
+                    if fallback_sl > 0:
+                        await self._place_tpsl(symbol, side, "pos_loss", fallback_sl, q_str or None)
+                        print(f"⚠️ [BITGET SL UPDATE] {symbol} SL=${new_sl} отклонён ({err_sl}) — восстановлен защитный SL=${fallback_sl}", flush=True)
+                    else:
+                        print(f"⚠️ [BITGET SL UPDATE] {symbol} SL=${new_sl}: {err_sl}", flush=True)
                     return False
 
             if new_tp is not None and new_tp > 0:
                 if cur_px and ((side == "LONG" and new_tp <= cur_px * 1.001) or (side == "SHORT" and new_tp >= cur_px * 0.999)):
                     return False
                 await self._cancel_symbol_plans(symbol, ("pos_profit", "profit_plan"), hold_side=hold_filter)
-                await self._place_tpsl(symbol, side, "pos_profit", new_tp, q_str or None)
+                ok_tp, _, _ = await self._place_tpsl(symbol, side, "pos_profit", new_tp, q_str or None)
+                if (not ok_tp) and prev_tp_px > 0:
+                    latest_px = (await self.fetch_price(symbol)) or cur_px or 0.0
+                    if latest_px <= 0 or (side == "LONG" and prev_tp_px > latest_px * 1.001) or (side == "SHORT" and prev_tp_px < latest_px * 0.999):
+                        await self._place_tpsl(symbol, side, "pos_profit", prev_tp_px, q_str or None)
         return True
 
-    async def _fetch_last_exit_fill(self, symbol: str) -> Optional[float]:
+    async def _fetch_last_exit_fill(self, symbol: str, min_ts_ms: int = 0) -> Optional[float]:
         st, d = await self._request(
             "GET", "/api/v2/mix/position/history-position",
             {"productType": self.product_type(), "symbol": symbol, "limit": "5"},
@@ -814,9 +899,16 @@ class BitgetFuturesExecutor:
         )
         if st == 200 and isinstance(d, dict) and str(d.get("code")) == "00000":
             rows = (d.get("data") or {}).get("list") or []
-            if rows:
+            for r in rows:
                 try:
-                    px = float(rows[0].get("closeAvgPrice") or 0.0)
+                    ut_raw = r.get("utime") or r.get("uTime") or r.get("ctime") or r.get("cTime") or 0
+                    ut_ms = int(float(ut_raw) or 0)
+                except (TypeError, ValueError):
+                    ut_ms = 0
+                if ut_ms > 0 and min_ts_ms > 0 and ut_ms < (min_ts_ms - 5000):
+                    continue
+                try:
+                    px = float(r.get("closeAvgPrice") or 0.0)
                     if px > 0:
                         return px
                 except Exception:
@@ -841,7 +933,7 @@ class BitgetFuturesExecutor:
             st_c, res_c = await self._request("POST", "/api/v2/mix/order/close-positions", cp_payload, signed=True)
             if st_c == 200 and isinstance(res_c, dict) and str(res_c.get("code")) == "00000":
                 await asyncio.sleep(0.25)
-                fill_px = (await self._fetch_last_exit_fill(symbol)) or (await self.fetch_price(symbol)) or 0.0
+                fill_px = (await self._fetch_last_exit_fill(symbol, min_ts_ms=int((time.time() - 180) * 1000))) or (await self.fetch_price(symbol)) or 0.0
                 return True, {"already_closed": False, "fill_price": fill_px, "qty": pos_qty}
             print(f"⚠️ [BITGET CLOSE FALLBACK] close-positions {symbol} -> {res_c}, пробуем market place-order", flush=True)
 
@@ -891,19 +983,7 @@ class BitgetFuturesExecutor:
         """Синхронизирует открытые позиции с Bitget: закрывает сработавшие на бирже SL/TP и подхватывает после рестарта."""
         if not self.is_live_mode():
             return
-        st_a, d_a = await self._request("GET", "/api/v2/mix/account/accounts", {"productType": self.product_type()}, signed=True)
-        if st_a == 200 and isinstance(d_a, dict) and str(d_a.get("code")) == "00000":
-            rows = d_a.get("data") or []
-            acct = next((x for x in rows if str(x.get("marginCoin", "")).upper() == "USDT"), rows[0] if rows else {})
-            if isinstance(acct, dict) and acct:
-                self.pos_mode = str(acct.get("posMode") or self.pos_mode)
-                try:
-                    self.wallet_balance = float(acct.get("usdtEquity") or acct.get("accountEquity") or 0.0)
-                    self.available_balance = float(acct.get("crossedMaxAvailable") or acct.get("available") or 0.0)
-                    self.can_trade = self.wallet_balance > 0.0
-                    self.account_ready = self.can_trade
-                except (TypeError, ValueError):
-                    pass
+        await self.refresh_account_balance()
 
         st_p, d_p = await self._request(
             "GET", "/api/v2/mix/position/all-position",
@@ -929,7 +1009,8 @@ class BitgetFuturesExecutor:
                 paper_removed = True
                 continue
             if sym not in ex_positions:
-                fill_px = (await self._fetch_last_exit_fill(sym)) or float(pos.get("current_price") or pos["entry_price"])
+                min_ts_ms = int(float(pos.get("opened_at", 0) or 0) * 1000)
+                fill_px = (await self._fetch_last_exit_fill(sym, min_ts_ms=min_ts_ms)) or float(pos.get("current_price") or pos["entry_price"])
                 await self._cancel_symbol_plans(sym)
                 sg = 1 if pos.get("side") == "LONG" else -1
                 r_now = sg * (fill_px - float(pos["entry_price"])) / max(float(pos.get("risk_dist") or 1e-9), 1e-9)
@@ -941,6 +1022,7 @@ class BitgetFuturesExecutor:
                     reason = f"🛑 Биржевой Stop-Loss ({r_now:+.2f}R)"
                 portfolio_obj.close_position(sym, fill_px, reason=reason, partial_pct=1.0)
 
+        tp1_r_cfg = float(getattr(config, "SM_TP1_R", 4.0))
         for sym, row in ex_positions.items():
             if sym in portfolio_obj.open_positions:
                 continue
@@ -949,12 +1031,49 @@ class BitgetFuturesExecutor:
                 ep = float(row.get("openPriceAvg") or 0.0)
                 lev = int(float(row.get("leverage") or 20) or 20)
                 mg = round(float(row.get("marginSize") or ((tot * ep) / max(lev, 1))), 4)
-                side = "SHORT" if str(row.get("holdSide") or "").lower() == "short" else "LONG"
+                hold_raw = str(row.get("holdSide") or "").lower()
+                side = "SHORT" if hold_raw == "short" else "LONG"
                 cur_px = (await self.fetch_price(sym)) or ep
-                sl_pct = 0.04
                 sgn = 1 if side == "LONG" else -1
-                sl_px = config.round_price(ep * (1.0 - sgn * sl_pct))
-                tp_px = config.round_price(ep * (1.0 + sgn * sl_pct * float(getattr(config, "SM_TP1_R", 4.0))))
+
+                hold_filter = hold_raw if (self.pos_mode == "hedge_mode" and hold_raw in ("long", "short")) else None
+                plans = await self._list_pending_tpsl(sym)
+                real_sl_px, real_tp_px = self._extract_plan_prices(plans, hold_side_filter=hold_filter)
+                if real_sl_px <= 0:
+                    try:
+                        real_sl_px = float(row.get("presetStopLossPrice") or row.get("stopLoss") or 0.0)
+                    except (TypeError, ValueError):
+                        real_sl_px = 0.0
+                if real_tp_px <= 0:
+                    try:
+                        real_tp_px = float(row.get("presetStopSurplusPrice") or row.get("takeProfit") or 0.0)
+                    except (TypeError, ValueError):
+                        real_tp_px = 0.0
+
+                if real_sl_px > 0:
+                    sl_px = real_sl_px
+                    be_already = (side == "LONG" and sl_px > ep) or (side == "SHORT" and sl_px < ep)
+                    if (not be_already) and abs(ep - sl_px) > 0:
+                        risk_dist = abs(ep - sl_px)
+                    elif real_tp_px > 0 and abs(real_tp_px - ep) > 0:
+                        risk_dist = abs(real_tp_px - ep) / max(tp1_r_cfg, 1.0)
+                    else:
+                        risk_dist = ep * 0.05
+                    lock2_already = bool(be_already and abs(sl_px - ep) >= 0.8 * risk_dist)
+                else:
+                    sl_pct_fb = 0.06
+                    raw_fb_sl = ep * (1.0 - sgn * sl_pct_fb)
+                    raw_fb_sl = min(raw_fb_sl, cur_px * 0.992) if side == "LONG" else max(raw_fb_sl, cur_px * 1.008)
+                    sl_px, _ = self.format_price(sym, raw_fb_sl)
+                    risk_dist = max(abs(ep - sl_px), ep * 0.025)
+                    be_already = False
+                    lock2_already = False
+                    _, q_imp_str = self.format_qty(sym, tot)
+                    await self._place_tpsl(sym, side, "pos_loss", sl_px, q_imp_str or None)
+
+                tp_px = real_tp_px if real_tp_px > 0 else config.round_price(ep + sgn * risk_dist * tp1_r_cfg)
+                sl_pct_est = risk_dist / max(ep, 1e-9)
+
                 portfolio_obj.open_positions[sym] = {
                     "id": f"{sym}_{int(time.time())}",
                     "symbol": sym,
@@ -968,15 +1087,15 @@ class BitgetFuturesExecutor:
                     "leverage": lev,
                     "wick_sl": sl_px,
                     "original_sl": sl_px,
-                    "risk_dist": abs(ep - sl_px),
-                    "risk_usd": round(mg * lev * sl_pct, 3),
-                    "atr_pct": sl_pct / 2.5,
+                    "risk_dist": risk_dist,
+                    "risk_usd": round(mg * lev * sl_pct_est, 3),
+                    "atr_pct": round(sl_pct_est / 2.5, 6),
                     "tp1": tp_px,
                     "tp2": tp_px,
                     "tp3": tp_px,
                     "exit_plan": {
                         "profile": "SMART_MONEY_TG_1H_DON24",
-                        "tp1_r": float(getattr(config, "SM_TP1_R", 4.0)),
+                        "tp1_r": tp1_r_cfg,
                         "tp1_share": 1.0,
                         "tp1_lock_r": 0.0,
                         "tp2_r": 5.0,
@@ -990,7 +1109,8 @@ class BitgetFuturesExecutor:
                     },
                     "tp1_hit": False,
                     "tp2_hit": False,
-                    "breakeven_set": False,
+                    "breakeven_set": be_already,
+                    "lock2_set": lock2_already,
                     "highest_price": max(ep, cur_px),
                     "lowest_price": min(ep, cur_px),
                     "unrealized_pnl": float(row.get("unrealizedPL") or 0.0),
@@ -1007,29 +1127,40 @@ class BitgetFuturesExecutor:
                     "live_mode": True,
                 }
                 portfolio_obj.save()
-                print(f"🔄 [BITGET SYNC] Импортирована открытая поза {side} {sym} (Qty={tot} @ ${ep}, {lev}x)", flush=True)
+                print(f"🔄 [BITGET SYNC] Импортирована открытая поза {side} {sym} (Qty={tot} @ ${ep}, {lev}x, SL=${sl_px}, TP=${tp_px}, BE={be_already})", flush=True)
             except Exception as e:
                 print(f"⚠️ [BITGET SYNC] Ошибка импорта {sym}: {e}", flush=True)
 
-        alloc_cap = float(getattr(config, "LIVE_ALLOCATED_CAPITAL_USDT", 0.0) or 0.0)
-        if alloc_cap <= 0:
-            alloc_cap = float(getattr(config, "INITIAL_BALANCE", 20.0) or 20.0)
+        raw_alloc = float(getattr(config, "LIVE_ALLOCATED_CAPITAL_USDT", 0.0) or 0.0)
         has_live_hist = any(bool(t.get("live_mode")) for t in getattr(portfolio_obj, "trade_history", []))
-        has_live_open = any(bool(p.get("live_mode")) for p in getattr(portfolio_obj, "open_positions", {}).values())
-        if not has_live_hist and not has_live_open and alloc_cap > 0:
-            target_cash = round(min(alloc_cap, self.available_balance), 2) if self.available_balance > 0 else round(alloc_cap, 2)
-            if abs(float(portfolio_obj.cash) - target_cash) > 0.01 or abs(float(portfolio_obj.initial_balance) - target_cash) > 0.01 or paper_removed:
-                portfolio_obj.initial_balance = target_cash
+        live_locked = sum(float(p.get("margin_usdt", 0.0) or 0.0) for p in getattr(portfolio_obj, "open_positions", {}).values() if p.get("live_mode"))
+        if not has_live_hist:
+            if raw_alloc > 0:
+                base_eq = min(raw_alloc, self.wallet_balance) if self.wallet_balance > 0 else raw_alloc
+                avail_cap = self.available_balance if self.available_balance > 0 else base_eq
+                target_cash = round(max(0.0, min(base_eq - live_locked, avail_cap)), 4)
+            else:
+                base_eq = self.wallet_balance if self.wallet_balance > 0 else float(getattr(config, "INITIAL_BALANCE", 20.0) or 20.0)
+                target_cash = round(max(0.0, self.available_balance if self.available_balance > 0 else (base_eq - live_locked)), 4)
+            base_eq_r = round(base_eq, 2)
+            target_peak = max(base_eq_r, round(target_cash + live_locked, 2))
+            if abs(float(portfolio_obj.cash) - target_cash) > 0.01 or abs(float(portfolio_obj.initial_balance) - base_eq_r) > 0.01 or paper_removed:
+                portfolio_obj.initial_balance = base_eq_r
                 portfolio_obj.cash = target_cash
-                portfolio_obj.peak_equity = target_cash
+                portfolio_obj.peak_equity = target_peak
                 portfolio_obj.trade_history = [t for t in portfolio_obj.trade_history if t.get("live_mode")]
                 portfolio_obj.symbol_lockouts.clear()
                 portfolio_obj.consecutive_losses = 0
                 portfolio_obj.daily_losses_count = 0
                 portfolio_obj.save()
-                print(f"💵 [BITGET SYNC] База Live/Demo портфеля установлена на ${target_cash:.2f} (Bitget доступно ${self.available_balance:.2f})", flush=True)
-        elif paper_removed:
-            portfolio_obj.save()
+                print(f"💵 [BITGET SYNC] База Live/Demo портфеля: старт=${base_eq_r:.2f}, кэш=${target_cash:.2f} (Bitget доступно ${self.available_balance:.2f})", flush=True)
+        else:
+            changed = paper_removed
+            if self.available_balance > 0 and float(portfolio_obj.cash) > self.available_balance + 0.05:
+                portfolio_obj.cash = round(self.available_balance, 4)
+                changed = True
+            if changed:
+                portfolio_obj.save()
 
     async def sync_sl_if_live(
         self,

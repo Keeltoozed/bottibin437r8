@@ -13,12 +13,15 @@ try:
 except Exception:
     pass
 
+import calendar
+import html
+from datetime import datetime
 import streamlit as st
 import time
 import threading
 import asyncio
 import pandas as pd
-from tracker import portfolio
+from tracker import portfolio, resolve_pnl_timezone
 import config
 from main_bot import run_in_background, format_uptime
 from binance_client import binance_client
@@ -165,6 +168,121 @@ st.markdown("""
         padding: 7px 10px;
         border-bottom: 1px solid #21262d;
     }
+    .pnl-cal-wrap {
+        overflow-x: auto;
+        margin: 10px 0 18px 0;
+    }
+    .pnl-cal-grid {
+        display: grid;
+        grid-template-columns: repeat(7, minmax(0, 1fr));
+        gap: 6px;
+        min-width: 310px;
+    }
+    .pnl-cal-hdr {
+        text-align: center;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        color: #8b949e;
+        padding: 4px 2px;
+        letter-spacing: 0.04em;
+    }
+    .pnl-cal-cell {
+        border-radius: 8px;
+        padding: 7px 8px;
+        min-height: 70px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        font-variant-numeric: tabular-nums;
+        overflow: hidden;
+    }
+    .pnl-cal-green {
+        background: rgba(46, 160, 67, 0.22);
+        border: 1px solid #2ea043;
+    }
+    .pnl-cal-red {
+        background: rgba(248, 81, 73, 0.20);
+        border: 1px solid #f85149;
+    }
+    .pnl-cal-flat {
+        background: rgba(139, 148, 158, 0.14);
+        border: 1px solid #484f58;
+    }
+    .pnl-cal-empty {
+        background: #161b22;
+        border: 1px solid #21262d;
+        opacity: 0.78;
+    }
+    .pnl-cal-out {
+        background: transparent;
+        border: 1px dashed #21262d;
+        opacity: 0.30;
+    }
+    .pnl-cal-today {
+        box-shadow: inset 0 0 0 1.5px #58a6ff;
+    }
+    .pnl-cal-day {
+        font-size: 11px;
+        font-weight: 600;
+        color: #c9d1d9;
+    }
+    .pnl-cal-amt {
+        font-size: 13px;
+        font-weight: 700;
+        color: #f0f6fc;
+        line-height: 1.15;
+        white-space: nowrap;
+    }
+    .pnl-cal-green .pnl-cal-amt { color: #3fb950; }
+    .pnl-cal-red .pnl-cal-amt { color: #f85149; }
+    .pnl-cal-meta {
+        font-size: 10px;
+        color: #8b949e;
+        line-height: 1.15;
+        white-space: nowrap;
+    }
+    .pnl-tbl-wrap {
+        overflow-x: auto;
+        margin: 8px 0 14px 0;
+        border: 1px solid #2d313e;
+        border-radius: 8px;
+    }
+    .pnl-tbl {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+        background-color: #161b22;
+        color: #e6edf3;
+        font-variant-numeric: tabular-nums;
+    }
+    .pnl-tbl th {
+        background-color: #21262d;
+        color: #8b949e;
+        text-align: left;
+        padding: 9px 10px;
+        border-bottom: 1px solid #30363d;
+        white-space: nowrap;
+    }
+    .pnl-tbl td {
+        padding: 8px 10px;
+        border-bottom: 1px solid #21262d;
+        white-space: nowrap;
+    }
+    .pnl-row-green { background-color: rgba(46, 160, 67, 0.08); }
+    .pnl-row-red { background-color: rgba(248, 81, 73, 0.08); }
+    .pnl-row-flat { background-color: rgba(139, 148, 158, 0.05); }
+    .pnl-pos { color: #3fb950; font-weight: 700; }
+    .pnl-neg { color: #f85149; font-weight: 700; }
+    @media (max-width: 640px) {
+        .pnl-cal-grid { gap: 4px; }
+        .pnl-cal-cell { padding: 5px 4px; min-height: 54px; border-radius: 6px; }
+        .pnl-cal-day { font-size: 10px; }
+        .pnl-cal-amt { font-size: 10.5px; }
+        .pnl-cal-meta { font-size: 9px; }
+        .pnl-tbl { font-size: 12px; }
+        .pnl-tbl th, .pnl-tbl td { padding: 6px 7px; }
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -204,18 +322,25 @@ with st.sidebar:
     # Кнопка принудительного сканирования
     if st.button("🔍 Сканировать сейчас", use_container_width=True):
         with st.spinner("Сканирование рынка Binance Futures..."):
+            loop = asyncio.new_event_loop()
             try:
-                loop = asyncio.new_event_loop()
-                if getattr(config, "SM_ENGINE_ENABLED", False) and getattr(config, "SM_ENGINE_ONLY", False):
-                    from sm_live import sm_live
-                    loop.run_until_complete(sm_live.scan_once())
-                else:
-                    from scanner import market_scanner
-                    loop.run_until_complete(market_scanner.scan_market_once(force=True))
-                loop.close()
+                async def _manual_scan():
+                    try:
+                        if getattr(config, "SM_ENGINE_ENABLED", False) and getattr(config, "SM_ENGINE_ONLY", False):
+                            from sm_live import sm_live
+                            await sm_live.scan_once()
+                        else:
+                            from scanner import market_scanner
+                            await market_scanner.scan_market_once(force=True)
+                    finally:
+                        await binance_client.close_loop_session()
+
+                loop.run_until_complete(_manual_scan())
                 st.success("Сканирование завершено!")
             except Exception as e:
                 st.error(f"Ошибка сканирования: {e}")
+            finally:
+                loop.close()
         st.rerun()
 
     # Кнопка экстренного закрытия
@@ -393,6 +518,7 @@ last_scan_info = getattr(portfolio, "last_scan_str", "Ожидание...")
 btc_regime_info = getattr(portfolio, "btc_regime_str", "🟡 Анализ Bitcoin...")
 active_mirror_info = binance_client.active_mirror_name.upper()
 _ai_badges = ""
+_risk_badge = ""
 if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_exit_ml_v7 is not None:
     _ok_en, _txt_en = sm_ml_v7.status_summary()
     _ok_ex, _txt_ex = sm_exit_ml_v7.status_summary()
@@ -401,7 +527,24 @@ if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_e
         _ok_cm, _ = sm_calm_ml.status_summary()
         _calm_badge = f" **Calm-ML:** {'🟢' if _ok_cm else '🔴'}"
     _ai_badges = f" | 🧠 **Entry-ML:** {'🟢' if _ok_en else '🔴'} **Exit-ML:** {'🟢' if _ok_ex else '🔴'}{_calm_badge}"
-st.caption(f"🌍 **Макро-щит (Защита от пролива/выноса BTC):** {btc_regime_info} | 🌐 Биржа: **{active_mirror_info}**{_ai_badges} | ⏱️ Аптайм сервера: **{format_uptime()}**")
+    _ac = portfolio.get_anti_chop_state()
+    if getattr(config, "SM_ML_TIERED_RISK_ENABLED", True):
+        _lo = float(getattr(config, "SM_ML_TIER_LOW_RISK", 0.040))
+        _mid = float(getattr(config, "SM_RISK_PCT", 0.080))
+        _hi = float(getattr(config, "SM_ML_TIER_HIGH_RISK", 0.100))
+        _m = float(getattr(config, "SM_ANTI_CHOP_RISK_MULT", 0.50))
+        _fl = float(getattr(config, "SM_ANTI_CHOP_MIN_RISK", 0.030))
+        if _ac["active"]:
+            _tiers_s = f"{max(_fl, _lo*_m)*100:.0f}/{max(_fl, _mid*_m)*100:.0f}/{max(_fl, _hi*_m)*100:.0f}%"
+            _risk_badge = f" | 🛡️ **Anti-Chop: {_tiers_s}** ({_ac['reason']})"
+        else:
+            _tiers_s = f"{_lo*100:.0f}/{_mid*100:.0f}/{_hi*100:.0f}%"
+            _risk_badge = f" | ⚡ **Умный риск: {_tiers_s}** (ML)"
+    elif _ac["active"]:
+        _risk_badge = f" | 🛡️ **Anti-Chop: {_ac['risk_pct']*100:.1f}%** ({_ac['reason']})"
+    else:
+        _risk_badge = f" | ⚡ **Риск: {_ac['risk_pct']*100:.1f}%**"
+st.caption(f"🌍 **Макро-щит (Защита от пролива/выноса BTC):** {btc_regime_info} | 🌐 Биржа: **{active_mirror_info}**{_ai_badges}{_risk_badge} | ⏱️ Аптайм сервера: **{format_uptime()}**")
 if live_executor.is_live_mode():
     _ex_env = live_executor.exchange_name()
     _mode_badge = f"⚡ **{_ex_env} ({getattr(config, 'LIVE_MARGIN_TYPE', 'CROSSED')})**"
@@ -472,8 +615,9 @@ with c5:
 # ==============================================================================
 # ВКЛАДКИ
 # ==============================================================================
-tab_pos, tab_radar, tab_funnel, tab_history, tab_shadow, tab_timemachine, tab_brain = st.tabs([
+tab_pos, tab_calendar, tab_radar, tab_funnel, tab_history, tab_shadow, tab_timemachine, tab_brain = st.tabs([
     "🟢 Открытые позиции",
+    "📅 Календарь PnL",
     "🤖 Groq Live Radar",
     "📊 Воронка The Funnel",
     "📓 История сделок",
@@ -621,7 +765,247 @@ with tab_pos:
                 st.divider()
 
 # ------------------------------------------------------------------------------
-# 2. GROQ LIVE RADAR (ОЦЕНКА МОНЕТ)
+# 2. КАЛЕНДАРЬ ДОХОДНОСТИ И ТАБЛИЦА ЗЕЛЁНЫХ / КРАСНЫХ ДНЕЙ
+# ------------------------------------------------------------------------------
+with tab_calendar:
+    st.subheader("📅 Календарь доходности (зелёные и красные дни)")
+    _ru_months = {
+        1: "Январь", 2: "Февраль", 3: "Март", 4: "Апрель",
+        5: "Май", 6: "Июнь", 7: "Июль", 8: "Август",
+        9: "Сентябрь", 10: "Октябрь", 11: "Ноябрь", 12: "Декабрь",
+    }
+
+    ctrl_c1, ctrl_c2 = st.columns([1, 1])
+    with ctrl_c1:
+        tz_label = st.selectbox(
+            "🕒 Часовой пояс дней",
+            ["Киев (UTC+2)", "UTC (время сервера)"],
+            key="cal_tz_sel",
+        )
+    tz_arg = "Europe/Kyiv" if "Киев" in tz_label else "UTC"
+    cal_tz = resolve_pnl_timezone(tz_arg)
+    today_dt = datetime.now(cal_tz).date()
+    today_str = today_dt.strftime("%Y-%m-%d")
+    cur_ym = today_dt.strftime("%Y-%m")
+
+    cal_stats = portfolio.get_daily_pnl_stats(tz_name=tz_arg)
+    month_choices = sorted({cur_ym, *cal_stats.get("months", [])}, reverse=True)
+
+    def _fmt_ym(ym_str: str) -> str:
+        try:
+            yy, mm = map(int, ym_str.split("-"))
+            return f"{_ru_months.get(mm, str(mm))} {yy} ({ym_str})"
+        except Exception:
+            return ym_str
+
+    with ctrl_c2:
+        sel_ym = st.selectbox(
+            "📆 Месяц календаря",
+            month_choices,
+            format_func=_fmt_ym,
+            key="cal_month_sel",
+        )
+
+    sel_year, sel_month = map(int, sel_ym.split("-"))
+    all_days = cal_stats["days"]
+    days_by_date = cal_stats["days_by_date"]
+    cal_summary = cal_stats["summary"]
+    month_days = [d for d in all_days if d["month"] == sel_ym]
+
+    m_green = sum(1 for d in month_days if d["status"] == "green")
+    m_red = sum(1 for d in month_days if d["status"] == "red")
+    m_pnl = round(sum(d["pnl_usd"] for d in month_days), 2)
+    m_decided = m_green + m_red
+    m_day_wr = round((m_green / m_decided) * 100.0, 1) if m_decided > 0 else 0.0
+    m_start_eq = month_days[0]["start_equity"] if month_days else max(1.0, float(portfolio.initial_balance or 20.0))
+    m_pnl_pct = round((m_pnl / max(m_start_eq, 1.0)) * 100.0, 2) if month_days else 0.0
+    m_pnl_color = "#3fb950" if m_pnl > 0 else ("#f85149" if m_pnl < 0 else "#f0f6fc")
+
+    streak_t = cal_summary.get("current_streak_type")
+    streak_l = cal_summary.get("current_streak_len", 0)
+    streak_txt = (
+        f"Серия: {'🟢' if streak_t == 'green' else '🔴'} {streak_l} дн."
+        if streak_t in ("green", "red") and streak_l > 0
+        else "Серия: —"
+    )
+    best_d = cal_summary.get("best_day")
+    best_txt = f"Лучший: {best_d['date'][5:]} ({best_d['pnl_usd']:+.2f}$)" if best_d else streak_txt
+
+    k1, k2, k3, k4 = st.columns(4)
+    with k1:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-title">🟢 Зелёных дней</div>
+            <div class="metric-val" style="color: #3fb950;">{m_green}</div>
+            <div class="metric-title" style="margin-top:4px;margin-bottom:0;">Всего: {cal_summary['green_days']}</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with k2:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-title">🔴 Красных дней</div>
+            <div class="metric-val" style="color: #f85149;">{m_red}</div>
+            <div class="metric-title" style="margin-top:4px;margin-bottom:0;">Всего: {cal_summary['red_days']}</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with k3:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-title">💰 Итог за месяц</div>
+            <div class="metric-val" style="color: {m_pnl_color};">{m_pnl:+.2f}$</div>
+            <div class="metric-title" style="margin-top:4px;margin-bottom:0;">{m_pnl_pct:+.2f}% к старту месяца</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with k4:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-title">🏆 Винрейт дней</div>
+            <div class="metric-val">{m_day_wr:.1f}%</div>
+            <div class="metric-title" style="margin-top:4px;margin-bottom:0;">{html.escape(best_txt)}</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    # Сетка календаря по неделям (Пн..Вс)
+    cal_weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(sel_year, sel_month)
+    hdr_html = "".join(f"<div class='pnl-cal-hdr'>{wd}</div>" for wd in ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"))
+    cells_html = []
+    for week in cal_weeks:
+        for d_obj in week:
+            d_str = d_obj.strftime("%Y-%m-%d")
+            in_month = (d_obj.month == sel_month)
+            today_cls = " pnl-cal-today" if d_str == today_str else ""
+            if not in_month:
+                cells_html.append(
+                    f"<div class='pnl-cal-cell pnl-cal-out{today_cls}'>"
+                    f"<div class='pnl-cal-day'>{d_obj.day}</div>"
+                    f"<div class='pnl-cal-amt'></div>"
+                    f"<div class='pnl-cal-meta'></div>"
+                    f"</div>"
+                )
+                continue
+            info = days_by_date.get(d_str)
+            if info is None:
+                cells_html.append(
+                    f"<div class='pnl-cal-cell pnl-cal-empty{today_cls}'>"
+                    f"<div class='pnl-cal-day'>{d_obj.day}</div>"
+                    f"<div class='pnl-cal-amt' style='color:#6e7681;'>—</div>"
+                    f"<div class='pnl-cal-meta'>0 сд.</div>"
+                    f"</div>"
+                )
+            else:
+                st_cls = "pnl-cal-green" if info["status"] == "green" else ("pnl-cal-red" if info["status"] == "red" else "pnl-cal-flat")
+                amt_str = f"{info['pnl_usd']:+.2f}$"
+                meta_str = f"{info['pnl_pct']:+.1f}% • {info['trades']} сд."
+                cells_html.append(
+                    f"<div class='pnl-cal-cell {st_cls}{today_cls}'>"
+                    f"<div class='pnl-cal-day'>{d_obj.day}</div>"
+                    f"<div class='pnl-cal-amt'>{html.escape(amt_str)}</div>"
+                    f"<div class='pnl-cal-meta'>{html.escape(meta_str)}</div>"
+                    f"</div>"
+                )
+
+    st.markdown(
+        f"<div class='pnl-cal-wrap'><div class='pnl-cal-grid'>{hdr_html}{''.join(cells_html)}</div></div>",
+        unsafe_allow_html=True,
+    )
+    if portfolio.open_positions:
+        _open_unr = sum(float(p.get("unrealized_pnl", 0.0) or 0.0) for p in portfolio.open_positions.values())
+        st.caption(f"ℹ️ Календарь учитывает только **закрытые** сделки. Сейчас открыто {len(portfolio.open_positions)} поз. (нереализованный PnL: {_open_unr:+.2f}$).")
+
+    # Таблица зелёных и красных дней
+    st.markdown("#### 📊 Таблица зелёных и красных дней")
+    show_all_months = st.checkbox("Показать дни за все месяцы", value=False, key="cal_all_months")
+    table_days = list(reversed(all_days if show_all_months else month_days))
+
+    if not table_days:
+        st.info("За выбранный период пока нет закрытых сделок. Как только сделка закроется, день появится в календаре и таблице.")
+    else:
+        rows_html = []
+        csv_rows = []
+        for d in table_days:
+            if d["status"] == "green":
+                badge_txt = "🟢 Плюс"
+                row_cls = "pnl-row-green"
+                val_cls = "pnl-pos"
+            elif d["status"] == "red":
+                badge_txt = "🔴 Минус"
+                row_cls = "pnl-row-red"
+                val_cls = "pnl-neg"
+            else:
+                badge_txt = "⚪ Ноль"
+                row_cls = "pnl-row-flat"
+                val_cls = ""
+
+            best_s = f"{d['best_trade'][0]} {d['best_trade'][1]:+.2f}$"
+            worst_s = f"{d['worst_trade'][0]} {d['worst_trade'][1]:+.2f}$"
+            extremes_s = best_s if d["trades"] <= 1 else f"{best_s} / {worst_s}"
+            wl_s = f"{d['trades']} ({d['wins']}W/{d['losses']}L)"
+            bal_s = f"${d['start_equity']:.2f} → ${d['end_equity']:.2f}"
+
+            rows_html.append(
+                f"<tr class='{row_cls}'>"
+                f"<td>{html.escape(d['date'])}</td>"
+                f"<td>{badge_txt}</td>"
+                f"<td class='{val_cls}'>{d['pnl_usd']:+.2f}$</td>"
+                f"<td class='{val_cls}'>{d['pnl_pct']:+.2f}%</td>"
+                f"<td>{html.escape(wl_s)}</td>"
+                f"<td>{d['win_rate']:.1f}%</td>"
+                f"<td>{html.escape(bal_s)}</td>"
+                f"<td>{html.escape(extremes_s)}</td>"
+                f"</tr>"
+            )
+            csv_rows.append({
+                "Дата": d["date"],
+                "День": "Плюс" if d["status"] == "green" else ("Минус" if d["status"] == "red" else "Ноль"),
+                "PnL ($)": d["pnl_usd"],
+                "PnL (%)": d["pnl_pct"],
+                "Сделок": d["trades"],
+                "Плюсовых": d["wins"],
+                "Минусовых": d["losses"],
+                "Винрейт (%)": d["win_rate"],
+                "Старт дня ($)": d["start_equity"],
+                "Конец дня ($)": d["end_equity"],
+                "Лучшая сделка": best_s,
+                "Худшая сделка": worst_s,
+            })
+
+        tbl_html = (
+            "<div class='pnl-tbl-wrap'><table class='pnl-tbl'>"
+            "<thead><tr>"
+            "<th>Дата</th><th>День</th><th>PnL ($)</th><th>PnL (%)</th>"
+            "<th>Сделок (W/L)</th><th>Винрейт</th><th>Баланс</th><th>Лучшая / худшая сделка</th>"
+            "</tr></thead>"
+            f"<tbody>{''.join(rows_html)}</tbody>"
+            "</table></div>"
+        )
+        st.markdown(tbl_html, unsafe_allow_html=True)
+
+        csv_bytes = pd.DataFrame(csv_rows).to_csv(index=False).encode("utf-8-sig")
+        st.download_button(
+            label="📥 Скачать таблицу по дням (CSV)",
+            data=csv_bytes,
+            file_name=f"daily_pnl_{'all' if show_all_months else sel_ym}.csv",
+            mime="text/csv",
+            key="cal_csv_dl",
+        )
+
+        # Детализация сделок за выбранный день
+        st.markdown("#### 🔍 Сделки за выбранный день")
+        date_opts = [d["date"] for d in table_days]
+        sel_day = st.selectbox(
+            "Выберите дату:",
+            date_opts,
+            format_func=lambda dt: f"{dt} — {days_by_date[dt]['pnl_usd']:+.2f}$ ({days_by_date[dt]['trades']} сд.)",
+            key="cal_day_detail_sel",
+        )
+        day_trades = list(reversed(days_by_date[sel_day]["trade_items"]))
+        if day_trades:
+            t_df = pd.DataFrame(day_trades)
+            want_cols = [c for c in ["symbol", "side", "leverage", "entry_price", "exit_price", "margin_usdt", "realized_pnl", "roi_pct", "reason", "closed_at"] if c in t_df.columns]
+            render_table(t_df[want_cols])
+
+# ------------------------------------------------------------------------------
+# 3. GROQ LIVE RADAR (ОЦЕНКА МОНЕТ)
 # ------------------------------------------------------------------------------
 with tab_radar:
     live_u_cnt = getattr(portfolio, "last_universe_count", config.SCAN_TICKERS_LIMIT) or config.SCAN_TICKERS_LIMIT

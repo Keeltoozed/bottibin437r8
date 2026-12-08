@@ -38,9 +38,12 @@ class BinanceClient:
             "gate": 0.08,    # ~12 req/s (лимит Gate 900 req/s)
             "vision": 0.18,  # ~5.5 req/s
         }
+        self._mirror_base_interval: Dict[str, float] = dict(self._mirror_min_interval)
+        self._mirror_ok_streak: Dict[str, int] = {}
+        self.preferred_mirror_name: Optional[str] = None
         self._mirror_next_allowed: Dict[str, float] = {}
-        self._rate_locks: Dict[str, asyncio.Lock] = {}
-        self._session: Optional[aiohttp.ClientSession] = None
+        self._rate_locks: Dict[Tuple[int, str], asyncio.Lock] = {}
+        self._sessions: Dict[int, aiohttp.ClientSession] = {}
         self._book_tickers_cache: Dict[str, Tuple[float, float]] = {}
         self._book_tickers_cache_time: float = 0.0
         self._ticker24_cache: Tuple[str, float, List[Dict[str, Any]]] = ("", 0.0, [])
@@ -62,10 +65,14 @@ class BinanceClient:
 
     async def _acquire_rate_slot(self, m_name: str):
         """Плавный rate-limiter по каждому зеркалу — исключает burst-волны HTTP 429."""
-        lock = self._rate_locks.get(m_name)
+        lid = id(asyncio.get_running_loop())
+        if len(self._rate_locks) > 32:
+            self._rate_locks = {k: v for k, v in self._rate_locks.items() if k[0] == lid}
+        key = (lid, m_name)
+        lock = self._rate_locks.get(key)
         if lock is None:
             lock = asyncio.Lock()
-            self._rate_locks[m_name] = lock
+            self._rate_locks[key] = lock
         async with lock:
             gap = self._mirror_min_interval.get(m_name, 0.12)
             now_m = time.monotonic()
@@ -81,15 +88,34 @@ class BinanceClient:
             print(msg, flush=True)
 
     async def get_session(self) -> aiohttp.ClientSession:
-        if self._session is None or self._session.closed:
+        lid = id(asyncio.get_running_loop())
+        sess = self._sessions.get(lid)
+        if sess is None or sess.closed:
+            if len(self._sessions) > 4:
+                self._sessions = {k: v for k, v in self._sessions.items() if k == lid or (v and not v.closed)}
             timeout = aiohttp.ClientTimeout(total=12)
             headers = {"Accept": "application/json"}
-            self._session = aiohttp.ClientSession(timeout=timeout, headers=headers)
-        return self._session
+            sess = aiohttp.ClientSession(timeout=timeout, headers=headers)
+            self._sessions[lid] = sess
+        return sess
+
+    async def close_loop_session(self):
+        """Закрывает HTTP-сессию и lock-и только текущего event loop (для ручных кнопок UI)."""
+        lid = id(asyncio.get_running_loop())
+        self._rate_locks = {k: v for k, v in self._rate_locks.items() if k[0] != lid}
+        sess = self._sessions.pop(lid, None)
+        if sess and not sess.closed:
+            await sess.close()
 
     async def close(self):
-        if self._session and not self._session.closed:
-            await self._session.close()
+        for sess in list(self._sessions.values()):
+            try:
+                if sess and not sess.closed:
+                    await sess.close()
+            except Exception:
+                pass
+        self._sessions.clear()
+        self._rate_locks.clear()
 
     def _normalize_bybit_response(self, route_key: str, raw: Any) -> Optional[Any]:
         """Нормализует ответы Bybit v5 Linear Perpetual в единый формат Binance."""
@@ -375,130 +401,155 @@ class BinanceClient:
                 return None
 
         for idx in indices:
-            # Перепроверяем кулдаун прямо перед запросом (защита от 6 параллельных задач при одновременном 418/429)
-            if time.time() < self._mirror_cooldowns.get(idx, 0.0):
-                continue
-
             mirror = self.mirrors[idx]
             m_name = mirror["name"]
             url = f"{mirror['base']}{mirror[route_key]}"
-            req_params: Dict[str, Any] = dict(params) if params else {}
+            max_attempts = 3 if (m_name == self.preferred_mirror_name) else 1
 
-            if m_name == "bybit":
-                req_params["category"] = "linear"
-                if route_key == "klines":
-                    iv = str(req_params.pop("interval", "5m")).lower()
-                    _bybit_iv = {"1h": "60", "2h": "120", "4h": "240", "6h": "360", "12h": "720", "1d": "D"}
-                    req_params["interval"] = _bybit_iv.get(iv, iv[:-1] if iv.endswith("m") else iv)
-                    if "limit" in req_params:
-                        # Bybit v5 kline отдаёт до 1000 свечей (раньше тут стоял потолок 200 -> SM-движку не хватало 900 баров)
-                        req_params["limit"] = str(min(int(req_params["limit"]), 1000))
-            elif m_name == "gate":
-                if "symbol" in req_params:
-                    s_val = str(req_params.pop("symbol"))
-                    req_params["contract"] = (s_val[:-4] + "_USDT") if (s_val.endswith("USDT") and "_" not in s_val) else s_val
-                if route_key == "klines":
-                    if "limit" in req_params:
-                        req_params["limit"] = str(min(int(req_params["limit"]), 1000))   # Gate отдаёт до 2000 точек за запрос
-            elif m_name == "bitget":
-                req_params["productType"] = "USDT-FUTURES"
-                if route_key == "klines":
-                    iv = str(req_params.pop("interval", "5m"))
-                    req_params["granularity"] = (iv[:-1] + iv[-1].upper()) if iv.endswith(("h", "d", "w")) else iv
-                    if "limit" in req_params:
-                        req_params["limit"] = str(min(int(req_params["limit"]), 200))
-            elif m_name == "okx":
-                if route_key in ("ticker24", "book", "info"):
-                    req_params["instType"] = "SWAP"
-                if "symbol" in req_params:
-                    s_val = str(req_params.pop("symbol"))
-                    req_params["instId"] = (s_val[:-4] + "-USDT-SWAP") if (s_val.endswith("USDT") and "-" not in s_val) else s_val
-                if route_key == "klines":
-                    iv = str(req_params.pop("interval", "5m"))
-                    req_params["bar"] = (iv[:-1] + iv[-1].upper()) if iv.endswith(("h", "d", "w")) else iv
-                    if "limit" in req_params:
-                        req_params["limit"] = str(min(int(req_params["limit"]), 300))
+            for attempt in range(max_attempts):
+                # Перепроверяем кулдаун прямо перед запросом (защита от 6 параллельных задач при одновременном 418/429)
+                if time.time() < self._mirror_cooldowns.get(idx, 0.0):
+                    break
 
-            # Плавное ограничение частоты запросов для данного зеркала
-            await self._acquire_rate_slot(m_name)
-            if time.time() < self._mirror_cooldowns.get(idx, 0.0):
-                continue
+                req_params: Dict[str, Any] = dict(params) if params else {}
 
-            try:
-                async with session.get(url, params=req_params) as resp:
-                    if resp.status == 200:
-                        raw = await resp.json()
-                        if m_name == "bybit":
-                            rc = raw.get("retCode", -1) if isinstance(raw, dict) else -1
-                            if rc == 10001:  # Тикер не найден на Bybit
-                                return None
-                            if rc == 10006:  # Bybit rate limit
-                                self._mirror_min_interval[m_name] = min(0.50, self._mirror_min_interval.get(m_name, 0.08) * 1.5)
-                                self._mirror_cooldowns[idx] = time.time() + 15.0
-                                self._mirror_ban_type[idx] = "soft"
-                                self._log_once(f"429_{m_name}", f"🚫 [Market API] {m_name} rate-limit (retCode 10006, пауза 15с) → переход на резерв!", ttl=25.0)
-                                continue
-                            raw = self._normalize_bybit_response(route_key, raw)
-                            if raw is None:
-                                continue
-                        elif m_name == "gate":
-                            raw = self._normalize_gate_response(route_key, raw)
-                            if raw is None:
-                                continue
-                        elif m_name == "bitget":
-                            if isinstance(raw, dict) and str(raw.get("code", "")) in ("40034", "400172", "40007"):
-                                return None
-                            raw = self._normalize_bitget_response(route_key, raw)
-                            if raw is None:
-                                continue
-                        elif m_name == "okx":
-                            if isinstance(raw, dict) and str(raw.get("code", "")) in ("51001", "51000"):
-                                return None
-                            raw = self._normalize_okx_response(route_key, raw)
-                            if raw is None:
-                                continue
+                if m_name == "bybit":
+                    req_params["category"] = "linear"
+                    if route_key == "klines":
+                        iv = str(req_params.pop("interval", "5m")).lower()
+                        _bybit_iv = {"1h": "60", "2h": "120", "4h": "240", "6h": "360", "12h": "720", "1d": "D"}
+                        req_params["interval"] = _bybit_iv.get(iv, iv[:-1] if iv.endswith("m") else iv)
+                        if "limit" in req_params:
+                            # Bybit v5 kline отдаёт до 1000 свечей (раньше тут стоял потолок 200 -> SM-движку не хватало 900 баров)
+                            req_params["limit"] = str(min(int(req_params["limit"]), 1000))
+                elif m_name == "gate":
+                    if "symbol" in req_params:
+                        s_val = str(req_params.pop("symbol"))
+                        req_params["contract"] = (s_val[:-4] + "_USDT") if (s_val.endswith("USDT") and "_" not in s_val) else s_val
+                    if route_key == "klines":
+                        if "limit" in req_params:
+                            req_params["limit"] = str(min(int(req_params["limit"]), 1000))   # Gate отдаёт до 2000 точек за запрос
+                elif m_name == "bitget":
+                    req_params["productType"] = "USDT-FUTURES"
+                    if route_key == "klines":
+                        iv = str(req_params.pop("interval", "5m"))
+                        req_params["granularity"] = (iv[:-1] + iv[-1].upper()) if iv.endswith(("h", "d", "w")) else iv
+                        if "limit" in req_params:
+                            req_params["limit"] = str(min(int(req_params["limit"]), 200))
+                elif m_name == "okx":
+                    if route_key in ("ticker24", "book", "info"):
+                        req_params["instType"] = "SWAP"
+                    if "symbol" in req_params:
+                        s_val = str(req_params.pop("symbol"))
+                        req_params["instId"] = (s_val[:-4] + "-USDT-SWAP") if (s_val.endswith("USDT") and "-" not in s_val) else s_val
+                    if route_key == "klines":
+                        iv = str(req_params.pop("interval", "5m"))
+                        req_params["bar"] = (iv[:-1] + iv[-1].upper()) if iv.endswith(("h", "d", "w")) else iv
+                        if "limit" in req_params:
+                            req_params["limit"] = str(min(int(req_params["limit"]), 300))
 
-                        if self.active_mirror_idx != idx:
-                            print(f"🌐 [Market API] Успешное подключение через зеркало {m_name} ({mirror['base']})", flush=True)
-                            self.active_mirror_idx = idx
-                        return raw
-                    elif resp.status == 400:
-                        return None
-                    elif resp.status == 418:
-                        retry_after = 0.0
-                        try:
-                            retry_after = float(resp.headers.get("Retry-After", 0) or 0)
-                        except ValueError:
+                # Плавное ограничение частоты запросов для данного зеркала
+                await self._acquire_rate_slot(m_name)
+                if time.time() < self._mirror_cooldowns.get(idx, 0.0):
+                    break
+
+                try:
+                    async with session.get(url, params=req_params) as resp:
+                        if resp.status == 200:
+                            raw = await resp.json()
+                            if m_name == "bybit":
+                                rc = raw.get("retCode", -1) if isinstance(raw, dict) else -1
+                                if rc == 10001:  # Тикер не найден на Bybit
+                                    return None
+                                if rc == 10006:  # Bybit rate limit
+                                    self._mirror_ok_streak[m_name] = 0
+                                    self._mirror_min_interval[m_name] = min(0.35, self._mirror_min_interval.get(m_name, 0.08) * 1.35)
+                                    self._mirror_cooldowns[idx] = time.time() + 15.0
+                                    self._mirror_ban_type[idx] = "soft"
+                                    self._log_once(f"429_{m_name}", f"🚫 [Market API] {m_name} rate-limit (retCode 10006, пауза 15с) → переход на резерв!", ttl=25.0)
+                                    break
+                                raw = self._normalize_bybit_response(route_key, raw)
+                                if raw is None:
+                                    break
+                            elif m_name == "gate":
+                                raw = self._normalize_gate_response(route_key, raw)
+                                if raw is None:
+                                    break
+                            elif m_name == "bitget":
+                                if isinstance(raw, dict) and str(raw.get("code", "")) in ("40034", "400172", "40007"):
+                                    return None
+                                raw = self._normalize_bitget_response(route_key, raw)
+                                if raw is None:
+                                    break
+                            elif m_name == "okx":
+                                if isinstance(raw, dict) and str(raw.get("code", "")) in ("51001", "51000"):
+                                    return None
+                                raw = self._normalize_okx_response(route_key, raw)
+                                if raw is None:
+                                    break
+
+                            base_gap = self._mirror_base_interval.get(m_name, 0.12)
+                            cur_gap = self._mirror_min_interval.get(m_name, base_gap)
+                            if cur_gap > base_gap:
+                                self._mirror_ok_streak[m_name] = self._mirror_ok_streak.get(m_name, 0) + 1
+                                if self._mirror_ok_streak[m_name] >= 10:
+                                    self._mirror_min_interval[m_name] = max(base_gap, round(cur_gap * 0.85, 4))
+                                    self._mirror_ok_streak[m_name] = 0
+
+                            if self.active_mirror_idx != idx:
+                                print(f"🌐 [Market API] Успешное подключение через зеркало {m_name} ({mirror['base']})", flush=True)
+                                self.active_mirror_idx = idx
+                            return raw
+                        elif resp.status == 400:
+                            return None
+                        elif resp.status == 418:
                             retry_after = 0.0
-                        cd = max(retry_after, 600.0)
-                        self._mirror_cooldowns[idx] = time.time() + cd
-                        self._mirror_ban_type[idx] = "hard"
-                        self._log_once(f"418_{m_name}", f"🚫 [Market API] {m_name} вернул HTTP 418 (shared-IP бан {int(cd)}с) → мгновенный переход на резерв!", ttl=60.0)
-                        continue
-                    elif resp.status == 429:
-                        retry_after = 0.0
-                        try:
-                            retry_after = float(resp.headers.get("Retry-After", 0) or 0)
-                        except ValueError:
+                            try:
+                                retry_after = float(resp.headers.get("Retry-After", 0) or 0)
+                            except ValueError:
+                                retry_after = 0.0
+                            cd = max(retry_after, 600.0)
+                            self._mirror_cooldowns[idx] = time.time() + cd
+                            self._mirror_ban_type[idx] = "hard"
+                            self._log_once(f"418_{m_name}", f"🚫 [Market API] {m_name} вернул HTTP 418 (shared-IP бан {int(cd)}с) → мгновенный переход на резерв!", ttl=60.0)
+                            break
+                        elif resp.status == 429:
+                            self._mirror_ok_streak[m_name] = 0
                             retry_after = 0.0
-                        # Самоадаптация скорости: при 429 замедляем pacer и даем короткую паузу (20с), не 120с
-                        self._mirror_min_interval[m_name] = min(0.65, self._mirror_min_interval.get(m_name, 0.15) * 1.45)
-                        cd = max(retry_after, 20.0)
-                        self._mirror_cooldowns[idx] = time.time() + cd
-                        self._mirror_ban_type[idx] = "soft"
-                        self._log_once(f"429_{m_name}", f"⚠️ [Market API] {m_name} вернул HTTP 429 (пауза {int(cd)}с, темп снижен до {1.0/self._mirror_min_interval[m_name]:.1f} req/s) → резерв!", ttl=25.0)
-                        continue
-                    elif resp.status in (451, 403):
-                        self._mirror_cooldowns[idx] = time.time() + 1800.0
-                        self._mirror_ban_type[idx] = "hard"
-                        self._log_once(f"451_{m_name}", f"⚠️ [Market API] {m_name} вернул HTTP {resp.status} (гео-ограничение, пауза 30м) → переход на резерв!", ttl=60.0)
-                        continue
-                    else:
-                        if self.active_mirror_idx == idx:
-                            self._log_once(f"http_{m_name}_{resp.status}", f"⚠️ [Market API] {m_name} вернул HTTP {resp.status} на {route_key}, пробуем резерв...", ttl=30.0)
-            except Exception as e:
-                if self.active_mirror_idx == idx:
-                    self._log_once(f"exc_{m_name}", f"⚠️ [Market API] Ошибка сети на {m_name} ({type(e).__name__}), пробуем резерв...", ttl=30.0)
+                            try:
+                                retry_after = float(resp.headers.get("Retry-After", 0) or 0)
+                            except ValueError:
+                                retry_after = 0.0
+                            if m_name == self.preferred_mirror_name and (attempt + 1) < max_attempts:
+                                self._mirror_min_interval[m_name] = min(0.35, self._mirror_min_interval.get(m_name, 0.12) * 1.30)
+                                wait_s = min(max(retry_after, 0.75 * (attempt + 1)), 3.0)
+                                self._log_once(
+                                    f"429_retry_{m_name}",
+                                    f"⚠️ [Market API] {m_name} HTTP 429 — короткая пауза {wait_s:.1f}с и повтор на {m_name} (темп {1.0/self._mirror_min_interval[m_name]:.1f} req/s)",
+                                    ttl=20.0,
+                                )
+                                await asyncio.sleep(wait_s)
+                                continue
+                            # Самоадаптация скорости: при 429 замедляем pacer (потолок 0.35с) и даем короткую паузу (12с/20с)
+                            self._mirror_min_interval[m_name] = min(0.35, self._mirror_min_interval.get(m_name, 0.15) * 1.35)
+                            cd = max(retry_after, 12.0 if m_name == self.preferred_mirror_name else 20.0)
+                            self._mirror_cooldowns[idx] = time.time() + cd
+                            self._mirror_ban_type[idx] = "soft"
+                            self._log_once(f"429_{m_name}", f"⚠️ [Market API] {m_name} вернул HTTP 429 (пауза {int(cd)}с, темп снижен до {1.0/self._mirror_min_interval[m_name]:.1f} req/s) → резерв!", ttl=25.0)
+                            break
+                        elif resp.status in (451, 403):
+                            self._mirror_cooldowns[idx] = time.time() + 1800.0
+                            self._mirror_ban_type[idx] = "hard"
+                            self._log_once(f"451_{m_name}", f"⚠️ [Market API] {m_name} вернул HTTP {resp.status} (гео-ограничение, пауза 30м) → переход на резерв!", ttl=60.0)
+                            break
+                        else:
+                            if self.active_mirror_idx == idx:
+                                self._log_once(f"http_{m_name}_{resp.status}", f"⚠️ [Market API] {m_name} вернул HTTP {resp.status} на {route_key}, пробуем резерв...", ttl=30.0)
+                            break
+                except Exception as e:
+                    if self.active_mirror_idx == idx:
+                        self._log_once(f"exc_{m_name}", f"⚠️ [Market API] Ошибка сети на {m_name} ({type(e).__name__}), пробуем резерв...", ttl=30.0)
+                    break
         return None
 
     async def fetch_valid_crypto_perps(self) -> Set[str]:

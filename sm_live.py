@@ -17,7 +17,7 @@ import config
 from binance_client import binance_client
 from bitget_executor import bitget_executor
 from live_executor import live_executor
-from tracker import portfolio
+from tracker import compute_smart_ml_risk, portfolio
 from smart_money_engine import compute_1h_donchian_features, compute_features, side_flags, sl_pct_for
 from gemini_gate import gemini_gate
 from sm_ml_v7 import sm_ml_v7
@@ -693,6 +693,8 @@ class SmartMoneyLive:
         is_live = live_executor.is_live_mode()
         if not skip and is_live:
             await live_executor.ensure_specs_loaded()
+            if hasattr(live_executor, "refresh_account_balance"):
+                await live_executor.refresh_account_balance()
             if not live_executor.is_tradable(sym):
                 skip = f"нет на {live_executor.exchange_name()}"
             else:
@@ -712,7 +714,11 @@ class SmartMoneyLive:
             sl_max_eff = float(c.get("sl_max", config.SM_SL_MAX)) if is_calm else config.SM_SL_MAX
             sl_pct = sl_pct_for(c["atr"], sl_atr_eff, sl_min_eff, sl_max_eff)
             r1 = float(c.get("tp1_r", config.SM_TP1_R)) if is_calm else config.SM_TP1_R
-            risk_pct_eff = float(getattr(config, "SM_RISK_PCT", 0.080)) * (float(c.get("risk_mult", 1.0)) if is_calm else 1.0)
+            ac = portfolio.get_anti_chop_state()
+            ml_rk = compute_smart_ml_risk(None if is_calm else c.get("ml_p"), ac)
+            risk_pct_eff = float(ml_rk["risk_pct"]) * (float(c.get("risk_mult", 1.0)) if is_calm else 1.0)
+            tier_lbl = f" {ml_rk['tier_tag']}" if ml_rk["tier_tag"] else ""
+            ac_tag = f"{tier_lbl} 🛡️Anti-Chop({ac['reason']})" if ac["active"] else tier_lbl
             ttl_h = int(c.get("ttl_hours", config.SM_TTL_HOURS)) if is_calm else int(getattr(config, "SM_TTL_HOURS", 0))
             sgn = 1 if side == "LONG" else -1
             sl = config.round_price(price * (1 - sgn * sl_pct))
@@ -732,7 +738,8 @@ class SmartMoneyLive:
                 notional = (ref_eq * risk_pct_eff) / max(sl_pct, 1e-6)
             notional = min(notional, ref_eq * config.SM_MAX_NOTIONAL_PCT)   # жёсткий потолок размера позиции
             lev_cap = min(config.SM_LEVERAGE, live_executor.get_max_leverage(sym, default=config.SM_LEVERAGE)) if is_live else config.SM_LEVERAGE
-            margin = round(min(notional / max(lev_cap, 1), portfolio.cash * 0.5), 4)
+            live_avail_cap = (live_executor.available_balance * 0.95) if (is_live and live_executor.available_balance > 0) else (portfolio.cash * 0.5)
+            margin = round(min(notional / max(lev_cap, 1), portfolio.cash * 0.5, live_avail_cap), 4)
             if is_live:
                 notional = min(notional, margin * max(lev_cap, 1))
             if margin < config.SM_MIN_MARGIN_USDT:
@@ -819,7 +826,7 @@ class SmartMoneyLive:
                     hdr_tag = f"🌤️ {setup_tag}" if is_calm else f"1H DON{don_n}"
                     ok = portfolio.open_position(
                         symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
-                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%)"
+                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%{ac_tag})"
                                     + (f" | ИИ p={c['ai_p']:.2f}: {c.get('ai_why', '')}" if c.get("ai_p") is not None else ""),
                         leverage=lev_used, atr_pct=c["atr"],
                         risk_usd=round(margin * lev_used * sl_pct, 3), exit_plan=plan, live_meta=live_meta)
@@ -832,7 +839,7 @@ class SmartMoneyLive:
                     self.stats["opened"] += 1
                     row.update(entry=price, sl_pct=round(sl_pct, 5), tp1=tp1)
                     open_prefix = "🌤️ [CALM OPEN]" if is_calm else "🟢 [SM OPEN]"
-                    print(f"{open_prefix} {side} {sym} [{setup_tag}] @ {config.round_price(price)} | поза ${margin*lev_used:.1f} (маржа ${margin:.2f} x{lev_used}{sim_note}) | "
+                    print(f"{open_prefix} {side} {sym} [{setup_tag}] @ {config.round_price(price)} | поза ${margin*lev_used:.1f} (маржа ${margin:.2f} x{lev_used}{sim_note}, риск {risk_pct_eff*100:.1f}%{ac_tag}) | "
                           f"SL {sl} ({sl_pct*100:.2f}%) | TP {tp1} ({r1}R)", flush=True)
                 elif ok_exec:
                     skip = "tracker отклонил"
@@ -1202,6 +1209,7 @@ class SmartMoneyLive:
 
     async def refresh_radar_15m(self):
         """Быстрое обновление радара всех 240 пар за 1 HTTP-запрос (0 доп. свечей, <0.5с) каждые 15 минут."""
+        self._prefer_exchange_mirror()
         allow_tf = config.SM_ALLOW_TRADFI
         tickers = await binance_client.fetch_top_tickers(min_vol_usdt=config.SM_MIN_QV24, limit=max(600, config.SM_UNIVERSE * 2), allow_tradfi=allow_tf, ignore_24h_cap=True)
         if not tickers:
@@ -1274,6 +1282,7 @@ class SmartMoneyLive:
             (live_executor.is_live_mode() and live_executor.selected_exchange() == "bitget")
             or SmartMoneyLive._is_realistic_paper_bitget()
         )
+        binance_client.preferred_mirror_name = "bitget" if want_bitget else None
         if not want_bitget:
             return
         bg_idx = next((i for i, m in enumerate(binance_client.mirrors) if m.get("name") == "bitget"), -1)
@@ -1315,8 +1324,25 @@ class SmartMoneyLive:
                 sm_ml_v7.load()
             if getattr(config, "SM_EXIT_ML_ENABLED", True):
                 sm_exit_ml_v7.load()
-        size_txt = (f"риск {config.SM_RISK_PCT*100:.1f}%/стоп (потолок {config.SM_MAX_NOTIONAL_PCT*100:.0f}%)"
-                    if config.SM_NOTIONAL_USDT <= 0 else f"${config.SM_NOTIONAL_USDT:.0f}/сделка")
+        if getattr(config, "SM_ML_TIERED_RISK_ENABLED", True) and getattr(config, "SM_ANTI_CHOP_ENABLED", True):
+            _lo = float(getattr(config, "SM_ML_TIER_LOW_RISK", 0.040))
+            _mid = float(config.SM_RISK_PCT)
+            _hi = float(getattr(config, "SM_ML_TIER_HIGH_RISK", 0.100))
+            _m = float(getattr(config, "SM_ANTI_CHOP_RISK_MULT", 0.50))
+            _fl = float(getattr(config, "SM_ANTI_CHOP_MIN_RISK", 0.030))
+            _norm_s = f"{_lo*100:.0f}/{_mid*100:.0f}/{_hi*100:.0f}%"
+            _chop_s = f"{max(_fl, _lo*_m)*100:.0f}/{max(_fl, _mid*_m)*100:.0f}/{max(_fl, _hi*_m)*100:.0f}%"
+            size_txt = (
+                f"риск {_norm_s} (ML) ⇄ {_chop_s} (Anti-Chop)/стоп (потолок {config.SM_MAX_NOTIONAL_PCT*100:.0f}%)"
+                if config.SM_NOTIONAL_USDT <= 0 else f"${config.SM_NOTIONAL_USDT:.0f}/сделка"
+            )
+        else:
+            ac_txt = (
+                f"⇄{config.SM_RISK_PCT*getattr(config, 'SM_ANTI_CHOP_RISK_MULT', 0.50)*100:.1f}% (Anti-Chop, ML>={getattr(config, 'SM_ML_V7_MIN_PROB', 0.22)*100:.0f}%)"
+                if getattr(config, "SM_ANTI_CHOP_ENABLED", True) else ""
+            )
+            size_txt = (f"риск {config.SM_RISK_PCT*100:.1f}%{ac_txt}/стоп (потолок {config.SM_MAX_NOTIONAL_PCT*100:.0f}%)"
+                        if config.SM_NOTIONAL_USDT <= 0 else f"${config.SM_NOTIONAL_USDT:.0f}/сделка")
         ttl_txt = "выкл" if config.SM_TTL_HOURS <= 0 else f"{config.SM_TTL_HOURS}ч"
         win_txt = "24/7" if getattr(config, "SM_TRADE_24H", True) else "08-24"
         print(f"🧠 [SM v7 Dual-ML (Entry+Exit)] {TF_INTERVAL.upper()} Don{getattr(config, 'SM_DON_N', 24)} TP{config.SM_TP1_R:.1f}R | {size_txt}, {config.SM_LEVERAGE}x Cross | "
