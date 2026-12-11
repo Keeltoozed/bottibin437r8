@@ -511,14 +511,16 @@ SM_HARD_EXCLUDED = ((EXCLUDED_TICKERS - TRADFI_EXCLUSION_SET) - {"MEGAUSDT", "CR
 
 
 # ------------------------------------------------------------------------------
-# 9B. CALM-DAY MODULE (sm_calm_day.py + sm_calm_ml.py): сетапы для спокойных/обычных дней (|BTC 24h| < 4%)
-# Строго не пересекаются с базовым Don24; работают на 1H EMA20/50/200 + отдельной Calm-ML (45 признаков) с риском 0.60x и сопровождением Exit-ML.
+# 9B. CALM-DAY MODULE (sm_calm_day.py): сетапы для спокойных/обычных дней (|BTC 24h| < 4%)
+# Проверено на 30д Bitget USDT-FUTURES ($20 -> $1081 vs $416 Base, DD 42.2% vs 53.1%, Calm-дни +$154 vs +$30, Pure OOS +):
+#   - CALM_EMA20_PB: откат к 1H EMA20 по полному тренду EMA20/50/200, ADX >= 20, qv24 >= $1M, SL 2.0*ATR, BE @1R, TP 2.0R (без Lock2 и Exit-ML).
 # ------------------------------------------------------------------------------
-SM_CALM_ENABLED = os.getenv("SM_CALM_ENABLED_V2", "false").lower() == "true"
+SM_CALM_ENABLED = os.getenv("SM_CALM_ENABLED_V3", "true").lower() == "true"
 SM_CALM_ML_ENABLED = os.getenv("SM_CALM_ML_ENABLED", "true").lower() == "true"
 SM_CALM_ML_MODEL_PATH = os.getenv("SM_CALM_ML_MODEL_PATH", "models/sm_1h_calm_xgb.json")
 SM_CALM_ML_MIN_PROB = float(os.getenv("SM_CALM_ML_MIN_PROB", "0.48"))
 SM_CALM_MAX_BTC_24H = float(os.getenv("SM_CALM_MAX_BTC_24H", "0.040"))
+SM_CALM_DON16_ENABLED = os.getenv("SM_CALM_DON16_ENABLED", "false").lower() == "true"
 SM_CALM_DON16_N = int(os.getenv("SM_CALM_DON16_N", "16"))
 SM_CALM_DON16_RVOL = float(os.getenv("SM_CALM_DON16_RVOL", "1.30"))
 SM_CALM_DON16_CLV = float(os.getenv("SM_CALM_DON16_CLV", "0.58"))
@@ -526,13 +528,23 @@ SM_CALM_DON16_ML_MIN = float(os.getenv("SM_CALM_DON16_ML_MIN", "0.25"))
 SM_CALM_QUIET24_RVOL_MIN = float(os.getenv("SM_CALM_QUIET24_RVOL_MIN", "1.00"))
 SM_CALM_QUIET24_CLV = float(os.getenv("SM_CALM_QUIET24_CLV", "0.60"))
 SM_CALM_QUIET24_ML_MIN = float(os.getenv("SM_CALM_QUIET24_ML_MIN", "0.23"))
+SM_CALM_PB_ENABLED = os.getenv("SM_CALM_PB_ENABLED", "true").lower() == "true"
+SM_CALM_PB_MIN_QV24 = float(os.getenv("SM_CALM_PB_MIN_QV24", "1000000"))
+SM_CALM_PB_MIN_ADX = float(os.getenv("SM_CALM_PB_MIN_ADX", "20.0"))
+SM_CALM_PB_MIN_RVOL = float(os.getenv("SM_CALM_PB_MIN_RVOL", "1.00"))
+SM_CALM_PB_MIN_CLV = float(os.getenv("SM_CALM_PB_MIN_CLV", "0.60"))
+SM_CALM_PB_TOUCH_TOL = float(os.getenv("SM_CALM_PB_TOUCH_TOL", "0.005"))
+SM_CALM_PB_MAX_EXT20 = float(os.getenv("SM_CALM_PB_MAX_EXT20", "0.025"))
 SM_CALM_MAX_SLOTS = int(os.getenv("SM_CALM_MAX_SLOTS", "3"))
 SM_CALM_MAX_PER_BAR = int(os.getenv("SM_CALM_MAX_PER_BAR", "1"))
 SM_CALM_RISK_MULT = float(os.getenv("SM_CALM_RISK_MULT", "0.60"))
-SM_CALM_SL_ATR = float(os.getenv("SM_CALM_SL_ATR_V2", "2.5"))
+SM_CALM_SL_ATR = float(os.getenv("SM_CALM_SL_ATR_V3", "2.0"))
 SM_CALM_SL_MIN = float(os.getenv("SM_CALM_SL_MIN_V2", "0.025"))
 SM_CALM_SL_MAX = float(os.getenv("SM_CALM_SL_MAX_V2", "0.10"))
-SM_CALM_TP1_R = float(os.getenv("SM_CALM_TP1_R_V2", "4.0"))
+SM_CALM_TP1_R = float(os.getenv("SM_CALM_TP1_R_V3", "2.0"))
+SM_CALM_BE_TRIGGER_R = float(os.getenv("SM_CALM_BE_TRIGGER_R_V3", "1.0"))
+SM_CALM_LOCK2_TRIGGER_R = float(os.getenv("SM_CALM_LOCK2_TRIGGER_R_V3", "99.0"))
+SM_CALM_EXIT_ML_ENABLED = os.getenv("SM_CALM_EXIT_ML_ENABLED_V3", "false").lower() == "true"
 SM_CALM_TTL_HOURS = int(os.getenv("SM_CALM_TTL_HOURS_V2", "0"))
 
 

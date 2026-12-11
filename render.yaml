@@ -209,8 +209,14 @@ services:
         value: "false"
       - key: GEMINI_EXIT_ENABLED_V6
         value: "false"
-      - key: SM_CALM_ENABLED_V2
+      - key: SM_CALM_ENABLED_V3
+        value: "true"
+      - key: SM_CALM_DON16_ENABLED
         value: "false"
+      - key: SM_CALM_PB_ENABLED
+        value: "true"
+      - key: SM_CALM_PB_MIN_QV24
+        value: "1000000"
       - key: SM_CALM_ML_ENABLED
         value: "true"
       - key: SM_CALM_ML_MODEL_PATH
@@ -223,13 +229,19 @@ services:
         value: "3"
       - key: SM_CALM_RISK_MULT
         value: "0.60"
-      - key: SM_CALM_SL_ATR_V2
-        value: "2.5"
+      - key: SM_CALM_SL_ATR_V3
+        value: "2.0"
       - key: SM_CALM_SL_MIN_V2
         value: "0.025"
       - key: SM_CALM_SL_MAX_V2
         value: "0.10"
-      - key: SM_CALM_TP1_R_V2
-        value: "4.0"
+      - key: SM_CALM_TP1_R_V3
+        value: "2.0"
+      - key: SM_CALM_BE_TRIGGER_R_V3
+        value: "1.0"
+      - key: SM_CALM_LOCK2_TRIGGER_R_V3
+        value: "99.0"
+      - key: SM_CALM_EXIT_ML_ENABLED_V3
+        value: "false"
       - key: SM_CALM_TTL_HOURS_V2
         value: "0"

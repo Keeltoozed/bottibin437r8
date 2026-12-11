@@ -745,8 +745,10 @@ class SmartMoneyLive:
             if margin < config.SM_MIN_MARGIN_USDT:
                 skip = "маржа слишком мала"
             else:
-                be_trig = float(getattr(config, "SM_BE_TRIGGER_R", 99.0))
+                be_trig = float(c.get("be_trigger_r", getattr(config, "SM_BE_TRIGGER_R", 99.0))) if is_calm else float(getattr(config, "SM_BE_TRIGGER_R", 99.0))
                 safe_r = be_trig if 0 < be_trig < 90.0 else 99.0
+                l2_trig = float(c.get("lock2_trigger_r", getattr(config, "SM_LOCK2_TRIGGER_R", 2.0))) if is_calm else float(getattr(config, "SM_LOCK2_TRIGGER_R", 2.0))
+                use_exit_ml = bool(c.get("use_exit_ml", True)) if is_calm else True
                 don_n = int(getattr(config, "SM_DON_N", 48))
                 setup_tag = c.get("setup", f"1H_DON{don_n}")
                 plan = {
@@ -757,8 +759,9 @@ class SmartMoneyLive:
                     "trail_r": 99.0, "early_be_r": safe_r,
                     "safe_lock_r": float(getattr(config, "SM_SAFE_LOCK_R", 0.0)),
                     "safe_buf_pct": float(getattr(config, "SM_SAFE_BUFFER_PCT", 0.0020)),
-                    "lock2_trigger_r": float(getattr(config, "SM_LOCK2_TRIGGER_R", 2.0)),
+                    "lock2_trigger_r": l2_trig,
                     "lock2_lock_r": float(getattr(config, "SM_LOCK2_LOCK_R", 1.0)),
+                    "exit_ml_enabled": use_exit_ml,
                     "ttl_hours": ttl_h,
                     "stag_min": config.SM_STAG_MINUTES, "stag_mfe_r": config.SM_STAG_MFE_R,
                 }
@@ -1001,6 +1004,8 @@ class SmartMoneyLive:
         for sym, pos in list(portfolio.open_positions.items()):
             ep = pos.get("exit_plan") or {}
             if not str(ep.get("profile", "")).startswith("SMART_MONEY_TG"):
+                continue
+            if ep.get("exit_ml_enabled") is False:
                 continue
             opened_at = float(pos.get("opened_at", now))
             age_h = (now - opened_at) / 3600.0

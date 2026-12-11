@@ -460,15 +460,18 @@ async def run_suite():
     binance_client.active_mirror_idx = 0
     print(f"  ✓ Защита от пропуска сделок при смене зеркала (failover bybit->bitget): STRKUSDT докачан до {len(_strk_df)} свечей!")
 
-    # Проверка модуля спокойных дней sm_calm_day (по умолчанию выключен: SM_CALM_ENABLED=False) и модели sm_calm_ml
+    # Проверка модуля спокойных дней sm_calm_day (по умолчанию включён: CALM_EMA20_PB; опциональный CALM_DON16 + sm_calm_ml)
     import numpy as np
     import pandas as pd
     import sm_calm_day
     from sm_calm_ml import sm_calm_ml
     from smart_money_engine import compute_1h_donchian_features
-    assert config.SM_CALM_ENABLED is False, f"Режим спокойной торговли должен быть отключён по умолчанию, получено {config.SM_CALM_ENABLED}"
+    assert config.SM_CALM_ENABLED is True, f"Режим спокойной торговли должен быть включён по умолчанию, получено {config.SM_CALM_ENABLED}"
+    assert config.SM_CALM_PB_ENABLED is True and abs(config.SM_CALM_TP1_R - 2.0) < 1e-6 and abs(config.SM_CALM_SL_ATR - 2.0) < 1e-6
     _old_calm_en = config.SM_CALM_ENABLED
-    config.SM_CALM_ENABLED = True
+    _old_don16_en = config.SM_CALM_DON16_ENABLED
+    _old_calm_sl = config.SM_CALM_SL_ATR
+    _old_calm_tp = config.SM_CALM_TP1_R
     try:
         assert sm_calm_day.is_calm_regime(0.018) is True and sm_calm_day.is_calm_regime(-0.08) is False
 
@@ -494,6 +497,37 @@ async def run_suite():
         # Бары 243..258 ниже 2.02
         _high_base[243:259] = np.minimum(_high_base[243:259], 2.02)
         _btc_syn = pd.DataFrame({"time_s": _ts_arr, "open": _close_base, "high": _high_base, "low": _low_base, "close": _close_base, "quote_vol": _qv_base})
+
+        # 0) Основной режим CALM_EMA20_PB (qv24 >= $1M, касание EMA20, ADX >= 20, CLV >= 0.60)
+        _cpb = _close_base.copy()
+        _opb = _cpb * 0.997
+        _hpb = _cpb * 1.005
+        _lpb = _cpb * 0.995
+        _qpb = np.full(_n_bars, 80000.0)  # 24h sum = $1.92M >= $1M
+        _hpb[238] = 2.15  # выше последнего бара (нет пробоя Don24)
+        _e20_pb = float(pd.Series(_cpb[:-1]).ewm(span=20, adjust=False).mean().iloc[-1])
+        _opb[-1] = _e20_pb * 0.999
+        _lpb[-1] = _e20_pb * 0.996
+        _cpb[-1] = _e20_pb * 1.009
+        _hpb[-1] = _e20_pb * 1.010
+        _qpb[-1] = 100000.0  # RVOL = 1.25
+        _df_pb = pd.DataFrame({"time_s": _ts_arr, "open": _opb, "high": _hpb, "low": _lpb, "close": _cpb, "quote_vol": _qpb})
+        assert sm_calm_day.passes_calm_prefilter(_cpb, _hpb, _lpb, _qpb) is True, "passes_calm_prefilter должен пропускать CALM_EMA20_PB"
+        _f_pb = compute_1h_donchian_features(_df_pb, don_n=24)
+        _out_pb = sm_calm_day.evaluate_calm_1h(_df_pb, _f_pb, _btc_syn, 0.5, None, mkt_er24=0.35, calm_ml_model=None)
+        assert len(_out_pb) == 1 and _out_pb[0]["setup"] == "CALM_EMA20_PB" and _out_pb[0]["is_calm"] is True, f"CALM_EMA20_PB err: {_out_pb}"
+        assert abs(_out_pb[0]["tp1_r"] - 2.0) < 1e-6 and abs(_out_pb[0]["sl_atr"] - 2.0) < 1e-6 and _out_pb[0]["lock2_trigger_r"] >= 90.0 and _out_pb[0]["use_exit_ml"] is False, f"CALM_EMA20_PB exit cfg err: {_out_pb}"
+
+        # Низкий оборот (< $1M) не должен проходить CALM_EMA20_PB
+        _qpb_low = np.full(_n_bars, 20000.0); _qpb_low[-1] = 25000.0
+        _df_pb_low = pd.DataFrame({"time_s": _ts_arr, "open": _opb, "high": _hpb, "low": _lpb, "close": _cpb, "quote_vol": _qpb_low})
+        _f_pb_low = compute_1h_donchian_features(_df_pb_low, don_n=24)
+        assert sm_calm_day.evaluate_calm_1h(_df_pb_low, _f_pb_low, _btc_syn, 0.5, None, mkt_er24=0.35, calm_ml_model=None) == [], "qv24 < $1M не должен проходить CALM_EMA20_PB!"
+
+        # Проверяем также опциональный CALM_DON16 / CALM_QUIET24 + Calm-ML v1
+        config.SM_CALM_DON16_ENABLED = True
+        config.SM_CALM_SL_ATR = 2.5
+        config.SM_CALM_TP1_R = 4.0
 
         # 1) CALM_DON16: close=2.05 (>2.02 Don16, <2.08 Don24), RVOL=1.35, CLV=0.80 + реальный инференс sm_calm_ml
         _c1, _h1, _l1, _q1 = _close_base.copy(), _high_base.copy(), _low_base.copy(), _qv_base.copy()
@@ -531,9 +565,12 @@ async def run_suite():
         _df4 = pd.DataFrame({"time_s": _ts_arr, "open": _c4 * 0.99, "high": _h4, "low": _l4, "close": _c4, "quote_vol": _q1})
         _f4 = compute_1h_donchian_features(_df4, don_n=24)
         assert sm_calm_day.evaluate_calm_1h(_df4, _f4, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55)) == [], "Без полного стека EMA200 вход должен быть запрещён!"
-        print(f"  ✓ SM_CALM_ENABLED=False по умолчанию; при включении Calm-ML v1 (45 признаков, p_real={_p_real_calm*100:.1f}%) работает корректно!")
+        print(f"  ✓ CALM_EMA20_PB активен по умолчанию (SL=2.0*ATR, TP=2.0R) + Calm-ML v1 (p_real={_p_real_calm*100:.1f}%) работает корректно!")
     finally:
         config.SM_CALM_ENABLED = _old_calm_en
+        config.SM_CALM_DON16_ENABLED = _old_don16_en
+        config.SM_CALM_SL_ATR = _old_calm_sl
+        config.SM_CALM_TP1_R = _old_calm_tp
 
     # Mocked end-to-end тест BitgetFuturesExecutor.self_test_order_roundtrip (Cross Margin без holdSide, market без force, preset fallback -> tpsl -> SL update -> close)
     _orig_req = bitget_executor._request
