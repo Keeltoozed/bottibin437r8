@@ -716,13 +716,22 @@ with tab_pos:
                         f"(при R={float(pos.get('ml_exit_r_now', 0.0)):+.2f}) → {pos.get('ml_exit_verdict', '🛡️ Держим')}"
                     )
                 elif str((pos.get("exit_plan") or {}).get("profile", "")).startswith("SMART_MONEY_TG"):
+                    _ep_ui = pos.get("exit_plan") or {}
                     _age_m = int(max(0.0, (time.time() - float(pos.get("opened_at", time.time()))) / 60.0))
-                    _min_a = float(getattr(config, "SM_EXIT_ML_MIN_AGE_H", 1.0))
-                    _iv_m = int(getattr(config, "SM_EXIT_ML_INTERVAL_MIN", 15))
-                    if _age_m < int(_min_a * 60):
-                        st.caption(f"🤖 Bot #2 Exit-ML: ждёт {_min_a:.1f}ч возраста (прошло {_age_m}м, проверки каждые {_iv_m}м)")
+                    if _ep_ui.get("exit_ml_enabled") is False:
+                        _ttl_u = int(_ep_ui.get("ttl_hours", 36) or 0)
+                        _ttl_s = f" | TTL {_ttl_u}ч" if _ttl_u > 0 else ""
+                        st.caption(
+                            f"🌤️ Calm-сопровождение (без Exit-ML): БУ @{float(_ep_ui.get('early_be_r', 0.8)):.1f}R "
+                            f"(+{float(_ep_ui.get('safe_lock_r', 0.20)):.2f}R) | TP {float(_ep_ui.get('tp1_r', 1.5)):.1f}R{_ttl_s} (прошло {_age_m}м)"
+                        )
                     else:
-                        st.caption(f"🤖 Bot #2 Exit-ML: ожидает плановую {_iv_m}-мин проверку (прошло {_age_m}м)")
+                        _min_a = float(getattr(config, "SM_EXIT_ML_MIN_AGE_H", 1.0))
+                        _iv_m = int(getattr(config, "SM_EXIT_ML_INTERVAL_MIN", 15))
+                        if _age_m < int(_min_a * 60):
+                            st.caption(f"🤖 Bot #2 Exit-ML: ждёт {_min_a:.1f}ч возраста (прошло {_age_m}м, проверки каждые {_iv_m}м)")
+                        else:
+                            st.caption(f"🤖 Bot #2 Exit-ML: ожидает плановую {_iv_m}-мин проверку (прошло {_age_m}м)")
                 st.divider()
 
     # --------------------------------------------------------------------------

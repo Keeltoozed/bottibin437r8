@@ -729,7 +729,8 @@ class PortfolioTracker:
             "closed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "closed_at_ts": time.time(),
             "duration_sec": int(time.time() - pos["opened_at"]),
-            "live_mode": bool(pos.get("live_mode", False))
+            "live_mode": bool(pos.get("live_mode", False)),
+            "is_calm": bool(pos.get("is_calm", False)),
         }
         self.trade_history.append(trade_record)
         del self.open_positions[symbol]
@@ -928,12 +929,13 @@ class PortfolioTracker:
             fallback_utc_offset=fallback_utc_offset,
         )
 
-    def get_anti_chop_state(self) -> Dict[str, Any]:
+    def get_anti_chop_state(self, calm_only: bool = False) -> Dict[str, Any]:
         """Рассчитывает текущее состояние двустороннего Anti-Chop риска (8.0% ⇄ 4.0%)."""
         summary = self.get_portfolio_summary()
         eq = float(summary.get("equity", self.cash))
         peak = max(float(getattr(self, "peak_equity", eq) or eq), eq)
-        return compute_anti_chop_state(self.trade_history, eq, peak)
+        hist = [t for t in self.trade_history if isinstance(t, dict) and t.get("is_calm")] if calm_only else self.trade_history
+        return compute_anti_chop_state(hist, eq, peak)
 
     def get_portfolio_summary(self) -> Dict[str, Any]:
         """Возвращает агрегированную сводку (с честным учетом залоговой маржи в Equity!)."""

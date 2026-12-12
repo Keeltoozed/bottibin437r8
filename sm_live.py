@@ -582,7 +582,13 @@ class SmartMoneyLive:
         cands.sort(key=lambda c: (not bool(c.get("is_calm", False)), c.get("rank", 0.0), c["score"], c["atr"]), reverse=True)
         ml_rej = int(rej.get("ml_v7", 0)) + int(rej.get("calm_ml", 0))
         hg_cnt = len(cands) + ml_rej
-        calm_tag = " | 🌤️ Calm-Day ON" if calm_active else ""
+        dead_active = (BAR == 3600) and sm_calm_day.is_dead_regime(btc_tr)
+        if dead_active:
+            calm_tag = f" | 🌤️ Calm-MR+Pump ON (Don24≤{int(getattr(config, 'SM_DEAD_MAX_DON_SLOTS', 3))})"
+        elif calm_active:
+            calm_tag = " | 🌤️ Calm-MR+Pump ON"
+        else:
+            calm_tag = ""
         portfolio.last_universe_count = len(syms_all)
         portfolio.last_scan_str = time.strftime("%H:%M:%S")
         portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7 TP{config.SM_TP1_R:.0f}R (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{calm_tag}"
@@ -671,6 +677,10 @@ class SmartMoneyLive:
         is_calm = bool(c.get("is_calm", False))
         same_side_cnt = sum(1 for p in portfolio.open_positions.values() if p.get("side") == side)
         calm_open_cnt = sum(1 for p in portfolio.open_positions.values() if p.get("is_calm"))
+        calm_same_side_cnt = sum(1 for p in portfolio.open_positions.values() if p.get("is_calm") and p.get("side") == side)
+        don_open_cnt = sum(1 for p in portfolio.open_positions.values() if not p.get("is_calm"))
+        is_dead = (BAR == 3600) and sm_calm_day.is_dead_regime(btc_tr)
+        dead_don_cap = int(getattr(config, "SM_DEAD_MAX_DON_SLOTS", 3))
         if sym in portfolio.open_positions:
             skip = "уже открыта"
         elif (bar - self.last_signal_bar.get(sym, 0) < cd_bars * BAR) or (last_close_ts > 0 and (time.time() - last_close_ts) < cd_bars * BAR):
@@ -680,9 +690,13 @@ class SmartMoneyLive:
             skip = "слоты заняты"
         elif same_side_cnt >= int(getattr(config, "SM_MAX_SAME_SIDE", 6)):
             skip = "лимит стороны"
-        elif is_calm and calm_open_cnt >= int(getattr(config, "SM_CALM_MAX_SLOTS", 3)):
+        elif (not is_calm) and is_dead and dead_don_cap > 0 and don_open_cnt >= dead_don_cap:
+            skip = f"лимит Don24 в тихий день ({dead_don_cap})"
+        elif is_calm and calm_open_cnt >= int(getattr(config, "SM_CALM_MAX_SLOTS", 5)):
             skip = "лимит calm-слотов"
-        elif is_calm and self.calm_bar_opened.get((bar, side_i), 0) >= int(getattr(config, "SM_CALM_MAX_PER_BAR", 1)):
+        elif is_calm and calm_same_side_cnt >= int(getattr(config, "SM_CALM_MAX_SAME_SIDE", 3)):
+            skip = "лимит calm-стороны"
+        elif is_calm and self.calm_bar_opened.get((bar, side_i), 0) >= int(getattr(config, "SM_CALM_MAX_PER_BAR", 2)):
             skip = "лимит calm на свечу"
         elif (not is_calm) and self.bar_opened.get((bar, side_i), 0) >= int(getattr(config, "SM_MAX_PER_BAR", 2)):
             skip = "лимит на свечу"
@@ -714,7 +728,7 @@ class SmartMoneyLive:
             sl_max_eff = float(c.get("sl_max", config.SM_SL_MAX)) if is_calm else config.SM_SL_MAX
             sl_pct = sl_pct_for(c["atr"], sl_atr_eff, sl_min_eff, sl_max_eff)
             r1 = float(c.get("tp1_r", config.SM_TP1_R)) if is_calm else config.SM_TP1_R
-            ac = portfolio.get_anti_chop_state()
+            ac = portfolio.get_anti_chop_state(calm_only=is_calm)
             ml_rk = compute_smart_ml_risk(None if is_calm else c.get("ml_p"), ac)
             risk_pct_eff = float(ml_rk["risk_pct"]) * (float(c.get("risk_mult", 1.0)) if is_calm else 1.0)
             tier_lbl = f" {ml_rk['tier_tag']}" if ml_rk["tier_tag"] else ""
@@ -757,7 +771,7 @@ class SmartMoneyLive:
                     "tp2_r": round(r1 * 1.25, 2), "tp2_share": 0.0, "tp2_lock_r": 0.0,
                     "tp3_r": round(r1 * 1.5, 2), "tp3_share": 0.0, "tp3_lock_r": 0.0,
                     "trail_r": 99.0, "early_be_r": safe_r,
-                    "safe_lock_r": float(getattr(config, "SM_SAFE_LOCK_R", 0.0)),
+                    "safe_lock_r": float(c.get("safe_lock_r", getattr(config, "SM_SAFE_LOCK_R", 0.25))) if is_calm else float(getattr(config, "SM_SAFE_LOCK_R", 0.25)),
                     "safe_buf_pct": float(getattr(config, "SM_SAFE_BUFFER_PCT", 0.0020)),
                     "lock2_trigger_r": l2_trig,
                     "lock2_lock_r": float(getattr(config, "SM_LOCK2_LOCK_R", 1.0)),
@@ -858,10 +872,10 @@ class SmartMoneyLive:
             "decision": dec_lbl,
             "confidence": ml_v,
             "ml_prob": round(ml_v * 100.0, 1) if ml_v > 0 else None,
-            "model": "SM-ML v7 Dual-XGB (JSON)",
+            "model": c.get("ml_source", "Rule-Based Calm") if is_calm else "SM-ML v7 Dual-XGB (JSON)",
             "surge": round(float(c.get("rvol", _fv("rvol"))), 2),
             "pullback": 0.0,
-            "reason": f"1H Don{int(getattr(config, 'SM_DON_N', 24))} | " + ("Вход открыт" if skip is None else f"Пропуск: {skip}"),
+            "reason": (f"🌤️ {c.get('setup', 'CALM')} | " if is_calm else f"1H Don{int(getattr(config, 'SM_DON_N', 24))} | ") + ("Вход открыт" if skip is None else f"Пропуск: {skip}"),
             "price": row.get("entry") or c["close"],
             "sl": None,
             "tp1": row.get("tp1"),

@@ -211,10 +211,52 @@ services:
         value: "false"
       - key: SM_CALM_ENABLED_V3
         value: "true"
+      - key: SM_DEAD_MAX_BTC_24H_V4
+        value: "0.025"
+      - key: SM_DEAD_MAX_DON_SLOTS_V5
+        value: "3"
+      - key: SM_CALM_PUMP_FADE_ENABLED_V5
+        value: "true"
+      - key: SM_CALM_PUMP_MIN_PCT_V5
+        value: "0.15"
+      - key: SM_CALM_PUMP_Z_MIN_V5
+        value: "2.0"
+      - key: SM_CALM_PUMP_RSI_MIN_V5
+        value: "75.0"
+      - key: SM_CALM_PUMP_MIN_RVOL_V5
+        value: "2.00"
+      - key: SM_CALM_PUMP_MAX_CLV_V5
+        value: "0.42"
+      - key: SM_CALM_PUMP_MAX_BTC24_V5
+        value: "0.015"
+      - key: SM_CALM_PUMP_MAX_BTC4_V5
+        value: "0.005"
+      - key: SM_CALM_MR_ENABLED_V4
+        value: "true"
+      - key: SM_CALM_MR_MIN_QV24_V4
+        value: "1000000"
+      - key: SM_CALM_MR_MIN_ATR_V4
+        value: "0.006"
+      - key: SM_CALM_MR_Z_MIN_V4
+        value: "2.2"
+      - key: SM_CALM_MR_RSI_DIST_V4
+        value: "22.0"
+      - key: SM_CALM_MR_MIN_RVOL_V4
+        value: "1.50"
+      - key: SM_CALM_MR_MIN_CLV_V4
+        value: "0.55"
+      - key: SM_CALM_MR_MAX_ADX_V4
+        value: "30.0"
+      - key: SM_CALM_MR_MAX_BTC4_AGAINST_V4
+        value: "0.008"
+      - key: SM_CALM_MR_SL_MIN_V4
+        value: "0.020"
+      - key: SM_CALM_MR_SL_MAX_V4
+        value: "0.080"
       - key: SM_CALM_DON16_ENABLED
         value: "false"
-      - key: SM_CALM_PB_ENABLED
-        value: "true"
+      - key: SM_CALM_PB_ENABLED_V4
+        value: "false"
       - key: SM_CALM_PB_MIN_QV24
         value: "1000000"
       - key: SM_CALM_ML_ENABLED
@@ -225,23 +267,29 @@ services:
         value: "0.48"
       - key: SM_CALM_MAX_BTC_24H
         value: "0.040"
-      - key: SM_CALM_MAX_SLOTS
+      - key: SM_CALM_MAX_SLOTS_V5
+        value: "5"
+      - key: SM_CALM_MAX_SAME_SIDE_V5
         value: "3"
-      - key: SM_CALM_RISK_MULT
-        value: "0.60"
+      - key: SM_CALM_MAX_PER_BAR_V5
+        value: "2"
+      - key: SM_CALM_RISK_MULT_V5
+        value: "1.00"
       - key: SM_CALM_SL_ATR_V3
         value: "2.0"
       - key: SM_CALM_SL_MIN_V2
         value: "0.025"
       - key: SM_CALM_SL_MAX_V2
         value: "0.10"
-      - key: SM_CALM_TP1_R_V3
-        value: "2.0"
-      - key: SM_CALM_BE_TRIGGER_R_V3
-        value: "1.0"
+      - key: SM_CALM_TP1_R_V4
+        value: "1.5"
+      - key: SM_CALM_BE_TRIGGER_R_V4
+        value: "0.8"
+      - key: SM_CALM_SAFE_LOCK_R_V4
+        value: "0.20"
       - key: SM_CALM_LOCK2_TRIGGER_R_V3
         value: "99.0"
       - key: SM_CALM_EXIT_ML_ENABLED_V3
         value: "false"
-      - key: SM_CALM_TTL_HOURS_V2
-        value: "0"
+      - key: SM_CALM_TTL_HOURS_V4
+        value: "36"

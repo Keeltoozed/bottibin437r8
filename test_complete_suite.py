@@ -460,20 +460,29 @@ async def run_suite():
     binance_client.active_mirror_idx = 0
     print(f"  ✓ Защита от пропуска сделок при смене зеркала (failover bybit->bitget): STRKUSDT докачан до {len(_strk_df)} свечей!")
 
-    # Проверка модуля спокойных дней sm_calm_day (по умолчанию включён: CALM_EMA20_PB; опциональный CALM_DON16 + sm_calm_ml)
+    # Проверка модуля спокойных дней sm_calm_day (по умолчанию: CALM_PUMP_FADE + CALM_MR_EXT + Dead-Day Don24<=3; опционально CALM_EMA20_PB / CALM_DON16)
     import numpy as np
     import pandas as pd
     import sm_calm_day
     from sm_calm_ml import sm_calm_ml
     from smart_money_engine import compute_1h_donchian_features
     assert config.SM_CALM_ENABLED is True, f"Режим спокойной торговли должен быть включён по умолчанию, получено {config.SM_CALM_ENABLED}"
-    assert config.SM_CALM_PB_ENABLED is True and abs(config.SM_CALM_TP1_R - 2.0) < 1e-6 and abs(config.SM_CALM_SL_ATR - 2.0) < 1e-6
+    assert config.SM_CALM_PUMP_FADE_ENABLED is True and config.SM_CALM_MR_ENABLED is True and config.SM_CALM_PB_ENABLED is False
+    assert abs(config.SM_CALM_TP1_R - 1.5) < 1e-6 and abs(config.SM_CALM_BE_TRIGGER_R - 0.8) < 1e-6
+    assert config.SM_CALM_TTL_HOURS == 36 and config.SM_DEAD_MAX_DON_SLOTS == 3
+    assert config.SM_CALM_MAX_SLOTS == 5 and config.SM_CALM_MAX_SAME_SIDE == 3 and config.SM_CALM_MAX_PER_BAR == 2 and abs(config.SM_CALM_RISK_MULT - 1.0) < 1e-6
     _old_calm_en = config.SM_CALM_ENABLED
+    _old_pump_en = config.SM_CALM_PUMP_FADE_ENABLED
+    _old_mr_en = config.SM_CALM_MR_ENABLED
+    _old_pb_en = config.SM_CALM_PB_ENABLED
     _old_don16_en = config.SM_CALM_DON16_ENABLED
     _old_calm_sl = config.SM_CALM_SL_ATR
     _old_calm_tp = config.SM_CALM_TP1_R
+    _old_calm_be = config.SM_CALM_BE_TRIGGER_R
+    _old_calm_ttl = config.SM_CALM_TTL_HOURS
     try:
         assert sm_calm_day.is_calm_regime(0.018) is True and sm_calm_day.is_calm_regime(-0.08) is False
+        assert sm_calm_day.is_dead_regime(0.015) is True and sm_calm_day.is_dead_regime(0.035) is False
 
         _calm_bundle = sm_calm_ml.load()
         assert _calm_bundle is not None and _calm_bundle.get("format") == "xgb_json_v1"
@@ -498,7 +507,90 @@ async def run_suite():
         _high_base[243:259] = np.minimum(_high_base[243:259], 2.02)
         _btc_syn = pd.DataFrame({"time_s": _ts_arr, "open": _close_base, "high": _high_base, "low": _low_base, "close": _close_base, "quote_vol": _qv_base})
 
-        # 0) Основной режим CALM_EMA20_PB (qv24 >= $1M, касание EMA20, ADX >= 20, CLV >= 0.60)
+        # 0) Основной режим CALM_MR_EXT: перепроданный всплеск в боковике (ADX <= 30, BB_Z <= -2.2, RSI <= 28, RVOL >= 1.5, бычья свеча разворота)
+        _cmr = np.full(_n_bars, 1.000, dtype=np.float64) + 0.008 * np.sin(np.linspace(0, 30 * np.pi, _n_bars))
+        _omr = _cmr.copy()
+        _hmr = _cmr + 0.004
+        _lmr = _cmr - 0.004
+        _qmr = np.full(_n_bars, 80000.0)  # 24h sum >= $1M
+        # Кульминация пролива на предпоследнем баре + бычий разворот на последнем баре
+        _omr[-2] = _cmr[-3]
+        _cmr[-2] = _cmr[-3] - 0.055
+        _hmr[-2] = _omr[-2] + 0.003
+        _lmr[-2] = _cmr[-2] - 0.005
+        _qmr[-2] = 200000.0  # RVOL[-2] = 2.5x
+        _omr[-1] = _cmr[-2]
+        _cmr[-1] = _cmr[-2] + 0.025
+        _hmr[-1] = _cmr[-1] + 0.002
+        _lmr[-1] = _omr[-1] - 0.002  # CLV = (close - low)/(high - low) > 0.85
+        _qmr[-1] = 160000.0
+        _btc_flat = pd.DataFrame({
+            "time_s": _ts_arr,
+            "open": np.full(_n_bars, 100.0),
+            "high": np.full(_n_bars, 100.2),
+            "low": np.full(_n_bars, 99.8),
+            "close": np.full(_n_bars, 100.0),
+            "quote_vol": _qv_base,
+        })
+        _df_mr = pd.DataFrame({"time_s": _ts_arr, "open": _omr, "high": _hmr, "low": _lmr, "close": _cmr, "quote_vol": _qmr})
+        assert sm_calm_day.passes_calm_prefilter(_cmr, _hmr, _lmr, _qmr) is True, "passes_calm_prefilter должен пропускать CALM_MR_EXT"
+        _f_mr = compute_1h_donchian_features(_df_mr, don_n=24)
+        _out_mr = sm_calm_day.evaluate_calm_1h(_df_mr, _f_mr, _btc_flat, 0.5, None, mkt_er24=0.25, calm_ml_model=None)
+        assert len(_out_mr) == 1 and _out_mr[0]["setup"] == "CALM_MR_EXT" and _out_mr[0]["side"] == 1 and _out_mr[0]["is_calm"] is True, f"CALM_MR_EXT err: {_out_mr}"
+        assert abs(_out_mr[0]["tp1_r"] - 1.5) < 1e-6 and abs(_out_mr[0]["be_trigger_r"] - 0.8) < 1e-6 and abs(_out_mr[0]["safe_lock_r"] - 0.20) < 1e-6
+        assert _out_mr[0]["ttl_hours"] == 36 and _out_mr[0]["use_exit_ml"] is False and abs(_out_mr[0]["sl_min"] - 0.020) < 1e-6 and abs(_out_mr[0]["sl_max"] - 0.080) < 1e-6
+
+        # Защита от трендового ножа (ADX > 30) -> отказ calm_mr_adx
+        _cmr_trend = np.linspace(2.00, 1.30, _n_bars)
+        _omr_t = _cmr_trend * 1.003; _hmr_t = _cmr_trend * 1.005; _lmr_t = _cmr_trend * 0.995
+        _omr_t[-2] = _cmr_trend[-3]; _cmr_trend[-2] = _cmr_trend[-3] - 0.070; _hmr_t[-2] = _omr_t[-2]; _lmr_t[-2] = _cmr_trend[-2] - 0.005
+        _omr_t[-1] = _cmr_trend[-2]; _cmr_trend[-1] = _cmr_trend[-2] + 0.025; _hmr_t[-1] = _cmr_trend[-1] + 0.002; _lmr_t[-1] = _omr_t[-1] - 0.001
+        _df_mr_t = pd.DataFrame({"time_s": _ts_arr, "open": _omr_t, "high": _hmr_t, "low": _lmr_t, "close": _cmr_trend, "quote_vol": _qmr})
+        _f_mr_t = compute_1h_donchian_features(_df_mr_t, don_n=24)
+        _rej_mr_adx = {}
+        assert sm_calm_day.evaluate_calm_1h(_df_mr_t, _f_mr_t, _btc_flat, 0.5, None, rej=_rej_mr_adx) == [] and _rej_mr_adx.get("calm_mr_adx", 0) >= 1, f"ADX > 30 должен резаться: {_rej_mr_adx}"
+
+        # Защита от входа против резкого 4h импульса BTC (-1.5% против LONG MR) -> отказ calm_mr_btc4
+        _btc_dump = _btc_flat.copy()
+        _btc_dump.loc[_btc_dump.index[-1], "close"] = 98.5
+        _rej_mr_b4 = {}
+        assert sm_calm_day.evaluate_calm_1h(_df_mr, _f_mr, _btc_dump, 0.5, None, rej=_rej_mr_b4) == [] and _rej_mr_b4.get("calm_mr_btc4", 0) >= 1, f"BTC4h фильтр должен резать: {_rej_mr_b4}"
+
+        # Низкий оборот (< $1M) не должен проходить CALM_MR_EXT
+        _qmr_low = np.full(_n_bars, 20000.0); _qmr_low[-2:] = 40000.0
+        _df_mr_low = pd.DataFrame({"time_s": _ts_arr, "open": _omr, "high": _hmr, "low": _lmr, "close": _cmr, "quote_vol": _qmr_low})
+        _f_mr_low = compute_1h_donchian_features(_df_mr_low, don_n=24)
+        assert sm_calm_day.evaluate_calm_1h(_df_mr_low, _f_mr_low, _btc_flat, 0.5, None) == [], "qv24 < $1M не должен проходить CALM_MR_EXT!"
+
+        # 0a) CALM_PUMP_FADE: шорт выдохшегося пампа (>= +15% за 12-24ч, BB_Z >= 2.0, RSI >= 75, RVOL >= 2.0, медвежий разворот, BTC не растёт)
+        _cpump = np.full(_n_bars, 1.000, dtype=np.float64)
+        _cpump[-14:-2] = np.linspace(1.000, 1.180, 12)
+        _cpump[-2] = 1.240  # +24% памп
+        _opump = _cpump.copy(); _opump[-2] = 1.180
+        _hpump = _cpump + 0.005; _lpump = _opump - 0.004
+        _qpump = np.full(_n_bars, 80000.0); _qpump[-2] = 240000.0  # RVOL[-2] = 3.0x
+        _opump[-1] = 1.240; _cpump[-1] = 1.210; _hpump[-1] = 1.245; _lpump[-1] = 1.205; _qpump[-1] = 180000.0  # медвежья свеча CLV ~ 0.12
+        _df_pump = pd.DataFrame({"time_s": _ts_arr, "open": _opump, "high": _hpump, "low": _lpump, "close": _cpump, "quote_vol": _qpump})
+        assert sm_calm_day.passes_calm_prefilter(_cpump, _hpump, _lpump, _qpump) is True, "passes_calm_prefilter должен пропускать CALM_PUMP_FADE"
+        _f_pump = compute_1h_donchian_features(_df_pump, don_n=24)
+        _out_pump = sm_calm_day.evaluate_calm_1h(_df_pump, _f_pump, _btc_flat, 0.5, None, mkt_er24=0.25, calm_ml_model=None)
+        assert len(_out_pump) == 1 and _out_pump[0]["setup"] == "CALM_PUMP_FADE" and _out_pump[0]["side"] == -1 and _out_pump[0]["is_calm"] is True, f"CALM_PUMP_FADE err: {_out_pump}"
+        assert abs(_out_pump[0]["tp1_r"] - 1.5) < 1e-6 and abs(_out_pump[0]["be_trigger_r"] - 0.8) < 1e-6 and abs(_out_pump[0]["safe_lock_r"] - 0.20) < 1e-6
+        assert _out_pump[0]["ttl_hours"] == 36 and abs(_out_pump[0]["risk_mult"] - 1.0) < 1e-6
+
+        # Защита от шорта пампа на растущем BTC (+2.5% за 24ч) -> calm_pump_btc
+        _btc_rally = _btc_flat.copy()
+        _btc_rally.loc[_btc_rally.index[-25], "close"] = 97.5
+        _rej_pump_btc = {}
+        assert sm_calm_day.evaluate_calm_1h(_df_pump, _f_pump, _btc_rally, 0.5, None, rej=_rej_pump_btc) == [] and _rej_pump_btc.get("calm_pump_btc", 0) >= 1, f"BTC ралли должно резать PumpFade: {_rej_pump_btc}"
+
+        # 0b) Основной режим CALM_EMA20_PB (проверяем обратную совместимость при ручном включении)
+        config.SM_CALM_PUMP_FADE_ENABLED = False
+        config.SM_CALM_MR_ENABLED = False
+        config.SM_CALM_PB_ENABLED = True
+        config.SM_CALM_TP1_R = 2.0
+        config.SM_CALM_BE_TRIGGER_R = 1.0
+        config.SM_CALM_TTL_HOURS = 0
         _cpb = _close_base.copy()
         _opb = _cpb * 0.997
         _hpb = _cpb * 1.005
@@ -560,17 +652,38 @@ async def run_suite():
         _f3 = compute_1h_donchian_features(_df3, don_n=24)
         assert sm_calm_day.evaluate_calm_1h(_df3, _f3, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55)) == [], "Не должно дублировать базовый Don24!"
 
-        # 4) Нет стека EMA200 (close < e200 -> [])
+        # 4) Нет стека EMA200 (close < e200 -> []) для Don16/PB
         _c4 = np.linspace(3.00, 1.50, _n_bars); _h4 = _c4 * 1.005; _l4 = _c4 * 0.995; _c4[-1] = 1.55; _h4[-1] = 1.56
         _df4 = pd.DataFrame({"time_s": _ts_arr, "open": _c4 * 0.99, "high": _h4, "low": _l4, "close": _c4, "quote_vol": _q1})
         _f4 = compute_1h_donchian_features(_df4, don_n=24)
         assert sm_calm_day.evaluate_calm_1h(_df4, _f4, _btc_syn, 0.5, _MockCalmML(0.30), mkt_er24=0.35, calm_ml_model=_MockCalmML(0.55)) == [], "Без полного стека EMA200 вход должен быть запрещён!"
-        print(f"  ✓ CALM_EMA20_PB активен по умолчанию (SL=2.0*ATR, TP=2.0R) + Calm-ML v1 (p_real={_p_real_calm*100:.1f}%) работает корректно!")
+
+        # 5) Независимый Anti-Chop для Calm (серия стопов Don24 не урезает размер Calm-сделок при DD < 15%)
+        _old_hist_ac = list(portfolio.trade_history)
+        _old_peak_ac = portfolio.peak_equity
+        try:
+            _cur_eq_ac = portfolio.get_portfolio_summary()["equity"]
+            portfolio.peak_equity = _cur_eq_ac
+            portfolio.trade_history = [
+                {"symbol": "A", "realized_pnl": -0.5, "is_calm": False},
+                {"symbol": "B", "realized_pnl": -0.5, "is_calm": False},
+            ]
+            assert portfolio.get_anti_chop_state(calm_only=False)["active"] is True
+            assert portfolio.get_anti_chop_state(calm_only=True)["active"] is False
+        finally:
+            portfolio.trade_history = _old_hist_ac
+            portfolio.peak_equity = _old_peak_ac
+        print(f"  ✓ CALM_PUMP_FADE + CALM_MR_EXT (SL=2.0*ATR, BE @0.8R, TP=1.5R, TTL=36ч, Don24<=3, decoupled Anti-Chop) + Calm-ML v1 (p_real={_p_real_calm*100:.1f}%) работает корректно!")
     finally:
         config.SM_CALM_ENABLED = _old_calm_en
+        config.SM_CALM_PUMP_FADE_ENABLED = _old_pump_en
+        config.SM_CALM_MR_ENABLED = _old_mr_en
+        config.SM_CALM_PB_ENABLED = _old_pb_en
         config.SM_CALM_DON16_ENABLED = _old_don16_en
         config.SM_CALM_SL_ATR = _old_calm_sl
         config.SM_CALM_TP1_R = _old_calm_tp
+        config.SM_CALM_BE_TRIGGER_R = _old_calm_be
+        config.SM_CALM_TTL_HOURS = _old_calm_ttl
 
     # Mocked end-to-end тест BitgetFuturesExecutor.self_test_order_roundtrip (Cross Margin без holdSide, market без force, preset fallback -> tpsl -> SL update -> close)
     _orig_req = bitget_executor._request
