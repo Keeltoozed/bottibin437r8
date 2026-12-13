@@ -272,6 +272,7 @@ def _label_hit_r(
     sl_min: float = 0.025,
     sl_max: float = 0.10,
     max_hold: int = 96,
+    max_ts: Optional[int] = None,
 ) -> Optional[int]:
     """Метка: 1, если цена достигла +target_r * SL раньше стопа за max_hold баров (строгий приоритет SL)."""
     n = len(arrs["O"])
@@ -285,8 +286,11 @@ def _label_hit_r(
     sl = entry * (1.0 - side * sl_pct)
     tp = entry * (1.0 + side * sl_pct * target_r)
     end = min(n, idx + 1 + max_hold)
-    H, L = arrs["H"], arrs["L"]
+    H, L, TS = arrs["H"], arrs["L"], arrs["ts"]
+    cap_ts = (int(max_ts) + 48 * 3600) if max_ts is not None else None
     for j in range(idx + 1, end):
+        if cap_ts is not None and int(TS[j]) > cap_ts:
+            break
         if side > 0:
             if L[j] <= sl:
                 return 0
@@ -303,6 +307,7 @@ def _label_hit_r(
 def train_calm_from_cache(
     cache_path: str = "/tmp/binance_3y_1h.pkl",
     out_path: str = "models/sm_1h_calm_xgb.json",
+    max_ts: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Обучает 3-летний ансамбль Calm Dual-XGBoost (depthwise + lossguide, 2024–2026) на 45 признаках."""
     import xgboost as xgb
@@ -348,6 +353,9 @@ def train_calm_from_cache(
         ts = arrs["ts"]
         n = len(ts)
         for i in range(205, n - 4):
+            t = int(ts[i])
+            if max_ts is not None and t > max_ts:
+                continue
             br24 = float(arrs["br24"][i])
             if not (np.isfinite(br24) and abs(br24) < 0.040):
                 continue
@@ -373,10 +381,9 @@ def train_calm_from_cache(
             if not (is_calm_base or is_calm_u1):
                 continue
 
-            y = _label_hit_r(arrs, i, side, target_r=1.5, sl_atr=2.5, sl_min=0.025, sl_max=0.10, max_hold=96)
+            y = _label_hit_r(arrs, i, side, target_r=1.5, sl_atr=2.5, sl_min=0.025, sl_max=0.10, max_hold=96, max_ts=max_ts)
             if y is None:
                 continue
-            t = int(ts[i])
             mb = mkt_breadth.get(t, 0.5)
             mer = mkt_er24.get(t, 0.30)
             X_rows.append(build_calm_feature_vec_at(arrs, i, side, mb, mer))
@@ -434,6 +441,7 @@ def train_calm_from_cache(
         "base_wr": float(y.mean()),
         "target_r": 1.5,
         "max_hold": 96,
+        "max_ts": max_ts,
         "trained_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
     }
     with open(out_path, "w", encoding="utf-8") as fp:
@@ -450,6 +458,7 @@ if __name__ == "__main__":
     parser.add_argument("--train", action="store_true", help="Обучить 3-летнюю Calm-Day модель из /tmp/binance_3y_1h.pkl")
     parser.add_argument("--cache", default="/tmp/binance_3y_1h.pkl")
     parser.add_argument("--out", default="models/sm_1h_calm_xgb.json")
+    parser.add_argument("--max-ts", type=int, default=None)
     args = parser.parse_args()
     if args.train:
-        train_calm_from_cache(args.cache, args.out)
+        train_calm_from_cache(args.cache, args.out, max_ts=args.max_ts)

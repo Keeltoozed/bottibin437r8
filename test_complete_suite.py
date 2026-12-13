@@ -330,7 +330,7 @@ async def run_suite():
     assert abs(config.SM_ML_TIER_HIGH_MIN - 0.30) < 1e-6 and abs(config.SM_ML_TIER_HIGH_RISK - 0.100) < 1e-6
     assert abs(config.SM_MAX_NOTIONAL_PCT - 4.0) < 1e-6
     assert config.SM_MAX_SLOTS == 10 and config.SM_MAX_SAME_SIDE == 6 and config.SM_MAX_PER_BAR == 2
-    assert config.SM_UNIVERSE == 240 and config.SM_TOP_N == 240 and abs(config.SM_MIN_QV24 - 300000) < 1e-6
+    assert config.SM_UNIVERSE == 170 and config.SM_TOP_N == 170 and abs(config.SM_MIN_QV24 - 300000) < 1e-6
     assert config.SM_ML_V7_ENABLED is True and abs(config.SM_ML_V7_MIN_PROB - 0.22) < 1e-6
     assert config.SM_EXIT_ML_ENABLED is True
     assert abs(config.SM_EXIT_ML_CUT_R - (-0.20)) < 1e-6 and abs(config.SM_EXIT_ML_MIN_AGE_H - 1.0) < 1e-6
@@ -349,12 +349,12 @@ async def run_suite():
     from sm_exit_ml_v7 import sm_exit_ml_v7
     _v7_bundle = sm_ml_v7.load()
     _v7_exit_bundle = sm_exit_ml_v7.load()
-    assert _v7_bundle is not None and _v7_bundle.get("format") == "xgb_json_v1" and len(_v7_bundle.get("boosters", [])) == 2
+    assert _v7_bundle is not None and _v7_bundle.get("format") == "xgb_json_v1" and len(_v7_bundle.get("boosters", [])) >= 2
     assert _v7_exit_bundle is not None and _v7_exit_bundle.get("format") == "xgb_json_v3"
-    assert len(_v7_exit_bundle.get("boosters", [])) == 2 and len(_v7_exit_bundle.get("peak_reg_boosters", [])) == 2 and len(_v7_exit_bundle.get("peak_boosters", [])) == 2
+    assert len(_v7_exit_bundle.get("boosters", [])) >= 2 and len(_v7_exit_bundle.get("peak_reg_boosters", [])) >= 2 and len(_v7_exit_bundle.get("peak_boosters", [])) >= 2
     assert config.SM_EXIT_ML_PEAK_ENABLED is True
     assert sm_ml_v7.status_summary()[0] is True and sm_exit_ml_v7.status_summary()[0] is True
-    print("  ✓ Параметры SM 1H Don24 + Dual-ML v7e JSON (Entry+Loss+PeakNow 30-feat, БУ+0.25R, Lock2 2R->+1R, TP 4R/7R, риск 8.0%, топ-240) подтверждены!")
+    print("  ✓ Параметры SM 1H Don24 + Dual-ML v7e JSON (Entry+Loss+PeakNow 30-feat, БУ+0.25R, Lock2 2R->+1R, TP 4R/7R, риск 8.0%, топ-170) подтверждены!")
 
     # Проверка Binance Demo/Live Executor (demo-fapi.binance.com, specs, Decimal-форматирование, leverageBracket, live_meta, preflight)
     from binance_executor import binance_executor
@@ -469,7 +469,8 @@ async def run_suite():
     assert config.SM_CALM_ENABLED is True, f"Режим спокойной торговли должен быть включён по умолчанию, получено {config.SM_CALM_ENABLED}"
     assert config.SM_CALM_PUMP_FADE_ENABLED is True and config.SM_CALM_MR_ENABLED is True and config.SM_CALM_PB_ENABLED is False
     assert abs(config.SM_CALM_TP1_R - 1.5) < 1e-6 and abs(config.SM_CALM_BE_TRIGGER_R - 0.8) < 1e-6
-    assert config.SM_CALM_TTL_HOURS == 36 and config.SM_DEAD_MAX_DON_SLOTS == 3
+    assert config.SM_CALM_TTL_HOURS == 36 and config.SM_DEAD_MAX_DON_SLOTS == 2
+    assert abs(config.SM_DEAD_DON_MAX_RVOL - 8.0) < 1e-6
     assert config.SM_CALM_MAX_SLOTS == 5 and config.SM_CALM_MAX_SAME_SIDE == 3 and config.SM_CALM_MAX_PER_BAR == 2 and abs(config.SM_CALM_RISK_MULT - 1.0) < 1e-6
     _old_calm_en = config.SM_CALM_ENABLED
     _old_pump_en = config.SM_CALM_PUMP_FADE_ENABLED

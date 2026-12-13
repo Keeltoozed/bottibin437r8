@@ -183,10 +183,10 @@ services:
         value: "300000"
       - key: SM_ALLOW_TRADFI_V6
         value: "false"
-      - key: SM_UNIVERSE_V7C
-        value: "240"
-      - key: SM_TOP_N_V7C
-        value: "240"
+      - key: SM_UNIVERSE_V8
+        value: "170"
+      - key: SM_TOP_N_V8
+        value: "170"
       - key: SM_PREFILTER_DIST_24H_V7C
         value: "0.045"
       - key: SM_MAX_DRIFT_V6
@@ -213,8 +213,10 @@ services:
         value: "true"
       - key: SM_DEAD_MAX_BTC_24H_V4
         value: "0.025"
-      - key: SM_DEAD_MAX_DON_SLOTS_V5
-        value: "3"
+      - key: SM_DEAD_MAX_DON_SLOTS_V6
+        value: "2"
+      - key: SM_DEAD_DON_MAX_RVOL_V6
+        value: "8.0"
       - key: SM_CALM_PUMP_FADE_ENABLED_V5
         value: "true"
       - key: SM_CALM_PUMP_MIN_PCT_V5

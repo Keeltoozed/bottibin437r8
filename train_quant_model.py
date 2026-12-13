@@ -299,10 +299,17 @@ def train_and_validate(external_dataset_pkl: Optional[str] = None):
     X, y095, y146, y200, side, ts = X[order], y095[order], y146[order], y200[order], side[order], ts[order]
     print(f"📊 Обработано {total_candles:,} свечей ({len(raw_map)} пар) -> отобрано {len(X):,} импульсных сетапов.")
 
-    # Строгий Walk-Forward сплит (при наличии истории за октябрь-ноябрь Train строго <= Nov 10 23:59 UTC!)
+    # Строгий Walk-Forward сплит (при наличии истории до Dec 5+: Train <= Nov 25, Val = Nov 26..Dec 3, OOS = Dec 4..13)
+    nov25_ms = int(datetime.datetime(2026, 11, 25, 23, 59, 59, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+    dec3_ms = int(datetime.datetime(2026, 12, 3, 23, 59, 59, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+    dec5_ms = int(datetime.datetime(2026, 12, 5, 0, 0, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
     nov10_ms = int(datetime.datetime(2026, 11, 10, 23, 59, 59, tzinfo=datetime.timezone.utc).timestamp() * 1000)
     nov18_ms = int(datetime.datetime(2026, 11, 18, 23, 59, 59, tzinfo=datetime.timezone.utc).timestamp() * 1000)
-    if (ts <= nov10_ms).sum() >= 3000 and (ts > nov18_ms).sum() >= 1000:
+    if int(ts.max()) >= dec5_ms and (ts <= nov25_ms).sum() >= 3000 and (ts > dec3_ms).sum() >= 1000:
+        tr = ts <= nov25_ms
+        va = (ts > nov25_ms) & (ts <= dec3_ms)
+        oo = ts > dec3_ms
+    elif (ts <= nov10_ms).sum() >= 3000 and (ts > nov18_ms).sum() >= 1000:
         tr = ts <= nov10_ms
         va = (ts > nov10_ms) & (ts <= nov18_ms)
         oo = ts > nov18_ms
@@ -447,5 +454,12 @@ def restore_prebuilt_model(target_path: str):
 
 
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Dual Multi-Scale 5m+15m Quant Trainer")
+    parser.add_argument("--dataset", default=None, help="Путь к .pkl датасету 5m свечей")
+    args = parser.parse_args()
+    default_60d = "/tmp/futures_60d_74pairs.pkl"
     default_45d = "/Users/taya/.gemini/antigravity/brain/688db538-316c-4520-b827-2c0135bef9bb/scratch/futures_45d_90pairs.pkl"
-    train_and_validate(default_45d if os.path.exists(default_45d) else None)
+    chosen = args.dataset or (default_60d if os.path.exists(default_60d) else (default_45d if os.path.exists(default_45d) else None))
+    train_and_validate(chosen)

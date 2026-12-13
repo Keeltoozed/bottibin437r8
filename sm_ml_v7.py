@@ -287,7 +287,7 @@ class SmMlV7Ensemble:
                 self.last_error = None
                 print(
                     f"🧠 [SM-ML v7] Загружен 3-летний ансамбль Dual-XGBoost JSON ({resolved}, "
-                    f"{len(boosters)} бустера, обучен на {self._bundle['n_samples']} сигналах Don{self._bundle['don_n']})",
+                    f"{len(boosters)}x бустеров, обучен на {self._bundle['n_samples']} сигналах Don{self._bundle['don_n']})",
                     flush=True,
                 )
                 return self._bundle
@@ -327,7 +327,9 @@ class SmMlV7Ensemble:
 sm_ml_v7 = SmMlV7Ensemble()
 
 
-def _label_outcome(arrs: Dict[str, np.ndarray], idx: int, side: int, tp_r: float = 4.0, max_hold: int = 240) -> Optional[int]:
+def _label_outcome(
+    arrs: Dict[str, np.ndarray], idx: int, side: int, tp_r: float = 4.0, max_hold: int = 240, max_ts: Optional[int] = None
+) -> Optional[int]:
     n = len(arrs["O"])
     if idx + 1 >= n:
         return None
@@ -339,8 +341,13 @@ def _label_outcome(arrs: Dict[str, np.ndarray], idx: int, side: int, tp_r: float
     sl = entry * (1.0 - side * sl_pct)
     tp = entry * (1.0 + side * sl_pct * tp_r)
     end = min(n, idx + 1 + max_hold)
-    H, L, C = arrs["H"], arrs["L"], arrs["C"]
+    H, L, C, TS = arrs["H"], arrs["L"], arrs["C"], arrs["ts"]
+    cap_ts = (int(max_ts) + 48 * 3600) if max_ts is not None else None
+    last_j = idx
     for j in range(idx + 1, end):
+        if cap_ts is not None and int(TS[j]) > cap_ts:
+            break
+        last_j = j
         if side > 0:
             if L[j] <= sl:
                 return 0
@@ -351,13 +358,17 @@ def _label_outcome(arrs: Dict[str, np.ndarray], idx: int, side: int, tp_r: float
                 return 0
             if L[j] <= tp:
                 return 1
-    ret = side * (float(C[end - 1]) / entry - 1.0) - 0.0012
+    if last_j <= idx:
+        return None
+    ret = side * (float(C[last_j]) / entry - 1.0) - 0.0012
     return 1 if ret > 0 else 0
 
 
 def train_from_cache(
     cache_path: str = "/tmp/binance_3y_1h.pkl",
     out_path: str = "models/sm_1h_v7_xgb.json",
+    max_ts: Optional[int] = None,
+    base_model_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Обучает финальный 3-летний ансамбль Dual-XGBoost (depthwise + lossguide, 2024–2026) и сохраняет в кросс-версионный JSON."""
     import xgboost as xgb
@@ -394,6 +405,9 @@ def train_from_cache(
         ts = arrs["ts"]
         n = len(ts)
         for i in range(205, n - 2):
+            cur_ts = int(ts[i])
+            if max_ts is not None and cur_ts > max_ts:
+                continue
             qv24 = float(arrs["qv24"][i])
             rv = float(arrs["rvol"][i])
             atr = float(arrs["atr"][i])
@@ -409,16 +423,16 @@ def train_from_cache(
                 side = -1
             if side == 0:
                 continue
-            y = _label_outcome(arrs, i, side, tp_r=4.0, max_hold=240)
+            y = _label_outcome(arrs, i, side, tp_r=4.0, max_hold=240, max_ts=max_ts)
             if y is None:
                 continue
-            mb = mkt_breadth.get(int(ts[i]), 0.5)
+            mb = mkt_breadth.get(cur_ts, 0.5)
             X_rows.append(build_feature_vec_at(arrs, i, side, mb))
             y_rows.append(y)
 
     X = np.array(X_rows, dtype=np.float32)
     y = np.array(y_rows, dtype=np.int32)
-    print(f"🧠 [SM-ML v7] Обучение на {len(y):,} сигналах Don24 (2024–2026), базовая WR={y.mean()*100:.2f}%...", flush=True)
+    print(f"🧠 [SM-ML v7] Обучение на {len(y):,} сигналах Don24 (признаков={X.shape[1]}), базовая WR={y.mean()*100:.2f}%...", flush=True)
 
     m_dw = xgb.XGBClassifier(
         n_estimators=250, max_depth=3, learning_rate=0.03, subsample=0.8, colsample_bytree=0.7,
@@ -433,20 +447,40 @@ def train_from_cache(
     )
     m_lg.fit(X, y)
 
+    fresh_models = [
+        bytes(m_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+        bytes(m_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+    ]
+    models_out = list(fresh_models)
+    ensemble_note = None
+    if base_model_path and os.path.exists(base_model_path):
+        with open(base_model_path, "r", encoding="utf-8") as bfp:
+            base_data = json.load(bfp)
+        if (
+            isinstance(base_data, dict)
+            and base_data.get("format") == "xgb_json_v1"
+            and base_data.get("features") == FEAT_NAMES
+            and base_data.get("models")
+        ):
+            models_out = list(base_data["models"]) + fresh_models
+            ensemble_note = f"multi_universe_{len(models_out)}x"
+        else:
+            raise ValueError(f"Несовместимая базовая модель в {base_model_path}")
+
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     bundle = {
         "format": "xgb_json_v1",
-        "models": [
-            bytes(m_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
-            bytes(m_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
-        ],
+        "models": models_out,
         "features": FEAT_NAMES,
         "n_samples": int(len(y)),
         "base_wr": float(y.mean()),
         "don_n": 24,
         "tp_r": 4.0,
+        "max_ts": max_ts,
         "trained_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
     }
+    if ensemble_note:
+        bundle["ensemble_note"] = ensemble_note
     with open(out_path, "w", encoding="utf-8") as fp:
         json.dump(bundle, fp, ensure_ascii=False)
     sz_kb = os.path.getsize(out_path) / 1024.0
@@ -461,6 +495,8 @@ if __name__ == "__main__":
     parser.add_argument("--train", action="store_true", help="Обучить 3-летнюю модель из /tmp/binance_3y_1h.pkl")
     parser.add_argument("--cache", default="/tmp/binance_3y_1h.pkl")
     parser.add_argument("--out", default="models/sm_1h_v7_xgb.json")
+    parser.add_argument("--max-ts", type=int, default=None)
+    parser.add_argument("--base-model", default=None, help="Базовый ансамбль для multi-universe объединения")
     args = parser.parse_args()
     if args.train:
-        train_from_cache(args.cache, args.out)
+        train_from_cache(args.cache, args.out, max_ts=args.max_ts, base_model_path=args.base_model)

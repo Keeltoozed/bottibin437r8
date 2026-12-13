@@ -584,7 +584,7 @@ class SmartMoneyLive:
         hg_cnt = len(cands) + ml_rej
         dead_active = (BAR == 3600) and sm_calm_day.is_dead_regime(btc_tr)
         if dead_active:
-            calm_tag = f" | 🌤️ Calm-MR+Pump ON (Don24≤{int(getattr(config, 'SM_DEAD_MAX_DON_SLOTS', 3))})"
+            calm_tag = f" | 🌤️ Calm-MR+Pump ON (Don24≤{int(getattr(config, 'SM_DEAD_MAX_DON_SLOTS', 2))})"
         elif calm_active:
             calm_tag = " | 🌤️ Calm-MR+Pump ON"
         else:
@@ -680,7 +680,8 @@ class SmartMoneyLive:
         calm_same_side_cnt = sum(1 for p in portfolio.open_positions.values() if p.get("is_calm") and p.get("side") == side)
         don_open_cnt = sum(1 for p in portfolio.open_positions.values() if not p.get("is_calm"))
         is_dead = (BAR == 3600) and sm_calm_day.is_dead_regime(btc_tr)
-        dead_don_cap = int(getattr(config, "SM_DEAD_MAX_DON_SLOTS", 3))
+        dead_don_cap = int(getattr(config, "SM_DEAD_MAX_DON_SLOTS", 2))
+        dead_max_rv = float(getattr(config, "SM_DEAD_DON_MAX_RVOL", 8.0))
         if sym in portfolio.open_positions:
             skip = "уже открыта"
         elif (bar - self.last_signal_bar.get(sym, 0) < cd_bars * BAR) or (last_close_ts > 0 and (time.time() - last_close_ts) < cd_bars * BAR):
@@ -690,8 +691,10 @@ class SmartMoneyLive:
             skip = "слоты заняты"
         elif same_side_cnt >= int(getattr(config, "SM_MAX_SAME_SIDE", 6)):
             skip = "лимит стороны"
-        elif (not is_calm) and is_dead and dead_don_cap > 0 and don_open_cnt >= dead_don_cap:
+        elif (not is_calm) and is_dead and dead_don_cap >= 0 and don_open_cnt >= dead_don_cap:
             skip = f"лимит Don24 в тихий день ({dead_don_cap})"
+        elif (not is_calm) and is_dead and dead_max_rv > 0 and float(c.get("rvol", 0.0)) > dead_max_rv:
+            skip = f"climax RVOL>{dead_max_rv:.0f}x в тихий день"
         elif is_calm and calm_open_cnt >= int(getattr(config, "SM_CALM_MAX_SLOTS", 5)):
             skip = "лимит calm-слотов"
         elif is_calm and calm_same_side_cnt >= int(getattr(config, "SM_CALM_MAX_SAME_SIDE", 3)):

@@ -321,6 +321,9 @@ sm_exit_ml_v7 = SmExitMlV7()
 def train_exit_model(
     cache_path: str = "/tmp/binance_3y_1h.pkl",
     out_path: str = "models/sm_1h_exit_v7_xgb.json",
+    max_ts: Optional[int] = None,
+    base_model_path: Optional[str] = None,
+    keep_base_peak_reg: bool = False,
 ) -> Dict[str, Any]:
     """Обучает финального Exit-ML бота (Dual-XGBoost JSON) на снимках всех сделок 2024–2026."""
     import xgboost as xgb
@@ -349,6 +352,7 @@ def train_exit_model(
                 ab[1] += 1
 
     mkt_breadth = {t: v[0] / max(v[1], 1) for t, v in cs_above50.items()}
+    cap_ts = (int(max_ts) + 48 * 3600) if max_ts is not None else None
 
     X_loss_rows: List[np.ndarray] = []
     y_loss_rows: List[float] = []
@@ -361,6 +365,9 @@ def train_exit_model(
         n = len(ts)
         H, L, O, C, QV = a["H"], a["L"], a["O"], a["C"], a["qv"]
         for i in range(205, n - 2):
+            cur_ts = int(ts[i])
+            if max_ts is not None and cur_ts > max_ts:
+                continue
             qv24 = float(a["qv24"][i])
             rv = float(a["rvol"][i])
             atr = float(a["atr"][i])
@@ -391,8 +398,12 @@ def train_exit_model(
             r_hist: List[float] = []
             bar_states: List[Tuple[int, float, float, float, int, float, int, float, float]] = []
             hit_tp = 0
-            r_fin = (side * (float(C[end - 1]) / entry - 1.0) - 0.0012) / sl_pct
+            last_j = i
+            r_fin = None
             for j in range(i + 1, end):
+                if cap_ts is not None and int(ts[j]) > cap_ts:
+                    break
+                last_j = j
                 hj, lj, cj = float(H[j]), float(L[j]), float(C[j])
                 if (lj <= cur_sl) if side > 0 else (hj >= cur_sl):
                     fill = (min(float(O[j]), cur_sl) * 0.9995) if side > 0 else (max(float(O[j]), cur_sl) * 1.0005)
@@ -420,6 +431,11 @@ def train_exit_model(
                 bars_since_mfe = j - mfe_bar
                 vol_decay = float(QV[j]) / qv_peak
                 bar_states.append((j, r_now, mfe, mae, age, r_now - r_prev3, bars_since_mfe, r_now - r_prev1, vol_decay))
+
+            if last_j <= i:
+                continue
+            if r_fin is None:
+                r_fin = (side * (float(C[last_j]) / entry - 1.0) - 0.0012) / sl_pct
 
             n_trades += 1
             for j, r_now, mf, ma, age, rv3, bsm, rv1, vd in bar_states:
@@ -492,27 +508,58 @@ def train_exit_model(
     )
     pw_lg.fit(X_win, y_win)
 
+    fresh_loss = [
+        bytes(em_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+        bytes(em_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+    ]
+    fresh_peak_reg = [
+        bytes(pr_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+        bytes(pr_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+    ]
+    fresh_peak = [
+        bytes(pw_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+        bytes(pw_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
+    ]
+
+    models_out = list(fresh_loss)
+    peak_reg_out = list(fresh_peak_reg)
+    peak_out = list(fresh_peak)
+    ensemble_note = None
+    if base_model_path and os.path.exists(base_model_path):
+        with open(base_model_path, "r", encoding="utf-8") as bfp:
+            base_data = json.load(bfp)
+        if (
+            isinstance(base_data, dict)
+            and base_data.get("format") == "xgb_json_v3"
+            and base_data.get("features") == EXIT_FEAT_NAMES
+            and base_data.get("models")
+            and base_data.get("peak_reg_models")
+            and base_data.get("peak_models")
+        ):
+            models_out = list(base_data["models"]) + fresh_loss
+            peak_out = list(base_data["peak_models"]) + fresh_peak
+            peak_reg_out = list(base_data["peak_reg_models"]) if keep_base_peak_reg else (list(base_data["peak_reg_models"]) + fresh_peak_reg)
+            ensemble_note = (
+                f"multi_universe_lc{len(models_out)}x_pr{len(peak_reg_out)}x_p4r{len(peak_out)}x"
+            )
+        else:
+            raise ValueError(f"Несовместимая базовая Exit-модель в {base_model_path}")
+
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     bundle = {
         "format": "xgb_json_v3",
-        "models": [
-            bytes(em_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
-            bytes(em_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
-        ],
-        "peak_reg_models": [
-            bytes(pr_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
-            bytes(pr_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
-        ],
-        "peak_models": [
-            bytes(pw_dw.get_booster().save_raw(raw_format="json")).decode("utf-8"),
-            bytes(pw_lg.get_booster().save_raw(raw_format="json")).decode("utf-8"),
-        ],
+        "models": models_out,
+        "peak_reg_models": peak_reg_out,
+        "peak_models": peak_out,
         "features": EXIT_FEAT_NAMES,
         "n_snapshots": int(len(y_loss)),
         "n_win_snapshots": int(len(y_win)),
         "n_trades": int(n_trades),
+        "max_ts": max_ts,
         "trained_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
     }
+    if ensemble_note:
+        bundle["ensemble_note"] = ensemble_note
     with open(out_path, "w", encoding="utf-8") as fp:
         json.dump(bundle, fp, ensure_ascii=False)
     sz_kb = os.path.getsize(out_path) / 1024.0
@@ -527,6 +574,15 @@ if __name__ == "__main__":
     parser.add_argument("--train", action="store_true", help="Обучить 3-летнюю модель сопровождения")
     parser.add_argument("--cache", default="/tmp/binance_3y_1h.pkl")
     parser.add_argument("--out", default="models/sm_1h_exit_v7_xgb.json")
+    parser.add_argument("--max-ts", type=int, default=None)
+    parser.add_argument("--base-model", default=None, help="Базовая Exit-модель для multi-universe объединения")
+    parser.add_argument("--keep-base-peak-reg", action="store_true", help="Сохранить валидированную голову peak_reg базовой модели")
     args = parser.parse_args()
     if args.train:
-        train_exit_model(args.cache, args.out)
+        train_exit_model(
+            args.cache,
+            args.out,
+            max_ts=args.max_ts,
+            base_model_path=args.base_model,
+            keep_base_peak_reg=args.keep_base_peak_reg,
+        )
