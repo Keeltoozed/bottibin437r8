@@ -450,6 +450,14 @@ SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP_V6", "0.0"))              # 0.0
 # Параметры входа (1H Donchian 24 + EMA20/50/200 + RVOL >= 1.5 + CLV >= 0.55 + Bot #1 Quant ML v7):
 SM_DON_N = int(os.getenv("SM_DON_N_V7", "24"))                             # пробой 24-часового максимума/минимума
 SM_DON_MIN_RVOL = float(os.getenv("SM_DON_MIN_RVOL_V6", "1.5"))            # всплеск объёма >= 1.5x от средней за 20ч
+SM_DON_MAX_RVOL = float(os.getenv("SM_DON_MAX_RVOL_V10", "50.0"))           # глобальный потолок климакса RVOL (отсекает выносы вроде 429x, <=0 выкл)
+SM_FUNDING_GUARD_MAX = float(os.getenv("SM_FUNDING_GUARD_MAX_V10", "0.00015"))  # макс. платный фандинг в нашу сторону (+0.015%/8ч, <=0 выкл)
+SM_MAX_SPREAD_PCT = float(os.getenv("SM_MAX_SPREAD_PCT_V10", "0.0020"))     # макс. спред стакана Bitget перед рыночным входом (0.20%, <=0 выкл)
+SM_OI_GUARD_ENABLED = os.getenv("SM_OI_GUARD_ENABLED_V10", "true").lower() == "true"
+SM_OI_4H_MIN_CHG = float(os.getenv("SM_OI_4H_MIN_CHG_V10", "-0.020"))       # блок Don24 при падении OI за 4ч < -2.0% (сквиз без притока денег)
+SM_OI_BOOST_MIN_CHG = float(os.getenv("SM_OI_BOOST_MIN_CHG_V10", "0.030"))  # усиление риска при росте OI за 4ч >= +3.0%
+SM_OI_BOOST_MULT = float(os.getenv("SM_OI_BOOST_MULT_V10", "1.25"))         # множитель риска +25% на подтверждённом притоке OI
+SM_OI_BOOST_MAX_RISK = float(os.getenv("SM_OI_BOOST_MAX_RISK_V10", "0.120"))  # жёсткий потолок риска с OI-усилением (12.0%)
 SM_DON_MIN_CLV = float(os.getenv("SM_DON_MIN_CLV_V6", "0.55"))             # плотное закрытие свечи >= 0.55
 SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot #1: 3-летний Dual-XGBoost JSON на 38 признаках
 SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB_V9", "0.22"))          # порог входа 22% (слабая зона 22-25% идёт с половинным риском 4%)
@@ -544,6 +552,7 @@ SM_CALM_MR_MIN_RVOL = float(os.getenv("SM_CALM_MR_MIN_RVOL_V4", "1.50"))
 SM_CALM_MR_MIN_CLV = float(os.getenv("SM_CALM_MR_MIN_CLV_V4", "0.55"))
 SM_CALM_MR_MAX_ADX = float(os.getenv("SM_CALM_MR_MAX_ADX_V4", "30.0"))
 SM_CALM_MR_MAX_BTC4_AGAINST = float(os.getenv("SM_CALM_MR_MAX_BTC4_AGAINST_V4", "0.008"))
+SM_CALM_MR_MAX_BTC24_AGAINST = float(os.getenv("SM_CALM_MR_MAX_BTC24_AGAINST_V10", "0.020"))
 SM_CALM_MR_SL_MIN = float(os.getenv("SM_CALM_MR_SL_MIN_V4", "0.020"))
 SM_CALM_MR_SL_MAX = float(os.getenv("SM_CALM_MR_SL_MAX_V4", "0.080"))
 SM_CALM_DON16_ENABLED = os.getenv("SM_CALM_DON16_ENABLED", "false").lower() == "true"

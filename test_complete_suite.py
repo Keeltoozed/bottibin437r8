@@ -332,6 +332,11 @@ async def run_suite():
     assert config.SM_MAX_SLOTS == 10 and config.SM_MAX_SAME_SIDE == 6 and config.SM_MAX_PER_BAR == 2
     assert config.SM_UNIVERSE == 170 and config.SM_TOP_N == 170 and abs(config.SM_MIN_QV24 - 300000) < 1e-6
     assert config.SM_ML_V7_ENABLED is True and abs(config.SM_ML_V7_MIN_PROB - 0.22) < 1e-6
+    assert abs(config.SM_DON_MAX_RVOL - 50.0) < 1e-6 and abs(config.SM_FUNDING_GUARD_MAX - 0.00015) < 1e-9
+    assert abs(config.SM_MAX_SPREAD_PCT - 0.0020) < 1e-6 and config.SM_OI_GUARD_ENABLED is True
+    assert abs(config.SM_OI_4H_MIN_CHG - (-0.020)) < 1e-6 and abs(config.SM_OI_BOOST_MIN_CHG - 0.030) < 1e-6
+    assert abs(config.SM_OI_BOOST_MULT - 1.25) < 1e-6 and abs(config.SM_OI_BOOST_MAX_RISK - 0.120) < 1e-6
+    assert abs(config.SM_CALM_MR_MAX_BTC24_AGAINST - 0.020) < 1e-6
     assert config.SM_EXIT_ML_ENABLED is True
     assert abs(config.SM_EXIT_ML_CUT_R - (-0.20)) < 1e-6 and abs(config.SM_EXIT_ML_MIN_AGE_H - 1.0) < 1e-6
     assert abs(config.SM_EXIT_ML_PEAK_MIN_R - 1.20) < 1e-6 and abs(config.SM_EXIT_ML_PEAK_REG_THR - (-0.05)) < 1e-6
@@ -556,6 +561,22 @@ async def run_suite():
         _btc_dump.loc[_btc_dump.index[-1], "close"] = 98.5
         _rej_mr_b4 = {}
         assert sm_calm_day.evaluate_calm_1h(_df_mr, _f_mr, _btc_dump, 0.5, None, rej=_rej_mr_b4) == [] and _rej_mr_b4.get("calm_mr_btc4", 0) >= 1, f"BTC4h фильтр должен резать: {_rej_mr_b4}"
+
+        # Защита от ловли отскока против 24h даунтренда BTC (btc4=-0.3%, btc24=-3.1%) -> отказ calm_mr_btc24 для LONG, но пропуск SHORT
+        _btc_dn24 = _btc_flat.copy()
+        _btc_dn24.loc[_btc_dn24.index[-25], "close"] = 103.2
+        _btc_dn24.loc[_btc_dn24.index[-5]:_btc_dn24.index[-2], "close"] = 100.3
+        _btc_dn24.loc[_btc_dn24.index[-1], "close"] = 100.0
+        _rej_mr_b24 = {}
+        assert sm_calm_day.evaluate_calm_1h(_df_mr, _f_mr, _btc_dn24, 0.5, None, rej=_rej_mr_b24) == [] and _rej_mr_b24.get("calm_mr_btc24", 0) >= 1, f"BTC24h фильтр должен резать LONG: {_rej_mr_b24}"
+        _cmr_s = 2.0 - _cmr
+        _omr_s = 2.0 - _omr
+        _hmr_s = 2.0 - _lmr
+        _lmr_s = 2.0 - _hmr
+        _df_mr_s = pd.DataFrame({"time_s": _ts_arr, "open": _omr_s, "high": _hmr_s, "low": _lmr_s, "close": _cmr_s, "quote_vol": _qmr})
+        _f_mr_s = compute_1h_donchian_features(_df_mr_s, don_n=24)
+        _out_mr_s = sm_calm_day.evaluate_calm_1h(_df_mr_s, _f_mr_s, _btc_dn24, 0.5, None, mkt_er24=0.25, calm_ml_model=None)
+        assert len(_out_mr_s) == 1 and _out_mr_s[0]["setup"] == "CALM_MR_EXT" and _out_mr_s[0]["side"] == -1, f"SHORT MR по тренду BTC24 должен проходить: {_out_mr_s}"
 
         # Низкий оборот (< $1M) не должен проходить CALM_MR_EXT
         _qmr_low = np.full(_n_bars, 20000.0); _qmr_low[-2:] = 40000.0
@@ -1038,6 +1059,84 @@ async def run_suite():
             binance_client.active_mirror_idx,
         ) = _saved_bc
     print("  ✓ Sticky Bitget 429-retry (без ложного ухода на OKX) и авто-восстановление скорости подтверждены!")
+
+    # Проверка [V10] Bitget/Bybit нормализации (fundingRate, openInterest, spread_pct) и 5 защит + OI Boost в sm_live
+    _norm_bg = binance_client._normalize_bitget_response("ticker24", {
+        "code": "00000",
+        "data": [
+            {"symbol": "BTCUSDT", "lastPr": "45000", "usdtVolume": "100000000", "change24h": "0.02", "high24h": "46000", "low24h": "44000", "bidPr": "44990", "askPr": "45010", "fundingRate": "0.0001", "holdingAmount": "36200", "ts": str(int(time.time() * 1000))},
+            {"symbol": "BADUSDT", "lastPr": "1.0", "usdtVolume": "5000000", "bidPr": "0.99", "askPr": "1.01", "fundingRate": "", "holdingAmount": "", "ts": str(int(time.time() * 1000))},
+        ],
+    })
+    assert _norm_bg and len(_norm_bg) == 2 and _norm_bg[0]["fundingRate"] == "0.0001" and _norm_bg[0]["openInterest"] == "36200"
+    _norm_by = binance_client._normalize_bybit_response("ticker24", {
+        "retCode": 0,
+        "result": {"list": [{"symbol": "ETHUSDT", "lastPrice": "3000", "turnover24h": "50000000", "price24hPcnt": "0.01", "bid1Price": "2999", "ask1Price": "3001", "fundingRate": "-0.0002", "openInterest": "850000"}]},
+    })
+    assert _norm_by and len(_norm_by) == 1 and _norm_by[0]["fundingRate"] == "-0.0002" and _norm_by[0]["openInterest"] == "850000"
+
+    import sm_live as _sml_mod
+    _sm = _sml_mod.SmartMoneyLive()
+    _sm_now = int(time.time() // 3600 * 3600)
+    _sm._record_oi_snapshots({"CFGUSDT": {"open_interest": 10000.0}, "BRUSDT": {"open_interest": 10000.0}}, _sm_now - 4 * 3600, {"CFGUSDT", "BRUSDT"})
+    _sm._record_oi_snapshots({"CFGUSDT": {"open_interest": 9274.0}, "BRUSDT": {"open_interest": 10500.0}}, _sm_now, {"CFGUSDT", "BRUSDT"})
+    assert abs((await _sm._fetch_oi4_change("CFGUSDT", _sm_now)) - (-0.0726)) < 1e-4
+    assert abs((await _sm._fetch_oi4_change("BRUSDT", _sm_now)) - 0.05) < 1e-4
+    # Fail-open при недоступной истории OI
+    _sm._oi4_cache[("FAILOPENUSDT", _sm_now)] = None
+    assert await _sm._fetch_oi4_change("FAILOPENUSDT", _sm_now) is None
+
+    _df_sm = pd.DataFrame({
+        "time_s": [_sm_now], "open": [1.0], "high": [1.1], "low": [0.99], "close": [1.05],
+        "volume": [1000.0], "quote_vol": [5000000.0], "atr_pct": [0.03], "rvol": [3.0],
+        "clv": [0.85], "rsi": [65.0], "adx": [28.0], "alpha4": [0.02], "range_atr": [1.5],
+        "brk_up_atr": [0.5], "brk_dn_atr": [0.0], "squeeze": [0.8], "base_atr": [2.0],
+    })
+    _cand_base = {"sym": "TESTUSDT", "side": 1, "score": 7, "atr": 0.03, "close": 1.05, "taker_delta4": 0.1,
+                  "rvol": 3.0, "clv": 0.85, "ml_p": 0.28, "is_calm": False, "setup": "1H_DON24", "f": _df_sm}
+    _orig_extra = _sm._extra
+    _orig_fetch_px = binance_client.fetch_price
+    _orig_paper_bg = _sm._is_realistic_paper_bitget
+    async def _mock_extra(sym): return {"funding": np.nan, "open_interest": np.nan}
+    async def _mock_px(sym): return 1.051
+    _sm._extra = _mock_extra
+    binance_client.fetch_price = _mock_px
+    _sm._is_realistic_paper_bitget = lambda: False
+    try:
+        portfolio.open_positions.clear(); portfolio.trade_history.clear(); portfolio.cash = 100.0
+        portfolio.peak_equity = 100.0; portfolio.calm_peak_equity = 100.0
+        _sm.stats = {"scans": 0, "signals": 0, "opened": 0, "errors": 0}
+        # 1) Climax RVOL 429x блокируется глобальным потолком SM_DON_MAX_RVOL=50x даже в активный день (|BTC 24h|=4%)
+        _c_climax = dict(_cand_base, sym="CFGUSDT", rvol=429.0)
+        await _sm._try_open(_c_climax, -0.04, ticker_info={"funding_rate": 0.00005, "spread_pct": 0.0005})
+        assert "CFGUSDT" not in portfolio.open_positions
+        # 2) Перегретый платный фандинг (+0.03% > 0.015%) блокируется
+        await _sm._try_open(dict(_cand_base, sym="FUNDHOTUSDT"), -0.04, ticker_info={"funding_rate": 0.0003, "spread_pct": 0.0005})
+        assert "FUNDHOTUSDT" not in portfolio.open_positions
+        # 3) Широкий спред (> 0.20%) блокируется
+        await _sm._try_open(dict(_cand_base, sym="WIDESPRUSDT"), -0.04, ticker_info={"funding_rate": 0.00005, "spread_pct": 0.0045})
+        assert "WIDESPRUSDT" not in portfolio.open_positions
+        # 4) Падающий OI (-7.26%) блокируется
+        await _sm._try_open(dict(_cand_base, sym="CFGUSDT"), -0.04, ticker_info={"funding_rate": 0.00005, "spread_pct": 0.0005})
+        assert "CFGUSDT" not in portfolio.open_positions
+        # 5) Растущий OI (+5.0%) проходит и повышает риск 8% -> 10% (x1.25), а для ML>=30% (10%) упирается в потолок 12%!
+        await _sm._try_open(dict(_cand_base, sym="BRUSDT", ml_p=0.28), 0.04, ticker_info={"funding_rate": 0.00005, "spread_pct": 0.0005})
+        assert "BRUSDT" in portfolio.open_positions and "10.0%" in portfolio.open_positions["BRUSDT"]["groq_reason"] and "⚡OI4h +5.0%" in portfolio.open_positions["BRUSDT"]["groq_reason"]
+        _sm._record_oi_snapshots({"TOPMLUSDT": {"open_interest": 1000.0}}, _sm_now - 4 * 3600, {"CFGUSDT", "BRUSDT", "TOPMLUSDT"})
+        _sm._record_oi_snapshots({"TOPMLUSDT": {"open_interest": 1060.0}}, _sm_now, {"CFGUSDT", "BRUSDT", "TOPMLUSDT"})
+        await _sm._try_open(dict(_cand_base, sym="TOPMLUSDT", ml_p=0.35), 0.04, ticker_info={"funding_rate": -0.0003, "spread_pct": 0.0005})
+        assert "TOPMLUSDT" in portfolio.open_positions and "12.0%" in portfolio.open_positions["TOPMLUSDT"]["groq_reason"]
+        # 6) Fail-open при None OI4h + SHORT при +0.03% фандинге (мы ПОЛУЧАЕМ фандинг -> пропускает!) открывает с обычным риском 8%
+        _sm._oi4_cache[("FAILOPENUSDT", _sm_now)] = None
+        await _sm._try_open(dict(_cand_base, sym="FAILOPENUSDT", side=-1, ml_p=0.28), 0.04, ticker_info={"funding_rate": 0.0003, "spread_pct": 0.0005})
+        assert "FAILOPENUSDT" in portfolio.open_positions and "8.0%" in portfolio.open_positions["FAILOPENUSDT"]["groq_reason"]
+    finally:
+        _sm._extra = _orig_extra
+        binance_client.fetch_price = _orig_fetch_px
+        _sm._is_realistic_paper_bitget = _orig_paper_bg
+        portfolio.open_positions.clear(); portfolio.trade_history.clear(); portfolio.cash = 100.0
+        portfolio.peak_equity = 100.0; portfolio.calm_peak_equity = 100.0
+    print("  ✓ Защиты V10 (BTC24h для Calm MR, RVOL<=50x, Funding<=0.015%, Spread<=0.20%, OI4h>=-2% + OI Boost x1.25 cap 12%) подтверждены!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

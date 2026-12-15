@@ -1,5 +1,6 @@
 import aiohttp
 import asyncio
+import math
 import time
 from typing import List, Dict, Any, Optional, Tuple, Set
 import config
@@ -148,6 +149,8 @@ class BinanceClient:
                         "lowPrice": str(x.get("lowPrice24h") or lp),
                         "bidPrice": str(x.get("bid1Price") or lp),
                         "askPrice": str(x.get("ask1Price") or lp),
+                        "fundingRate": x.get("fundingRate"),
+                        "openInterest": x.get("openInterest"),
                         "closeTime": now_ms,
                         "count": 10000
                     })
@@ -284,6 +287,7 @@ class BinanceClient:
                         "lowPrice": str(x.get("low_24h") or lp),
                         "bidPrice": str(x.get("highest_bid") or lp),
                         "askPrice": str(x.get("lowest_ask") or lp),
+                        "fundingRate": x.get("funding_rate"),
                         "closeTime": now_ms,
                         "count": 10000
                     })
@@ -346,6 +350,8 @@ class BinanceClient:
                         "lowPrice": str(x.get("low24h") or lp),
                         "bidPrice": str(x.get("bidPr") or lp),
                         "askPrice": str(x.get("askPr") or lp),
+                        "fundingRate": x.get("fundingRate"),
+                        "openInterest": x.get("holdingAmount"),
                         "closeTime": int(x.get("ts") or now_ms),
                         "count": 10000
                     })
@@ -829,8 +835,30 @@ class BinanceClient:
 
                 bid_p = float(item.get("bidPrice", 0) or 0)
                 ask_p = float(item.get("askPrice", 0) or 0)
+                spread_pct = None
                 if bid_p > 0 and ask_p >= bid_p:
                     fresh_books[sym] = (bid_p, ask_p)
+                    spread_pct = round((ask_p - bid_p) / bid_p, 6)
+
+                funding_rate = None
+                try:
+                    fr_raw = item.get("fundingRate")
+                    if fr_raw not in (None, ""):
+                        fr_val = float(fr_raw)
+                        if math.isfinite(fr_val):
+                            funding_rate = fr_val
+                except (ValueError, TypeError):
+                    funding_rate = None
+
+                open_interest = None
+                try:
+                    oi_raw = item.get("openInterest")
+                    if oi_raw not in (None, ""):
+                        oi_val = float(oi_raw)
+                        if math.isfinite(oi_val) and oi_val > 0:
+                            open_interest = oi_val
+                except (ValueError, TypeError):
+                    open_interest = None
 
                 dist_to_high = (high_p - last_p) / max(high_p, 1e-9)
                 dist_to_low = (last_p - low_p) / max(last_p, 1e-9)
@@ -852,7 +880,10 @@ class BinanceClient:
                     "dist_to_high_24h": round(dist_to_high, 4),
                     "dist_to_low_24h": round(dist_to_low, 4),
                     "rocket_heat": round(rocket_heat, 3),
-                    "is_new_listing": is_new_pair
+                    "is_new_listing": is_new_pair,
+                    "funding_rate": funding_rate,
+                    "open_interest": open_interest,
+                    "spread_pct": spread_pct,
                 })
             except (ValueError, TypeError):
                 continue

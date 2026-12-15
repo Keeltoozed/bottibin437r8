@@ -9,8 +9,9 @@ SMART MONEY 15m — живой цикл (бумага по умолчанию), 
 Это ФОРВАРД-ТЕСТ, не обещание прибыли. Каждый сигнал пишется в SM_LOG_FILE вместе с funding/OI/CVD.
 """
 from __future__ import annotations
-import asyncio, csv, os, time
-from typing import Any, Dict, List, Optional
+import asyncio, csv, math, os, time
+from typing import Any, Dict, List, Optional, Tuple
+import aiohttp
 import numpy as np
 import pandas as pd
 import config
@@ -97,6 +98,9 @@ class SmartMoneyLive:
         self._last_radar_refresh = 0.0         # время последнего 15-мин обновления радара 240 пар
         self._last_mkt_breadth = 0.5
         self._kcache: Dict[str, Any] = {}      # sym -> (зеркало, {open_ms: свеча}) — инкрементальная подгрузка баров
+        self._oi_snapshots: Dict[str, List[Tuple[int, float]]] = {}   # sym -> [(bar_ts, oi_coins), ...] (до 8 баров)
+        self._oi4_cache: Dict[Tuple[str, int], Optional[float]] = {}  # (sym, bar_ts) -> 4h изменение OI в монетах
+        self._last_t_map: Dict[str, Dict[str, Any]] = {}
 
     def _get_sem(self) -> asyncio.Semaphore:
         """Возвращает Semaphore, привязанный к текущему event loop (защита от RuntimeError в Streamlit)."""
@@ -116,6 +120,117 @@ class SmartMoneyLive:
         for k in list(self._kcache.keys()):
             if k not in keep_syms and len(self._kcache) > max_size:
                 self._kcache.pop(k, None)
+
+    def _record_oi_snapshots(self, t_map: Dict[str, Dict[str, Any]], bar_ts: int, keep_syms: set) -> None:
+        """Сохраняет почасовые снимки Open Interest (в монетах) с нулевой нагрузкой на API и память."""
+        for sym, info in (t_map or {}).items():
+            if not isinstance(info, dict):
+                continue
+            oi_raw = info.get("open_interest")
+            if oi_raw is None:
+                continue
+            try:
+                oi_val = float(oi_raw)
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(oi_val) and oi_val > 0.0):
+                continue
+            snaps = self._oi_snapshots.setdefault(sym, [])
+            if snaps and snaps[-1][0] == bar_ts:
+                snaps[-1] = (bar_ts, oi_val)
+            else:
+                snaps.append((bar_ts, oi_val))
+                if len(snaps) > 8:
+                    del snaps[:-8]
+        for sym in list(self._oi_snapshots.keys()):
+            if sym not in keep_syms:
+                self._oi_snapshots.pop(sym, None)
+        cutoff = bar_ts - 2 * BAR
+        for k in list(self._oi4_cache.keys()):
+            if k[1] < cutoff:
+                self._oi4_cache.pop(k, None)
+
+    @staticmethod
+    def _calc_oi4_from_pts(pts: List[Tuple[int, float]], bar_ts: int) -> Optional[float]:
+        valid = sorted((int(ts_s), float(v)) for ts_s, v in pts if v > 0.0 and math.isfinite(v) and ts_s <= bar_ts + 3600)
+        if len(valid) < 2:
+            return None
+        cur_ts, cur_v = valid[-1]
+        target_ts = cur_ts - 4 * 3600
+        best = min(valid[:-1], key=lambda item: abs(item[0] - target_ts))
+        if abs(best[0] - target_ts) > 3600 or best[1] <= 0.0:
+            return None
+        return (cur_v - best[1]) / best[1]
+
+    async def _fetch_oi4_change(self, sym: str, bar_ts: int, ticker_info: Optional[Dict[str, Any]] = None) -> Optional[float]:
+        """Возвращает 4ч относительное изменение OI в монетах (fail-open: при отсутствии данных возвращает None)."""
+        cache_key = (sym, int(bar_ts))
+        if cache_key in self._oi4_cache:
+            return self._oi4_cache[cache_key]
+
+        # 1. Быстрый локальный путь из накопленных снимков тикера (0 HTTP-запросов)
+        snaps = self._oi_snapshots.get(sym) or []
+        pts = list(snaps)
+        if isinstance(ticker_info, dict) and ticker_info.get("open_interest") is not None:
+            try:
+                cur_t_oi = float(ticker_info["open_interest"])
+                if math.isfinite(cur_t_oi) and cur_t_oi > 0.0:
+                    if pts and pts[-1][0] == bar_ts:
+                        pts[-1] = (bar_ts, cur_t_oi)
+                    else:
+                        pts.append((bar_ts, cur_t_oi))
+            except (TypeError, ValueError):
+                pass
+        val = self._calc_oi4_from_pts(pts, bar_ts)
+        if val is not None:
+            self._oi4_cache[cache_key] = val
+            return val
+
+        # 2. Холодный старт (< 4ч аптайма): редкий фолбэк только для Don24-кандидатов, прошедших остальные фильтры
+        try:
+            sess = await binance_client.get_session()
+            tout = aiohttp.ClientTimeout(total=3.0)
+            try:
+                async with sess.get(
+                    "https://api.bybit.com/v5/market/open-interest",
+                    params={"category": "linear", "symbol": sym, "intervalTime": "1h", "limit": 6},
+                    timeout=tout,
+                ) as r:
+                    if r.status == 200:
+                        data = await r.json()
+                        lst = (data.get("result") or {}).get("list") or []
+                        bybit_pts = [
+                            (int(item["timestamp"]) // 1000, float(item["openInterest"]))
+                            for item in lst
+                            if item.get("timestamp") and item.get("openInterest") is not None
+                        ]
+                        val = self._calc_oi4_from_pts(bybit_pts, bar_ts)
+            except Exception:
+                val = None
+
+            if val is None:
+                try:
+                    async with sess.get(
+                        "https://fapi.binance.com/futures/data/openInterestHist",
+                        params={"symbol": sym, "period": "1h", "limit": 6},
+                        timeout=tout,
+                    ) as r:
+                        if r.status == 200:
+                            data = await r.json()
+                            if isinstance(data, list):
+                                bin_pts = [
+                                    (int(item["timestamp"]) // 1000, float(item["sumOpenInterest"]))
+                                    for item in data
+                                    if item.get("timestamp") and item.get("sumOpenInterest") is not None
+                                ]
+                                val = self._calc_oi4_from_pts(bin_pts, bar_ts)
+                except Exception:
+                    val = None
+        except Exception:
+            val = None
+
+        self._oi4_cache[cache_key] = val
+        return val
 
     # ------------------------------------------------------------ данные
     # Параметр "верхняя граница времени" для постраничной подгрузки истории на зеркалах с потолком 200-300 свечей
@@ -506,6 +621,8 @@ class SmartMoneyLive:
 
         # Дешёвый предфильтр (numpy): тяжёлые признаки считаем только для монет с пробоем Donchian(N) или BOS/PB.
         bar_t = int(btc["time_s"].values[-1])
+        self._last_t_map = t_map
+        self._record_oi_snapshots(t_map, bar_t, set(syms_all) | open_syms)
         don_n = int(getattr(config, "SM_DON_N", 48))
         don_rv = float(getattr(config, "SM_DON_MIN_RVOL", 1.5))
         calm_active = (BAR == 3600) and sm_calm_day.is_calm_regime(btc_tr)
@@ -606,7 +723,7 @@ class SmartMoneyLive:
         print(f"🧭 [SM v7] {TF_INTERVAL} Don{don_n}+MLv7 (BTC 24h {btc_tr*100:+.2f}%, ширина {mkt_breadth*100:.0f}%{calm_tag}), монет {len(syms_all)} (свечи {len(fetch_syms)}), кандидатов {len(cands)} (Don24={base_cnt}, Calm={calm_cnt})", flush=True)
         await self._ai_review(cands, btc_tr)
         for c in cands:
-            await self._try_open(c, btc_tr)
+            await self._try_open(c, btc_tr, ticker_info=t_map.get(c["sym"]))
         portfolio.save()
 
     async def _ai_review(self, cands: List[Dict[str, Any]], btc_tr: float):
@@ -642,7 +759,7 @@ class SmartMoneyLive:
         ok_n = sum(1 for c in todo if c.get("ai_status") == "ok")
         print(f"🤖 [SM] ИИ: из {len(todo)} кандидатов одобрено {ok_n} (порог p>={config.GEMINI_MIN_PROB})", flush=True)
 
-    async def _try_open(self, c: Dict[str, Any], btc_tr: float):
+    async def _try_open(self, c: Dict[str, Any], btc_tr: float, ticker_info: Optional[Dict[str, Any]] = None):
         sym, side_i = c["sym"], c["side"]
         side = "LONG" if side_i > 0 else "SHORT"
         f = c["f"]; i = len(f) - 1
@@ -656,6 +773,46 @@ class SmartMoneyLive:
                    brk_atr=round(_fv("brk_up_atr" if side_i > 0 else "brk_dn_atr"), 2),
                    squeeze=round(_fv("squeeze"), 3), base_atr=round(_fv("base_atr"), 2))
         row.update(await self._extra(sym))
+        t_info = ticker_info if ticker_info is not None else (self._last_t_map.get(sym) or {})
+        funding_rate: Optional[float] = None
+        if isinstance(t_info, dict) and t_info.get("funding_rate") is not None:
+            try:
+                _fr_v = float(t_info["funding_rate"])
+                if math.isfinite(_fr_v):
+                    funding_rate = _fr_v
+            except (TypeError, ValueError):
+                funding_rate = None
+        if funding_rate is None:
+            try:
+                _row_fr = float(row.get("funding", np.nan))
+                if math.isfinite(_row_fr):
+                    funding_rate = _row_fr
+            except (TypeError, ValueError):
+                funding_rate = None
+        else:
+            try:
+                if not math.isfinite(float(row.get("funding", np.nan))):
+                    row["funding"] = funding_rate
+            except (TypeError, ValueError):
+                row["funding"] = funding_rate
+        if isinstance(t_info, dict) and t_info.get("open_interest") is not None:
+            try:
+                if not math.isfinite(float(row.get("open_interest", np.nan))):
+                    row["open_interest"] = float(t_info["open_interest"])
+            except (TypeError, ValueError):
+                pass
+        spread_pct: Optional[float] = None
+        if isinstance(t_info, dict) and t_info.get("spread_pct") is not None:
+            try:
+                _sp_v = float(t_info["spread_pct"])
+                if math.isfinite(_sp_v) and _sp_v >= 0.0:
+                    spread_pct = _sp_v
+            except (TypeError, ValueError):
+                spread_pct = None
+        if spread_pct is None:
+            _book = getattr(binance_client, "_book_tickers_cache", {}).get(sym)
+            if _book and len(_book) == 2 and _book[0] > 0 and _book[1] >= _book[0]:
+                spread_pct = (_book[1] - _book[0]) / _book[0]
         if c.get("ai_p") is not None:
             row.update(ai_p=round(c["ai_p"], 2), ai_why=c.get("ai_why", ""))
         elif c.get("ml_p") is not None:
@@ -707,6 +864,24 @@ class SmartMoneyLive:
             skip = f"ИИ отказ p={c['ai_p']:.2f}: {c.get('ai_why', '')}"
         elif c.get("ai_status") == "down" and not config.GEMINI_FAIL_OPEN:
             skip = "ИИ недоступен (fail-closed)"
+        else:
+            don_max_rv = float(getattr(config, "SM_DON_MAX_RVOL", 50.0) or 0.0)
+            fund_max = float(getattr(config, "SM_FUNDING_GUARD_MAX", 0.00015) or 0.0)
+            spread_max = float(getattr(config, "SM_MAX_SPREAD_PCT", 0.0020) or 0.0)
+            cand_rv = float(c.get("rvol", 0.0) or 0.0)
+            if (not is_calm) and don_max_rv > 0 and cand_rv > don_max_rv:
+                skip = f"climax RVOL {cand_rv:.1f}x > {don_max_rv:.0f}x"
+            elif fund_max > 0 and funding_rate is not None and (side_i * funding_rate) > fund_max:
+                skip = f"перегрет фандинг {side_i * funding_rate * 100:+.3f}%/8ч > {fund_max * 100:.3f}%"
+            elif spread_max > 0 and spread_pct is not None and spread_pct > spread_max:
+                skip = f"широкий спред {spread_pct * 100:.2f}% > {spread_max * 100:.2f}%"
+
+        oi4_chg: Optional[float] = None
+        if not skip and (not is_calm) and bool(getattr(config, "SM_OI_GUARD_ENABLED", True)):
+            oi4_chg = await self._fetch_oi4_change(sym, bar, t_info)
+            oi_min = float(getattr(config, "SM_OI_4H_MIN_CHG", -0.020))
+            if oi4_chg is not None and math.isfinite(oi4_chg) and oi4_chg < oi_min:
+                skip = f"OI падает ({oi4_chg * 100:+.1f}% за 4ч < {oi_min * 100:.1f}%)"
         is_live = live_executor.is_live_mode()
         if not skip and is_live:
             await live_executor.ensure_specs_loaded()
@@ -734,6 +909,16 @@ class SmartMoneyLive:
             ac = portfolio.get_anti_chop_state(calm_only=is_calm)
             ml_rk = compute_smart_ml_risk(None if is_calm else c.get("ml_p"), ac)
             risk_pct_eff = float(ml_rk["risk_pct"]) * (float(c.get("risk_mult", 1.0)) if is_calm else 1.0)
+            oi_boost_tag = ""
+            if (not is_calm) and oi4_chg is not None and math.isfinite(oi4_chg):
+                oi_b_min = float(getattr(config, "SM_OI_BOOST_MIN_CHG", 0.030))
+                oi_b_mult = float(getattr(config, "SM_OI_BOOST_MULT", 1.25))
+                oi_b_cap = float(getattr(config, "SM_OI_BOOST_MAX_RISK", 0.120))
+                if oi_b_mult > 1.0 and oi4_chg >= oi_b_min:
+                    risk_pct_eff = round(min(risk_pct_eff * oi_b_mult, oi_b_cap), 6)
+                    oi_boost_tag = f" | ⚡OI4h {oi4_chg * 100:+.1f}% (x{oi_b_mult:.2f})"
+                else:
+                    oi_boost_tag = f" | OI4h {oi4_chg * 100:+.1f}%"
             tier_lbl = f" {ml_rk['tier_tag']}" if ml_rk["tier_tag"] else ""
             ac_tag = f"{tier_lbl} 🛡️Anti-Chop({ac['reason']})" if ac["active"] else tier_lbl
             ttl_h = int(c.get("ttl_hours", config.SM_TTL_HOURS)) if is_calm else int(getattr(config, "SM_TTL_HOURS", 0))
@@ -846,7 +1031,7 @@ class SmartMoneyLive:
                     hdr_tag = f"🌤️ {setup_tag}" if is_calm else f"1H DON{don_n}"
                     ok = portfolio.open_position(
                         symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
-                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%{ac_tag})"
+                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%{ac_tag}){oi_boost_tag}"
                                     + (f" | ИИ p={c['ai_p']:.2f}: {c.get('ai_why', '')}" if c.get("ai_p") is not None else ""),
                         leverage=lev_used, atr_pct=c["atr"],
                         risk_usd=round(margin * lev_used * sl_pct, 3), exit_plan=plan, live_meta=live_meta)
@@ -859,7 +1044,7 @@ class SmartMoneyLive:
                     self.stats["opened"] += 1
                     row.update(entry=price, sl_pct=round(sl_pct, 5), tp1=tp1)
                     open_prefix = "🌤️ [CALM OPEN]" if is_calm else "🟢 [SM OPEN]"
-                    print(f"{open_prefix} {side} {sym} [{setup_tag}] @ {config.round_price(price)} | поза ${margin*lev_used:.1f} (маржа ${margin:.2f} x{lev_used}{sim_note}, риск {risk_pct_eff*100:.1f}%{ac_tag}) | "
+                    print(f"{open_prefix} {side} {sym} [{setup_tag}] @ {config.round_price(price)} | поза ${margin*lev_used:.1f} (маржа ${margin:.2f} x{lev_used}{sim_note}, риск {risk_pct_eff*100:.1f}%{ac_tag}){oi_boost_tag} | "
                           f"SL {sl} ({sl_pct*100:.2f}%) | TP {tp1} ({r1}R)", flush=True)
                 elif ok_exec:
                     skip = "tracker отклонил"

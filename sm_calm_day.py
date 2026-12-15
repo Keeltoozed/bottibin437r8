@@ -261,6 +261,7 @@ def evaluate_calm_1h(
                 mr_min_clv = float(getattr(config, "SM_CALM_MR_MIN_CLV", 0.55))
                 mr_max_adx = float(getattr(config, "SM_CALM_MR_MAX_ADX", 30.0))
                 mr_max_btc4 = float(getattr(config, "SM_CALM_MR_MAX_BTC4_AGAINST", 0.008))
+                mr_max_btc24 = float(getattr(config, "SM_CALM_MR_MAX_BTC24_AGAINST", 0.020) or 0.0)
                 if rv_max >= mr_min_rv:
                     mr_side = 0
                     if (z_cur <= -mr_z_min or z_prev <= -mr_z_min) and min(rsi_cur, rsi_prev) <= (50.0 - mr_rsi_dist) and c_px > o_px and clv >= mr_min_clv:
@@ -274,6 +275,8 @@ def evaluate_calm_1h(
                             _rej("calm_mr_adx")
                         elif mr_side * btc_ret4 < -mr_max_btc4:
                             _rej("calm_mr_btc4")
+                        elif mr_max_btc24 > 0 and mr_side * btc_ret24 < -mr_max_btc24:
+                            _rej("calm_mr_btc24")
                         else:
                             chosen = ("CALM_MR_EXT", mr_side, None, "Rule-Based Calm MeanRev")
                             mr_rank = max(abs(z_cur), abs(z_prev)) * (1.0 + 0.1 * min(rv_max, 5.0))

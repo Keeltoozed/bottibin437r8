@@ -139,6 +139,22 @@ services:
         value: "24"
       - key: SM_DON_MIN_RVOL_V6
         value: "1.5"
+      - key: SM_DON_MAX_RVOL_V10
+        value: "50.0"
+      - key: SM_FUNDING_GUARD_MAX_V10
+        value: "0.00015"
+      - key: SM_MAX_SPREAD_PCT_V10
+        value: "0.0020"
+      - key: SM_OI_GUARD_ENABLED_V10
+        value: "true"
+      - key: SM_OI_4H_MIN_CHG_V10
+        value: "-0.020"
+      - key: SM_OI_BOOST_MIN_CHG_V10
+        value: "0.030"
+      - key: SM_OI_BOOST_MULT_V10
+        value: "1.25"
+      - key: SM_OI_BOOST_MAX_RISK_V10
+        value: "0.120"
       - key: SM_DON_MIN_CLV_V6
         value: "0.55"
       - key: SM_ML_V7_ENABLED
@@ -251,6 +267,8 @@ services:
         value: "30.0"
       - key: SM_CALM_MR_MAX_BTC4_AGAINST_V4
         value: "0.008"
+      - key: SM_CALM_MR_MAX_BTC24_AGAINST_V10
+        value: "0.020"
       - key: SM_CALM_MR_SL_MIN_V4
         value: "0.020"
       - key: SM_CALM_MR_SL_MAX_V4
