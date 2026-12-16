@@ -496,8 +496,10 @@ class PortfolioTracker:
 
         self.cash -= margin_usdt
 
+        opened_at = time.time()
+
         pos = {
-            "id": f"{symbol}_{int(time.time())}",
+            "id": f"{symbol}_{int(opened_at)}",
             "symbol": symbol,
             "side": side,
             "entry_price": entry_price,
@@ -529,6 +531,7 @@ class PortfolioTracker:
             "breakeven_set": False,
             "highest_price": entry_price,
             "lowest_price": entry_price,
+            "mfe_at_ts": opened_at,
             "unrealized_pnl": 0.0,
             "pnl_pct": 0.0,
             "realized_pnl_accum": 0.0,
@@ -538,7 +541,7 @@ class PortfolioTracker:
             "weighted_exit_den": 0.0,
             "partial_notes": [],
             "groq_reason": groq_reason,
-            "opened_at": time.time(),
+            "opened_at": opened_at,
             "opened_at_str": time.strftime("%Y-%m-%d %H:%M:%S")
         }
         if isinstance(live_meta, dict) and live_meta:
@@ -606,8 +609,37 @@ class PortfolioTracker:
             pos["unrealized_pnl"] = round(pos["margin_usdt"] * (raw_pct * new_leverage), 3)
         self.save()
 
+    @staticmethod
+    def update_position_extremes(
+        pos: Dict[str, Any],
+        high_px: float,
+        low_px: Optional[float] = None,
+        now_ts: Optional[float] = None,
+    ) -> bool:
+        """Обновляет highest_price/lowest_price и сдвигает mfe_at_ts строго при новом благоприятном экстремуме (MFE)."""
+        ts = float(now_ts if now_ts is not None else time.time())
+        entry = float(pos.get("entry_price") or high_px or 0.0)
+        side = str(pos.get("side", "LONG") or "LONG")
+        pos.setdefault("mfe_at_ts", float(pos.get("opened_at", ts)))
+        lo_px = high_px if low_px is None else low_px
+        prev_hi = float(pos.get("highest_price", entry) or entry)
+        prev_lo = float(pos.get("lowest_price", entry) or entry)
+        mfe_updated = False
+        if high_px and high_px > 0 and high_px > prev_hi:
+            pos["highest_price"] = float(high_px)
+            if side == "LONG":
+                pos["mfe_at_ts"] = ts
+                mfe_updated = True
+        if lo_px and lo_px > 0 and lo_px < prev_lo:
+            pos["lowest_price"] = float(lo_px)
+            if side != "LONG":
+                pos["mfe_at_ts"] = ts
+                mfe_updated = True
+        return mfe_updated
+
     def update_position_prices(self, price_map: Dict[str, float]):
         """Обновляет текущие цены открытых позиций, экстремумы MFE и чистый нереализованный PnL."""
+        now_ts = time.time()
         for symbol, pos in list(self.open_positions.items()):
             cur_price = price_map.get(symbol)
             if not cur_price or cur_price <= 0:
@@ -617,10 +649,7 @@ class PortfolioTracker:
             entry = pos["entry_price"]
             lev = pos["leverage"]
 
-            if cur_price > pos.get("highest_price", entry):
-                pos["highest_price"] = cur_price
-            if cur_price < pos.get("lowest_price", entry):
-                pos["lowest_price"] = cur_price
+            self.update_position_extremes(pos, cur_price, cur_price, now_ts=now_ts)
 
             if pos["side"] == "LONG":
                 raw_pct = (cur_price - entry) / entry

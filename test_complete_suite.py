@@ -357,6 +357,7 @@ async def run_suite():
     assert _v7_bundle is not None and _v7_bundle.get("format") == "xgb_json_v1" and len(_v7_bundle.get("boosters", [])) >= 2
     assert _v7_exit_bundle is not None and _v7_exit_bundle.get("format") == "xgb_json_v3"
     assert len(_v7_exit_bundle.get("boosters", [])) >= 2 and len(_v7_exit_bundle.get("peak_reg_boosters", [])) >= 2 and len(_v7_exit_bundle.get("peak_boosters", [])) >= 2
+    assert _v7_exit_bundle.get("lock2_aware") is True
     assert config.SM_EXIT_ML_PEAK_ENABLED is True
     assert sm_ml_v7.status_summary()[0] is True and sm_exit_ml_v7.status_summary()[0] is True
     print("  ✓ Параметры SM 1H Don24 + Dual-ML v7e JSON (Entry+Loss+PeakNow 30-feat, БУ+0.25R, Lock2 2R->+1R, TP 4R/7R, риск 8.0%, топ-170) подтверждены!")
@@ -1137,6 +1138,49 @@ async def run_suite():
         portfolio.open_positions.clear(); portfolio.trade_history.clear(); portfolio.cash = 100.0
         portfolio.peak_equity = 100.0; portfolio.calm_peak_equity = 100.0
     print("  ✓ Защиты V10 (BTC24h для Calm MR, RVOL<=50x, Funding<=0.015%, Spread<=0.20%, OI4h>=-2% + OI Boost x1.25 cap 12%) подтверждены!")
+
+    # Проверка трекинга mfe_at_ts (bars_since_mfe для Exit-ML по тикам и 5m свечам LONG/SHORT)
+    _saved_mfe_pf = (portfolio.persist_enabled, dict(portfolio.open_positions), float(portfolio.cash))
+    try:
+        portfolio.persist_enabled = False
+        portfolio.open_positions.clear()
+        portfolio.cash = 100.0
+        assert portfolio.open_position("MFELONGUSDT", "LONG", 10.0, 2.0, 9.0, 14.0, 15.0, "test", leverage=10)
+        assert portfolio.open_position("MFESHORTUSDT", "SHORT", 10.0, 2.0, 11.0, 6.0, 5.0, "test", leverage=10)
+        _pos_l = portfolio.open_positions["MFELONGUSDT"]
+        _pos_s = portfolio.open_positions["MFESHORTUSDT"]
+        assert _pos_l["mfe_at_ts"] == _pos_l["opened_at"]
+        assert _pos_s["mfe_at_ts"] == _pos_s["opened_at"]
+
+        _old_ts = time.time() - 3600.0
+        _pos_l["opened_at"] = _old_ts
+        _pos_l["mfe_at_ts"] = _old_ts
+        _pos_s["opened_at"] = _old_ts
+        _pos_s["mfe_at_ts"] = _old_ts
+
+        portfolio.update_position_prices({"MFELONGUSDT": 11.0, "MFESHORTUSDT": 11.0})
+        assert _pos_l["highest_price"] == 11.0 and _pos_l["mfe_at_ts"] > _old_ts
+        assert _pos_s["highest_price"] == 11.0 and _pos_s["lowest_price"] == 10.0 and _pos_s["mfe_at_ts"] == _old_ts
+
+        _t_long_peak1 = _pos_l["mfe_at_ts"]
+        assert portfolio.update_position_extremes(_pos_l, 12.5, 9.5, now_ts=_t_long_peak1 + 600.0) is True
+        assert _pos_l["highest_price"] == 12.5 and _pos_l["lowest_price"] == 9.5
+        assert _pos_l["mfe_at_ts"] == _t_long_peak1 + 600.0
+
+        assert portfolio.update_position_extremes(_pos_l, 12.0, 9.2, now_ts=_t_long_peak1 + 1200.0) is False
+        assert _pos_l["highest_price"] == 12.5 and _pos_l["lowest_price"] == 9.2
+        assert _pos_l["mfe_at_ts"] == _t_long_peak1 + 600.0
+
+        assert portfolio.update_position_extremes(_pos_s, 11.5, 8.5, now_ts=_old_ts + 900.0) is True
+        assert _pos_s["highest_price"] == 11.5 and _pos_s["lowest_price"] == 8.5
+        assert _pos_s["mfe_at_ts"] == _old_ts + 900.0
+
+        assert portfolio.update_position_extremes(_pos_s, 11.8, 9.0, now_ts=_old_ts + 1500.0) is False
+        assert _pos_s["highest_price"] == 11.8 and _pos_s["lowest_price"] == 8.5
+        assert _pos_s["mfe_at_ts"] == _old_ts + 900.0
+    finally:
+        portfolio.persist_enabled, portfolio.open_positions, portfolio.cash = _saved_mfe_pf
+    print("  ✓ Трекер mfe_at_ts (bars_since_mfe для Exit-ML по тикам и 5m свечам LONG/SHORT) подтверждён!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

@@ -116,10 +116,7 @@ class ExitManager:
                         hl = await binance_client.fetch_recent_high_low(sym, limit=2, since_ms=int(float(pos_hl.get("opened_at", 0) or 0) * 1000))
                         if hl:
                             _, bar_h, bar_l = hl
-                            if bar_h > pos_hl.get("highest_price", pos_hl["entry_price"]):
-                                pos_hl["highest_price"] = bar_h
-                            if bar_l < pos_hl.get("lowest_price", pos_hl["entry_price"]):
-                                pos_hl["lowest_price"] = bar_l
+                            portfolio.update_position_extremes(pos_hl, bar_h, bar_l, now_ts=time.time())
 
                 if live_executor.is_live_mode():
                     live_syms = [s for s in symbols if portfolio.open_positions.get(s, {}).get("live_mode")]

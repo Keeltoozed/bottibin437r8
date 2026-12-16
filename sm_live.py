@@ -1227,13 +1227,9 @@ class SmartMoneyLive:
             risk_dist = max(float(cur_pos.get("risk_dist") or abs(entry - float(cur_pos.get("original_sl", cur_pos["wick_sl"])))), entry * 0.005)
             sl_pct = risk_dist / max(entry, 1e-9)
             r_now = sg * (cur_px - entry) / risk_dist
-            prev_hi = float(cur_pos.get("highest_price", entry) or entry)
-            prev_lo = float(cur_pos.get("lowest_price", entry) or entry)
-            hi = max(prev_hi, cur_px)
-            lo = min(prev_lo, cur_px)
-            cur_pos.setdefault("mfe_at_ts", opened_at)
-            if (sg > 0 and cur_px > prev_hi) or (sg < 0 and cur_px < prev_lo):
-                cur_pos["mfe_at_ts"] = now
+            portfolio.update_position_extremes(cur_pos, cur_px, cur_px, now_ts=now)
+            hi = float(cur_pos.get("highest_price", entry) or entry)
+            lo = float(cur_pos.get("lowest_price", entry) or entry)
             bars_since_mfe = max(0.0, (now - float(cur_pos.get("mfe_at_ts", opened_at))) / 3600.0)
 
             mfe_r = max(0.0, (hi - entry) / risk_dist) if sg > 0 else max(0.0, (entry - lo) / risk_dist)

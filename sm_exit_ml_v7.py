@@ -177,6 +177,7 @@ class SmExitMlV7:
                     "n_snapshots": data.get("n_snapshots", "?"),
                     "n_win_snapshots": data.get("n_win_snapshots", 0),
                     "n_trades": data.get("n_trades", "?"),
+                    "lock2_aware": bool(data.get("lock2_aware", False)),
                     "trained_at": data.get("trained_at", ""),
                 }
                 self._loaded_path = target
@@ -388,6 +389,7 @@ def train_exit_model(
             sl_pct = float(np.clip(2.5 * atr, 0.025, 0.10))
             sl = entry * (1.0 - side * sl_pct)
             be_sl = entry * (1.0 + side * sl_pct * 0.25)
+            lock2_sl = entry * (1.0 + side * sl_pct * 1.0)
             tp4 = entry * (1.0 + side * sl_pct * 4.0)
             end = min(n, i + 241)
             cur_sl = sl
@@ -406,7 +408,7 @@ def train_exit_model(
                 last_j = j
                 hj, lj, cj = float(H[j]), float(L[j]), float(C[j])
                 if (lj <= cur_sl) if side > 0 else (hj >= cur_sl):
-                    fill = (min(float(O[j]), cur_sl) * 0.9995) if side > 0 else (max(float(O[j]), cur_sl) * 1.0005)
+                    fill = (min(float(O[j]), cur_sl) * 0.9985) if side > 0 else (max(float(O[j]), cur_sl) * 1.0015)
                     r_fin = (side * (fill / entry - 1.0) - 0.0012) / sl_pct
                     hit_tp = 0
                     break
@@ -421,7 +423,9 @@ def train_exit_model(
                     mfe = r_hi
                     mfe_bar = j
                 mae = min(mae, r_lo)
-                if mfe >= 1.0:
+                if mfe >= 2.0:
+                    cur_sl = lock2_sl
+                elif mfe >= 1.0:
                     cur_sl = be_sl
                 qv_peak = max(qv_peak, float(QV[j]))
                 r_prev1 = r_hist[-1] if r_hist else 0.0
@@ -540,7 +544,7 @@ def train_exit_model(
             peak_out = list(base_data["peak_models"]) + fresh_peak
             peak_reg_out = list(base_data["peak_reg_models"]) if keep_base_peak_reg else (list(base_data["peak_reg_models"]) + fresh_peak_reg)
             ensemble_note = (
-                f"multi_universe_lc{len(models_out)}x_pr{len(peak_reg_out)}x_p4r{len(peak_out)}x"
+                f"multi_universe_lock2_lc{len(models_out)}x_pr{len(peak_reg_out)}x_p4r{len(peak_out)}x"
             )
         else:
             raise ValueError(f"Несовместимая базовая Exit-модель в {base_model_path}")
@@ -555,6 +559,7 @@ def train_exit_model(
         "n_snapshots": int(len(y_loss)),
         "n_win_snapshots": int(len(y_win)),
         "n_trades": int(n_trades),
+        "lock2_aware": True,
         "max_ts": max_ts,
         "trained_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
     }
