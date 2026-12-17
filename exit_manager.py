@@ -340,13 +340,12 @@ class ExitManager:
                                 portfolio.save()
                                 print(f"🔒 [PROFIT LOCK 2R] {sym}: MFE {mfe_r:.2f}R ≥ {l2_trig:.1f}R | Замок SL → +{l2_lock:.1f}R ({pos['wick_sl']})!", flush=True)
 
-                        # Stage 1 (TP1 / Lock1): перенос SL в плюс (учитывает и пик свечи highest в Full-Hold, чтобы не пропустить быстрый сквиз типа ELSA +3.84%!)
-                        hit_tp1_l = (cur_price >= tp1) or ((tp1_share <= 0.001 or tp1_share >= 0.999) and highest >= tp1)
+                        # Stage 1 (TP1 / Lock1): перенос SL в плюс и/или частичный тейк (учитывает пик highest, чтобы не пропустить быстрый сквиз)
+                        hit_tp1_l = (cur_price >= tp1) or (highest >= tp1)
                         if not pos["tp1_hit"] and hit_tp1_l:
                             if tp1_share > 0.001:
                                 part_label = int(round(tp1_share * 100))
-                                # FIX: при 100% на TP1 закрываем ПО ЦЕНЕ TP1 (как лимитный ордер), а не по текущей цене после отката
-                                _tp1_fill = tp1 if tp1_share >= 0.999 else cur_price
+                                _tp1_fill = tp1 if (tp1_share >= 0.999 or is_tg_profile) else cur_price
                                 _tp1_roi = ((_tp1_fill - entry) if side == "LONG" else (entry - _tp1_fill)) / max(entry, 1e-9) * lev * 100.0
                                 if await live_executor.close_portfolio_position(
                                     portfolio, sym, _tp1_fill,
@@ -357,6 +356,8 @@ class ExitManager:
                                         pos["tp1_hit"] = True
                                         pos["wick_sl"] = config.round_price(max(pos["wick_sl"], entry + tp1_lock * risk_dist))
                                         pos["breakeven_set"] = True
+                                        if tp1_lock >= float(ep.get("lock2_lock_r", 1.0)) - 1e-6:
+                                            pos["lock2_set"] = True
                                         await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                         portfolio.save()
                                 continue
@@ -368,21 +369,24 @@ class ExitManager:
                             portfolio.save()
                             print(f"🛡️ [STEP-LOCK 1] {sym}: пробит {tp1_r_val:.2f}R ({pos['pnl_pct']:+.1f}%) | 100% объема в ракете, SL в плюс {pos['wick_sl']}!", flush=True)
 
-                        # Stage 2 (TP2 / Lock2): вторая ступень замка профита (+1.1R..+1.55R) на все 100% (или добор кэша в Partial)
-                        hit_tp2_l = (cur_price >= tp2) or (tp2_share <= 0.001 and highest >= tp2)
+                        # Stage 2 (TP2 / Lock2): вторая ступень замка профита (или финальный/частичный добор кэша в Hybrid/Partial)
+                        hit_tp2_l = (cur_price >= tp2) or (highest >= tp2)
                         if pos["tp1_hit"] and not pos.get("tp2_hit", False) and hit_tp2_l:
                             pos["tp2_hit"] = True
                             pos["wick_sl"] = config.round_price(max(pos["wick_sl"], entry + tp2_lock * risk_dist))
                             if tp2_share > 0.001:
-                                rem_frac = min(0.95, tp2_share / max(1.0 - tp1_share, 0.05))
+                                rem_frac = 1.0 if (tp1_share + tp2_share >= 0.999) else min(0.95, tp2_share / max(1.0 - tp1_share, 0.05))
                                 tp2_label = int(round(tp2_share * 100))
+                                _tp2_fill = tp2 if (rem_frac >= 0.999 or is_tg_profile) else cur_price
+                                _tp2_roi = (_tp2_fill - entry) / max(entry, 1e-9) * lev * 100.0
                                 if await live_executor.close_portfolio_position(
-                                    portfolio, sym, cur_price,
-                                    reason=f"🚀 TP2 {tp2_r_val:.2f}R (+{pos['pnl_pct']:.1f}%): еще {tp2_label}% в кэш",
+                                    portfolio, sym, _tp2_fill,
+                                    reason=f"🚀 TP2 {tp2_r_val:.2f}R (+{_tp2_roi:.1f}%): еще {tp2_label}% в кэш",
                                     partial_pct=rem_frac
                                 ):
-                                    await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
-                                    portfolio.save()
+                                    if sym in portfolio.open_positions:
+                                        await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                        portfolio.save()
                                 continue
                             pos.setdefault("partial_notes", []).append("Lock2(Профит)")
                             await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
@@ -605,13 +609,12 @@ class ExitManager:
                                 portfolio.save()
                                 print(f"🔒 [PROFIT LOCK 2R] {sym}: MFE {mfe_r:.2f}R ≥ {l2_trig:.1f}R | Замок SL → +{l2_lock:.1f}R ({pos['wick_sl']})!", flush=True)
 
-                        # Stage 1 (TP1 / Lock1): перенос SL в плюс (учитывает и пик шорта lowest в Full-Hold, чтобы не пропустить быстрый пролив!)
-                        hit_tp1_s = (cur_price <= tp1) or ((tp1_share <= 0.001 or tp1_share >= 0.999) and lowest <= tp1)
+                        # Stage 1 (TP1 / Lock1): перенос SL в плюс и/или частичный тейк (учитывает пик шорта lowest, чтобы не пропустить быстрый пролив)
+                        hit_tp1_s = (cur_price <= tp1) or (lowest <= tp1)
                         if not pos["tp1_hit"] and hit_tp1_s:
                             if tp1_share > 0.001:
                                 part_label = int(round(tp1_share * 100))
-                                # FIX: при 100% на TP1 закрываем ПО ЦЕНЕ TP1 (как лимитный ордер), а не по текущей цене после отката
-                                _tp1_fill = tp1 if tp1_share >= 0.999 else cur_price
+                                _tp1_fill = tp1 if (tp1_share >= 0.999 or is_tg_profile) else cur_price
                                 _tp1_roi = ((_tp1_fill - entry) if side == "LONG" else (entry - _tp1_fill)) / max(entry, 1e-9) * lev * 100.0
                                 if await live_executor.close_portfolio_position(
                                     portfolio, sym, _tp1_fill,
@@ -622,6 +625,8 @@ class ExitManager:
                                         pos["tp1_hit"] = True
                                         pos["wick_sl"] = config.round_price(min(pos["wick_sl"], entry - tp1_lock * risk_dist))
                                         pos["breakeven_set"] = True
+                                        if tp1_lock >= float(ep.get("lock2_lock_r", 1.0)) - 1e-6:
+                                            pos["lock2_set"] = True
                                         await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                         portfolio.save()
                                 continue
@@ -633,21 +638,24 @@ class ExitManager:
                             portfolio.save()
                             print(f"🛡️ [STEP-LOCK 1] {sym}: пробит {tp1_r_val:.2f}R ({pos['pnl_pct']:+.1f}%) | 100% объема в ракете, SL в плюс {pos['wick_sl']}!", flush=True)
 
-                        # Stage 2 (TP2 / Lock2): вторая ступень замка профита на все 100% (или добор кэша в Partial)
-                        hit_tp2_s = (cur_price <= tp2) or (tp2_share <= 0.001 and lowest <= tp2)
+                        # Stage 2 (TP2 / Lock2): вторая ступень замка профита (или финальный/частичный добор кэша в Hybrid/Partial)
+                        hit_tp2_s = (cur_price <= tp2) or (lowest <= tp2)
                         if pos["tp1_hit"] and not pos.get("tp2_hit", False) and hit_tp2_s:
                             pos["tp2_hit"] = True
                             pos["wick_sl"] = config.round_price(min(pos["wick_sl"], entry - tp2_lock * risk_dist))
                             if tp2_share > 0.001:
-                                rem_frac = min(0.95, tp2_share / max(1.0 - tp1_share, 0.05))
+                                rem_frac = 1.0 if (tp1_share + tp2_share >= 0.999) else min(0.95, tp2_share / max(1.0 - tp1_share, 0.05))
                                 tp2_label = int(round(tp2_share * 100))
+                                _tp2_fill = tp2 if (rem_frac >= 0.999 or is_tg_profile) else cur_price
+                                _tp2_roi = (entry - _tp2_fill) / max(entry, 1e-9) * lev * 100.0
                                 if await live_executor.close_portfolio_position(
-                                    portfolio, sym, cur_price,
-                                    reason=f"🚀 TP2 {tp2_r_val:.2f}R (+{pos['pnl_pct']:.1f}%): еще {tp2_label}% в кэш",
+                                    portfolio, sym, _tp2_fill,
+                                    reason=f"🚀 TP2 {tp2_r_val:.2f}R (+{_tp2_roi:.1f}%): еще {tp2_label}% в кэш",
                                     partial_pct=rem_frac
                                 ):
-                                    await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
-                                    portfolio.save()
+                                    if sym in portfolio.open_positions:
+                                        await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                        portfolio.save()
                                 continue
                             pos.setdefault("partial_notes", []).append("Lock2(Профит)")
                             await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])

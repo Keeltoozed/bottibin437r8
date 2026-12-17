@@ -708,7 +708,14 @@ class SmartMoneyLive:
             calm_tag = ""
         portfolio.last_universe_count = len(syms_all)
         portfolio.last_scan_str = time.strftime("%H:%M:%S")
-        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7 TP{config.SM_TP1_R:.0f}R (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{calm_tag}"
+        _p_sh = float(getattr(config, "SM_PARTIAL_TP_SHARE", 0.0) or 0.0)
+        _p_r = float(getattr(config, "SM_PARTIAL_TP_R", 2.0) or 2.0)
+        _tp_tag = (
+            f"TP {int(round(_p_sh*100))}%@{_p_r:.0f}R+{int(round((1.0-_p_sh)*100))}%@{config.SM_TP1_R:.0f}R"
+            if (0.01 <= _p_sh <= 0.95 and 0.1 < _p_r < config.SM_TP1_R)
+            else f"TP{config.SM_TP1_R:.0f}R"
+        )
+        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7 {_tp_tag} (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{calm_tag}"
         portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + len(syms_all)
         portfolio.funnel_stats["gate_failed"] = portfolio.funnel_stats.get("gate_failed", 0) + max(0, len(syms_all) - hg_cnt)
         portfolio.funnel_stats["hard_gates"] = portfolio.funnel_stats.get("hard_gates", 0) + hg_cnt
@@ -905,7 +912,26 @@ class SmartMoneyLive:
             sl_min_eff = float(c.get("sl_min", config.SM_SL_MIN)) if is_calm else config.SM_SL_MIN
             sl_max_eff = float(c.get("sl_max", config.SM_SL_MAX)) if is_calm else config.SM_SL_MAX
             sl_pct = sl_pct_for(c["atr"], sl_atr_eff, sl_min_eff, sl_max_eff)
-            r1 = float(c.get("tp1_r", config.SM_TP1_R)) if is_calm else config.SM_TP1_R
+            r_final = float(c.get("tp1_r", config.SM_TP1_R)) if is_calm else float(config.SM_TP1_R)
+            p_share = 0.0 if is_calm else float(getattr(config, "SM_PARTIAL_TP_SHARE", 0.0) or 0.0)
+            p_r = float(getattr(config, "SM_PARTIAL_TP_R", 2.0) or 2.0)
+            use_hybrid = (not is_calm) and (0.01 <= p_share <= 0.95) and (0.1 < p_r < r_final)
+            if use_hybrid:
+                r1 = p_r
+                r2 = r_final
+                r3 = round(r_final * 1.5, 2)
+                tp1_share = round(p_share, 4)
+                tp2_share = round(1.0 - tp1_share, 4)
+                tp1_lock_r = float(getattr(config, "SM_LOCK2_LOCK_R", 1.0))
+                tp_tag = f"{int(round(tp1_share * 100))}%@{r1:.1f}R+{int(round(tp2_share * 100))}%@{r2:.1f}R"
+            else:
+                r1 = r_final
+                r2 = round(r_final * 1.25, 2)
+                r3 = round(r_final * 1.5, 2)
+                tp1_share = 1.0
+                tp2_share = 0.0
+                tp1_lock_r = 0.0
+                tp_tag = f"{r1:.1f}R"
             ac = portfolio.get_anti_chop_state(calm_only=is_calm)
             ml_rk = compute_smart_ml_risk(None if is_calm else c.get("ml_p"), ac)
             risk_pct_eff = float(ml_rk["risk_pct"]) * (float(c.get("risk_mult", 1.0)) if is_calm else 1.0)
@@ -925,8 +951,9 @@ class SmartMoneyLive:
             sgn = 1 if side == "LONG" else -1
             sl = config.round_price(price * (1 - sgn * sl_pct))
             tp1 = config.round_price(price * (1 + sgn * sl_pct * r1))
-            tp2 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.25, 2)))
-            tp3 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.5, 2)))
+            tp2 = config.round_price(price * (1 + sgn * sl_pct * r2))
+            tp3 = config.round_price(price * (1 + sgn * sl_pct * r3))
+            tp_exchange = tp2 if use_hybrid else tp1
             open_margins = sum(float(p.get("margin_usdt", 0.0) or 0.0) for p in portfolio.open_positions.values())
             unr_pnl_sum = sum(float(p.get("unrealized_pnl", 0.0) or 0.0) for p in portfolio.open_positions.values())
             unr_loss = sum(min(0.0, float(p.get("unrealized_pnl", 0.0) or 0.0)) for p in portfolio.open_positions.values())
@@ -955,9 +982,9 @@ class SmartMoneyLive:
                 setup_tag = c.get("setup", f"1H_DON{don_n}")
                 plan = {
                     "profile": f"SMART_MONEY_TG_{setup_tag}",
-                    "tp1_r": r1, "tp1_share": 1.0, "tp1_lock_r": 0.0,
-                    "tp2_r": round(r1 * 1.25, 2), "tp2_share": 0.0, "tp2_lock_r": 0.0,
-                    "tp3_r": round(r1 * 1.5, 2), "tp3_share": 0.0, "tp3_lock_r": 0.0,
+                    "tp1_r": r1, "tp1_share": tp1_share, "tp1_lock_r": tp1_lock_r,
+                    "tp2_r": r2, "tp2_share": tp2_share, "tp2_lock_r": tp1_lock_r,
+                    "tp3_r": r3, "tp3_share": 0.0, "tp3_lock_r": 0.0,
                     "trail_r": 99.0, "early_be_r": safe_r,
                     "safe_lock_r": float(c.get("safe_lock_r", getattr(config, "SM_SAFE_LOCK_R", 0.25))) if is_calm else float(getattr(config, "SM_SAFE_LOCK_R", 0.25)),
                     "safe_buf_pct": float(getattr(config, "SM_SAFE_BUFFER_PCT", 0.0020)),
@@ -980,7 +1007,7 @@ class SmartMoneyLive:
                 live_meta: Optional[Dict[str, Any]] = {"is_calm": True} if is_calm else None
                 ok_exec = True
                 if is_live:
-                    ok_ex, err_ex, ex_info = await live_executor.open_market_with_sl_tp(sym, side, notional, config.SM_LEVERAGE, sl, tp1)
+                    ok_ex, err_ex, ex_info = await live_executor.open_market_with_sl_tp(sym, side, notional, config.SM_LEVERAGE, sl, tp_exchange)
                     if not ok_ex:
                         ok_exec = False
                         print(f"⚠️ [LIVE ORDER REJECTED] {side} {sym}: {err_ex}", flush=True)
@@ -990,9 +1017,13 @@ class SmartMoneyLive:
                         lev_used = int(ex_info["leverage"])
                         margin = round(min(float(ex_info["margin_usdt"]), portfolio.cash), 4) if portfolio.cash > 0 else float(ex_info["margin_usdt"])
                         sl = float(ex_info.get("sl_price") or config.round_price(price * (1 - sgn * sl_pct)))
-                        tp1 = float(ex_info.get("tp_price") or config.round_price(price * (1 + sgn * sl_pct * r1)))
-                        tp2 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.25, 2)))
-                        tp3 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.5, 2)))
+                        if use_hybrid:
+                            tp1 = config.round_price(price * (1 + sgn * sl_pct * r1))
+                            tp2 = float(ex_info.get("tp_price") or config.round_price(price * (1 + sgn * sl_pct * r2)))
+                        else:
+                            tp1 = float(ex_info.get("tp_price") or config.round_price(price * (1 + sgn * sl_pct * r1)))
+                            tp2 = config.round_price(price * (1 + sgn * sl_pct * r2))
+                        tp3 = config.round_price(price * (1 + sgn * sl_pct * r3))
                         live_meta = {
                             "live_mode": True,
                             "coins_qty": float(ex_info["qty"]),
@@ -1005,7 +1036,7 @@ class SmartMoneyLive:
                     await bitget_executor.ensure_specs_loaded(use_live_specs=True)
                     free_cross = max(0.0, portfolio.cash + unr_loss)
                     ok_sim, err_sim, sim_info = bitget_executor.simulate_paper_order_constraints(
-                        sym, side, price, notional, config.SM_LEVERAGE, sl, tp1, portfolio.cash, free_cross
+                        sym, side, price, notional, config.SM_LEVERAGE, sl, tp_exchange, portfolio.cash, free_cross
                     )
                     if not ok_sim:
                         ok_exec = False
@@ -1015,9 +1046,13 @@ class SmartMoneyLive:
                         lev_used = int(sim_info["leverage"])
                         margin = float(sim_info["margin_usdt"])
                         sl = float(sim_info["sl_price"])
-                        tp1 = float(sim_info["tp_price"])
-                        tp2 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.25, 2)))
-                        tp3 = config.round_price(price * (1 + sgn * sl_pct * round(r1 * 1.5, 2)))
+                        if use_hybrid:
+                            tp1 = config.round_price(price * (1 + sgn * sl_pct * r1))
+                            tp2 = float(sim_info.get("tp_price") or config.round_price(price * (1 + sgn * sl_pct * r2)))
+                        else:
+                            tp1 = float(sim_info.get("tp_price") or config.round_price(price * (1 + sgn * sl_pct * r1)))
+                            tp2 = config.round_price(price * (1 + sgn * sl_pct * r2))
+                        tp3 = config.round_price(price * (1 + sgn * sl_pct * r3))
                         sim_note = f" | Bitget {lev_used}x (max {sim_info['max_leverage']}x)"
                         live_meta = {
                             "paper_realistic": True,
@@ -1031,7 +1066,7 @@ class SmartMoneyLive:
                     hdr_tag = f"🌤️ {setup_tag}" if is_calm else f"1H DON{don_n}"
                     ok = portfolio.open_position(
                         symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
-                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {r1:.1f}R{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%{ac_tag}){oi_boost_tag}"
+                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {tp_tag}{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%{ac_tag}){oi_boost_tag}"
                                     + (f" | ИИ p={c['ai_p']:.2f}: {c.get('ai_why', '')}" if c.get("ai_p") is not None else ""),
                         leverage=lev_used, atr_pct=c["atr"],
                         risk_usd=round(margin * lev_used * sl_pct, 3), exit_plan=plan, live_meta=live_meta)
@@ -1044,8 +1079,9 @@ class SmartMoneyLive:
                     self.stats["opened"] += 1
                     row.update(entry=price, sl_pct=round(sl_pct, 5), tp1=tp1)
                     open_prefix = "🌤️ [CALM OPEN]" if is_calm else "🟢 [SM OPEN]"
+                    tp_log = f"TP1 {tp1} ({r1:.1f}R) / TP2 {tp2} ({r2:.1f}R)" if use_hybrid else f"TP {tp1} ({r1}R)"
                     print(f"{open_prefix} {side} {sym} [{setup_tag}] @ {config.round_price(price)} | поза ${margin*lev_used:.1f} (маржа ${margin:.2f} x{lev_used}{sim_note}, риск {risk_pct_eff*100:.1f}%{ac_tag}){oi_boost_tag} | "
-                          f"SL {sl} ({sl_pct*100:.2f}%) | TP {tp1} ({r1}R)", flush=True)
+                          f"SL {sl} ({sl_pct*100:.2f}%) | {tp_log}", flush=True)
                 elif ok_exec:
                     skip = "tracker отклонил"
         if skip:
@@ -1282,7 +1318,10 @@ class SmartMoneyLive:
             if cur_pos is None or cur_pos.get("id") != pos_id:
                 continue
 
-            ev_hold = (p_tp * tp1_r + (1.0 - p_tp) * be_lock_r) if p_tp is not None else None
+            is_hybrid_pos = float(ep.get("tp2_share", 0.0) or 0.0) > 0.001
+            final_tp_r = float(ep.get("tp2_r", tp1_r)) if is_hybrid_pos else float(ep.get("tp1_r", tp1_r))
+            eff_lock_r = float(ep.get("lock2_lock_r", 1.0)) if (cur_pos.get("lock2_set") or cur_pos.get("tp1_hit")) else be_lock_r
+            ev_hold = (p_tp * final_tp_r + (1.0 - p_tp) * eff_lock_r) if p_tp is not None else None
             will_cut = (r_now < 0.0 and pred_gain < cut_thr)
             # КРИТИЧЕСКИЙ ПРИОРИТЕТ: сначала проверяем продление ракеты до 7R (исключает случай ALGOUSDT), и только потом фиксацию пика!
             will_ext = (
@@ -1326,12 +1365,18 @@ class SmartMoneyLive:
                 if (sg > 0 and new_sl > old_sl) or (sg < 0 and new_sl < old_sl):
                     cur_pos["wick_sl"] = new_sl
                 cur_pos["breakeven_set"] = True
-                cur_pos["tp1"] = config.round_price(entry + sg * risk_dist * ext_tp_r)
+                new_ext_tp = config.round_price(entry + sg * risk_dist * ext_tp_r)
+                if is_hybrid_pos:
+                    cur_pos["tp2"] = new_ext_tp
+                    if isinstance(cur_pos.get("exit_plan"), dict):
+                        cur_pos["exit_plan"]["tp2_r"] = ext_tp_r
+                else:
+                    cur_pos["tp1"] = new_ext_tp
+                    if isinstance(cur_pos.get("exit_plan"), dict):
+                        cur_pos["exit_plan"]["tp1_r"] = ext_tp_r
                 cur_pos["ml_extended"] = True
-                if isinstance(cur_pos.get("exit_plan"), dict):
-                    cur_pos["exit_plan"]["tp1_r"] = ext_tp_r
                 cur_pos.setdefault("partial_notes", []).append(f"🚀 Exit-ML({ext_tp_r:.0f}R, lock +{ext_lock_r:.1f}R)")
-                await live_executor.sync_sl_if_live(cur_pos, sym, new_sl=cur_pos["wick_sl"], new_tp=cur_pos["tp1"])
+                await live_executor.sync_sl_if_live(cur_pos, sym, new_sl=cur_pos["wick_sl"], new_tp=new_ext_tp)
                 portfolio.save()
                 need_save = False
                 ext_n += 1
@@ -1548,7 +1593,14 @@ class SmartMoneyLive:
                         if config.SM_NOTIONAL_USDT <= 0 else f"${config.SM_NOTIONAL_USDT:.0f}/сделка")
         ttl_txt = "выкл" if config.SM_TTL_HOURS <= 0 else f"{config.SM_TTL_HOURS}ч"
         win_txt = "24/7" if getattr(config, "SM_TRADE_24H", True) else "08-24"
-        print(f"🧠 [SM v7 Dual-ML (Entry+Exit)] {TF_INTERVAL.upper()} Don{getattr(config, 'SM_DON_N', 24)} TP{config.SM_TP1_R:.1f}R | {size_txt}, {config.SM_LEVERAGE}x Cross | "
+        _b_sh = float(getattr(config, "SM_PARTIAL_TP_SHARE", 0.0) or 0.0)
+        _b_r = float(getattr(config, "SM_PARTIAL_TP_R", 2.0) or 2.0)
+        _tp_banner = (
+            f"TP {int(round(_b_sh*100))}%@{_b_r:.0f}R+{int(round((1.0-_b_sh)*100))}%@{config.SM_TP1_R:.0f}R"
+            if (0.01 <= _b_sh <= 0.95 and 0.1 < _b_r < config.SM_TP1_R)
+            else f"TP{config.SM_TP1_R:.1f}R"
+        )
+        print(f"🧠 [SM v7 Dual-ML (Entry+Exit)] {TF_INTERVAL.upper()} Don{getattr(config, 'SM_DON_N', 24)} {_tp_banner} | {size_txt}, {config.SM_LEVERAGE}x Cross | "
               f"слотов {config.SM_MAX_SLOTS} (макс {config.SM_MAX_SAME_SIDE}/сторона, {config.SM_MAX_PER_BAR}/свеча) | "
               f"TTL {ttl_txt} | {win_txt} | {'PAPER' if config.PAPER_TRADING else 'LIVE!'}", flush=True)
         while self.is_running:

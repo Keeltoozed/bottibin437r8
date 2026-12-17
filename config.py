@@ -498,7 +498,9 @@ SM_MIN_QV24 = float(os.getenv("SM_MIN_QV24_V7C", "300000"))               # ми
 SM_SL_ATR = float(os.getenv("SM_SL_ATR_V6", "2.5"))                        # 2.5 * ATR14 (1H)
 SM_SL_MIN = float(os.getenv("SM_SL_MIN_V6", "0.025"))                      # мин. 2.5%
 SM_SL_MAX = float(os.getenv("SM_SL_MAX_V6", "0.10"))                       # макс. 10.0%
-SM_TP1_R = float(os.getenv("SM_TP1_R_V6", "4.0"))                          # тейк-профит 4.0R (100% позиции)
+SM_TP1_R = float(os.getenv("SM_TP1_R_V6", "4.0"))                          # тейк-профит 4.0R (финальная цель)
+SM_PARTIAL_TP_R = float(os.getenv("SM_PARTIAL_TP_R_V12", "2.0"))           # Гибрид TP1: фиксируем 50% позиции живыми деньгами на +2.0R
+SM_PARTIAL_TP_SHARE = float(os.getenv("SM_PARTIAL_TP_SHARE_V12", "0.50"))  # доля частичной фиксации на TP1 (0.0 = выкл, 100% на 4R)
 SM_BE_TRIGGER_R = float(os.getenv("SM_BE_TRIGGER_R_V7B", "1.0"))           # +1.0R -> перенос стопа в чистый плюс (+0.25R); на 23м OOS +65% к прибыли и ниже DD
 SM_SAFE_LOCK_R = float(os.getenv("SM_SAFE_LOCK_R_V7D", "0.25"))            # усиленный замок стопа +0.25R (выше всех комиссий)
 SM_LOCK2_TRIGGER_R = float(os.getenv("SM_LOCK2_TRIGGER_R_V7E", "2.0"))       # Stage-2 Profit-Lock: при >= +2.0R поднимаем замок SL до +1.0R!

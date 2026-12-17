@@ -962,7 +962,8 @@ class PortfolioTracker:
         """Рассчитывает текущее состояние двустороннего Anti-Chop риска (8.0% ⇄ 4.0%)."""
         summary = self.get_portfolio_summary()
         eq = float(summary.get("equity", self.cash))
-        peak = max(float(getattr(self, "peak_equity", eq) or eq), eq)
+        realized_eq = float(summary.get("realized_equity", eq))
+        peak = max(float(getattr(self, "peak_equity", realized_eq) or realized_eq), realized_eq)
         hist = [t for t in self.trade_history if isinstance(t, dict) and t.get("is_calm")] if calm_only else self.trade_history
         return compute_anti_chop_state(hist, eq, peak)
 
@@ -971,9 +972,10 @@ class PortfolioTracker:
         locked_margin = sum(p.get("margin_usdt", 0.0) for p in self.open_positions.values())
         unrealized_sum = sum(p.get("unrealized_pnl", 0.0) for p in self.open_positions.values())
         realized_open_partials = sum(p.get("realized_pnl_accum", 0.0) for p in self.open_positions.values())
-        equity = round(self.cash + locked_margin + unrealized_sum, 2)
-        if equity > getattr(self, "peak_equity", 0.0):
-            self.peak_equity = equity
+        realized_equity = round(self.cash + locked_margin, 2)
+        equity = round(realized_equity + unrealized_sum, 2)
+        if realized_equity > getattr(self, "peak_equity", 0.0):
+            self.peak_equity = realized_equity
         total_realized_pnl = sum(t["realized_pnl"] for t in self.trade_history) + realized_open_partials
 
         total_trades = len(self.trade_history)
@@ -984,6 +986,7 @@ class PortfolioTracker:
         return {
             "cash": round(self.cash, 2),
             "locked_margin": round(locked_margin, 2),
+            "realized_equity": realized_equity,
             "equity": equity,
             "unrealized_pnl": round(unrealized_sum, 2),
             "total_realized_pnl": round(total_realized_pnl, 2),

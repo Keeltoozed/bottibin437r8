@@ -322,6 +322,7 @@ async def run_suite():
     # Проверка параметров SM 1H Don24 + Dual-ML v7 (защищены _V6/_V7 переменными от старых значений в Render)
     assert config.SM_TIMEFRAME == "1h" and config.SM_DON_N == 24 and config.SM_TRADE_24H is True
     assert config.SM_TP1_R == 4.0 and abs(config.SM_BE_TRIGGER_R - 1.0) < 1e-6 and abs(config.SM_SAFE_LOCK_R - 0.25) < 1e-6 and config.SM_TTL_HOURS == 0
+    assert abs(config.SM_PARTIAL_TP_R - 2.0) < 1e-6 and abs(config.SM_PARTIAL_TP_SHARE - 0.50) < 1e-6
     assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.080) < 1e-6
     assert config.SM_ANTI_CHOP_ENABLED is True and abs(config.SM_ANTI_CHOP_RISK_MULT - 0.50) < 1e-6
     assert config.SM_ANTI_CHOP_LOSS_STREAK == 2 and abs(config.SM_ANTI_CHOP_DD_PCT - 0.15) < 1e-6 and config.SM_ANTI_CHOP_RECOVER_WINS == 2
@@ -1181,6 +1182,72 @@ async def run_suite():
     finally:
         portfolio.persist_enabled, portfolio.open_positions, portfolio.cash = _saved_mfe_pf
     print("  ✓ Трекер mfe_at_ts (bars_since_mfe для Exit-ML по тикам и 5m свечам LONG/SHORT) подтверждён!")
+
+    # Проверка Anti-Chop по реализованному пику (плавающий спайк не раздувает peak_equity) и Гибрида 50%@2R+50%@4R
+    _saved_hyb_pf = (
+        portfolio.persist_enabled,
+        dict(portfolio.open_positions),
+        list(portfolio.trade_history),
+        float(portfolio.cash),
+        float(portfolio.peak_equity),
+    )
+    try:
+        portfolio.persist_enabled = False
+        portfolio.open_positions.clear()
+        portfolio.trade_history.clear()
+        portfolio.cash = 20.0
+        portfolio.peak_equity = 20.0
+
+        # 1) Anti-Chop: временный плавающий спайк до $26 не поднимает peak_equity выше $20
+        assert portfolio.open_position("ACPEAKUSDT", "LONG", 10.0, 2.0, 9.0, 12.0, 14.0, "test", leverage=10)
+        portfolio.open_positions["ACPEAKUSDT"]["unrealized_pnl"] = 6.0
+        _sum_hi = portfolio.get_portfolio_summary()
+        assert _sum_hi["equity"] == 26.0 and _sum_hi["realized_equity"] == 20.0
+        assert abs(portfolio.peak_equity - 20.0) < 1e-6
+        # Откат до $19.85 (всего -0.75% от старта $20) НЕ должен ложно включать Anti-Chop
+        portfolio.open_positions["ACPEAKUSDT"]["unrealized_pnl"] = -0.15
+        _st_ok = portfolio.get_anti_chop_state()
+        assert _st_ok["active"] is False and _st_ok["dd_pct"] < 0.02
+        # Реальная плавающая просадка >= 15% ниже реализованного пика ($16.50 <= $20 * 0.85) ДОЛЖНА включить Anti-Chop
+        portfolio.open_positions["ACPEAKUSDT"]["unrealized_pnl"] = -3.50
+        _st_dd = portfolio.get_anti_chop_state()
+        assert _st_dd["active"] is True and _st_dd["dd_pct"] >= 0.15
+
+        # 2) Жизненный цикл Гибрида 50%@2R + 50%@4R для LONG и SHORT (прокол пика + полный выход без пыли)
+        portfolio.open_positions.clear()
+        portfolio.trade_history.clear()
+        portfolio.cash = 20.0
+        portfolio.peak_equity = 20.0
+        _hyb_plan_l = {"profile": "SMART_MONEY_TG_1H_DON24", "tp1_r": 2.0, "tp1_share": 0.50, "tp1_lock_r": 1.0, "tp2_r": 4.0, "tp2_share": 0.50, "tp2_lock_r": 1.0}
+        assert portfolio.open_position("HYBLONGUSDT", "LONG", 10.0, 2.0, 9.0, 12.0, 14.0, "hybrid-l", leverage=10, exit_plan=_hyb_plan_l)
+        portfolio.close_position("HYBLONGUSDT", 12.0, "🎯 TP1 2.00R (+200.0%): 50% в кэш", partial_pct=0.50)
+        assert "HYBLONGUSDT" in portfolio.open_positions
+        _hl = portfolio.open_positions["HYBLONGUSDT"]
+        assert abs(_hl["margin_usdt"] - 1.0) < 1e-4 and _hl["realized_pnl_accum"] > 1.9
+        _sum_after_tp1 = portfolio.get_portfolio_summary()
+        assert _sum_after_tp1["realized_equity"] > 21.5 and portfolio.peak_equity > 21.5
+        portfolio.close_position("HYBLONGUSDT", 14.0, "🚀 TP2 4.00R (+400.0%): еще 50% в кэш", partial_pct=1.0)
+        assert "HYBLONGUSDT" not in portfolio.open_positions and len(portfolio.trade_history) == 1
+        _rec_l = portfolio.trade_history[-1]
+        assert abs(_rec_l["exit_price"] - 13.0) < 1e-4 and _rec_l["realized_pnl"] > 5.8
+
+        _hyb_plan_s = {"profile": "SMART_MONEY_TG_1H_DON24", "tp1_r": 2.0, "tp1_share": 0.50, "tp1_lock_r": 1.0, "tp2_r": 4.0, "tp2_share": 0.50, "tp2_lock_r": 1.0}
+        assert portfolio.open_position("HYBSHORTUSDT", "SHORT", 10.0, 2.0, 11.0, 8.0, 6.0, "hybrid-s", leverage=10, exit_plan=_hyb_plan_s)
+        portfolio.close_position("HYBSHORTUSDT", 8.0, "🎯 TP1 2.00R (+200.0%): 50% в кэш", partial_pct=0.50)
+        assert "HYBSHORTUSDT" in portfolio.open_positions and abs(portfolio.open_positions["HYBSHORTUSDT"]["margin_usdt"] - 1.0) < 1e-4
+        portfolio.close_position("HYBSHORTUSDT", 6.0, "🚀 TP2 4.00R (+400.0%): еще 50% в кэш", partial_pct=1.0)
+        assert "HYBSHORTUSDT" not in portfolio.open_positions and len(portfolio.trade_history) == 2
+        _rec_s = portfolio.trade_history[-1]
+        assert abs(_rec_s["exit_price"] - 7.0) < 1e-4 and _rec_s["realized_pnl"] > 5.8
+    finally:
+        (
+            portfolio.persist_enabled,
+            portfolio.open_positions,
+            portfolio.trade_history,
+            portfolio.cash,
+            portfolio.peak_equity,
+        ) = _saved_hyb_pf
+    print("  ✓ Фикс Anti-Chop по реализованному пику и Гибрид 50%@2R + 50%@4R (LONG/SHORT) подтверждены!")
 
     await binance_client.close()
     print("\n" + "=" * 78)
