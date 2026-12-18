@@ -422,16 +422,15 @@ SM_TIMEFRAME = os.getenv("SM_TIMEFRAME_V6", "1h").strip().lower()          # о�
 SM_TRADE_24H = os.getenv("SM_TRADE_24H_V6", "true").lower() == "true"      # true: торговля 24/7 без ночного пропуска
 SM_MARGIN_PCT = float(os.getenv("SM_MARGIN_PCT", "0.04"))                  # совместимость
 SM_LEVERAGE = int(os.getenv("SM_LEVERAGE_V6", "50"))                       # 50x Cross Margin
-# Агрессивный режим разгона депозита: 8.0% риска на полный стоп, потолок 4.0x депозита (50x Cross).
-# 1 тейк 4R = +32% к депо, ранер 7R = +56%, но в боковике риск слива до ~50%/мес — выводите профит!
-SM_RISK_PCT = float(os.getenv("SM_RISK_PCT_V7", "0.080"))                  # 8.0% депозита риска на 1 полный SL
+# Сбалансированный режим разгона: ровный риск 7.0% на полный стоп (без 4x перекоса между тирами), мягкий Anti-Chop 0.75x -> 5.25% (пол 5.0%), потолок с OI Boost 8.5%.
+SM_RISK_PCT = float(os.getenv("SM_RISK_PCT_V12", "0.070"))                  # 7.0% депозита риска на 1 полный SL
 SM_ANTI_CHOP_ENABLED = os.getenv("SM_ANTI_CHOP_ENABLED_V8", "true").lower() == "true"
-SM_ANTI_CHOP_RISK_MULT = float(os.getenv("SM_ANTI_CHOP_RISK_MULT_V8", "0.50"))        # 8.0% -> 4.0% в защите от пилы
-SM_ANTI_CHOP_LOSS_STREAK = int(os.getenv("SM_ANTI_CHOP_LOSS_STREAK_V8", "2"))         # >= 2 убыточных сделок подряд -> 4.0%
-SM_ANTI_CHOP_DD_PCT = float(os.getenv("SM_ANTI_CHOP_DD_PCT_V8", "0.15"))              # просадка >= 15% от пика -> 4.0%
+SM_ANTI_CHOP_RISK_MULT = float(os.getenv("SM_ANTI_CHOP_RISK_MULT_V12", "0.75"))      # 7.0% -> 5.25% в мягкой защите от пилы
+SM_ANTI_CHOP_LOSS_STREAK = int(os.getenv("SM_ANTI_CHOP_LOSS_STREAK_V8", "2"))         # >= 2 убыточных сделок подряд -> мягкий Anti-Chop
+SM_ANTI_CHOP_DD_PCT = float(os.getenv("SM_ANTI_CHOP_DD_PCT_V8", "0.15"))              # просадка >= 15% от пика -> мягкий Anti-Chop
 SM_ANTI_CHOP_RECOVER_WINS = int(os.getenv("SM_ANTI_CHOP_RECOVER_WINS_V8", "2"))       # 2 плюса подряд возвращают риск даже при DD >= 15%
-SM_ANTI_CHOP_MIN_RISK = float(os.getenv("SM_ANTI_CHOP_MIN_RISK_V9", "0.030"))          # пол 3.0% в Anti-Chop (выше мин. ордера Bitget $5.05 при $20)
-SM_ML_TIERED_RISK_ENABLED = os.getenv("SM_ML_TIERED_RISK_ENABLED_V9", "true").lower() == "true"
+SM_ANTI_CHOP_MIN_RISK = float(os.getenv("SM_ANTI_CHOP_MIN_RISK_V12", "0.050"))        # пол 5.0% в Anti-Chop
+SM_ML_TIERED_RISK_ENABLED = os.getenv("SM_ML_TIERED_RISK_ENABLED_V12", "false").lower() == "true"  # выкл: ровный риск 7.0% без 4-кратного перекоса
 SM_ML_TIER_LOW_MAX = float(os.getenv("SM_ML_TIER_LOW_MAX_V9", "0.25"))                 # ML 22..25% -> 4.0% (не пропускаем ракеты вроде BLESS, но страхуемся)
 SM_ML_TIER_LOW_RISK = float(os.getenv("SM_ML_TIER_LOW_RISK_V9", "0.040"))
 SM_ML_TIER_HIGH_MIN = float(os.getenv("SM_ML_TIER_HIGH_MIN_V9", "0.30"))               # ML >= 30% -> 10.0% (выжимаем максимум с элитных сетапов)
@@ -457,7 +456,7 @@ SM_OI_GUARD_ENABLED = os.getenv("SM_OI_GUARD_ENABLED_V10", "true").lower() == "t
 SM_OI_4H_MIN_CHG = float(os.getenv("SM_OI_4H_MIN_CHG_V10", "-0.020"))       # блок Don24 при падении OI за 4ч < -2.0% (сквиз без притока денег)
 SM_OI_BOOST_MIN_CHG = float(os.getenv("SM_OI_BOOST_MIN_CHG_V10", "0.030"))  # усиление риска при росте OI за 4ч >= +3.0%
 SM_OI_BOOST_MULT = float(os.getenv("SM_OI_BOOST_MULT_V10", "1.25"))         # множитель риска +25% на подтверждённом притоке OI
-SM_OI_BOOST_MAX_RISK = float(os.getenv("SM_OI_BOOST_MAX_RISK_V10", "0.120"))  # жёсткий потолок риска с OI-усилением (12.0%)
+SM_OI_BOOST_MAX_RISK = float(os.getenv("SM_OI_BOOST_MAX_RISK_V12", "0.085")) # жёсткий потолок риска с OI-усилением (8.5%)
 SM_DON_MIN_CLV = float(os.getenv("SM_DON_MIN_CLV_V6", "0.55"))             # плотное закрытие свечи >= 0.55
 SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot #1: 3-летний Dual-XGBoost JSON на 38 признаках
 SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB_V9", "0.22"))          # порог входа 22% (слабая зона 22-25% идёт с половинным риском 4%)

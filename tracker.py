@@ -181,10 +181,11 @@ def compute_anti_chop_state(
     equity: float,
     peak_equity: float,
 ) -> Dict[str, Any]:
-    """Двусторонний адаптивный риск Anti-Chop (8.0% ⇄ 4.0%) без зависимости от рестартов."""
-    base_risk = float(getattr(config, "SM_RISK_PCT", 0.080))
+    """Двусторонний адаптивный риск Anti-Chop (7.0% ⇄ 5.25%, пол 5.0%) без зависимости от рестартов."""
+    base_risk = float(getattr(config, "SM_RISK_PCT", 0.070))
     enabled = bool(getattr(config, "SM_ANTI_CHOP_ENABLED", True))
-    mult = float(getattr(config, "SM_ANTI_CHOP_RISK_MULT", 0.50))
+    mult = float(getattr(config, "SM_ANTI_CHOP_RISK_MULT", 0.75))
+    ac_floor = float(getattr(config, "SM_ANTI_CHOP_MIN_RISK", 0.050))
     loss_thr = max(1, int(getattr(config, "SM_ANTI_CHOP_LOSS_STREAK", 2)))
     dd_thr = float(getattr(config, "SM_ANTI_CHOP_DD_PCT", 0.15))
     recover_wins = max(1, int(getattr(config, "SM_ANTI_CHOP_RECOVER_WINS", 2)))
@@ -231,7 +232,7 @@ def compute_anti_chop_state(
             active = False
             reason = f"возврат ({consec_wins}W подряд)"
 
-    risk_pct = round(base_risk * mult, 6) if active else base_risk
+    risk_pct = round(max(ac_floor, base_risk * mult), 6) if active else base_risk
     return {
         "enabled": enabled,
         "active": active,
@@ -248,15 +249,15 @@ def compute_smart_ml_risk(
     ml_prob: Optional[float],
     anti_chop_state: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Умный ML-сайзинг: 4%/8%/10% в обычном режиме ⇄ 3%/4%/5% при активном Anti-Chop."""
-    base_risk = float(anti_chop_state.get("base_risk_pct", getattr(config, "SM_RISK_PCT", 0.080)))
-    tiered_on = bool(getattr(config, "SM_ML_TIERED_RISK_ENABLED", True))
+    """Адаптивный сайзинг: при выключенных тирах ровный риск (7.0% ⇄ 5.25% в Anti-Chop), при включённых — тиры ML."""
+    base_risk = float(anti_chop_state.get("base_risk_pct", getattr(config, "SM_RISK_PCT", 0.070)))
+    tiered_on = bool(getattr(config, "SM_ML_TIERED_RISK_ENABLED", False))
     low_max = float(getattr(config, "SM_ML_TIER_LOW_MAX", 0.25))
     low_risk = float(getattr(config, "SM_ML_TIER_LOW_RISK", 0.040))
     high_min = float(getattr(config, "SM_ML_TIER_HIGH_MIN", 0.30))
     high_risk = float(getattr(config, "SM_ML_TIER_HIGH_RISK", 0.100))
-    ac_mult = float(getattr(config, "SM_ANTI_CHOP_RISK_MULT", 0.50))
-    ac_floor = float(getattr(config, "SM_ANTI_CHOP_MIN_RISK", 0.030))
+    ac_mult = float(getattr(config, "SM_ANTI_CHOP_RISK_MULT", 0.75))
+    ac_floor = float(getattr(config, "SM_ANTI_CHOP_MIN_RISK", 0.050))
 
     p_val: Optional[float] = None
     if tiered_on and ml_prob is not None:
