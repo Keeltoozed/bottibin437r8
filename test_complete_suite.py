@@ -322,7 +322,7 @@ async def run_suite():
     # Проверка параметров SM 1H Don24 + Dual-ML v7 (защищены _V6/_V7 переменными от старых значений в Render)
     assert config.SM_TIMEFRAME == "1h" and config.SM_DON_N == 24 and config.SM_TRADE_24H is True
     assert config.SM_TP1_R == 4.0 and abs(config.SM_BE_TRIGGER_R - 1.0) < 1e-6 and abs(config.SM_SAFE_LOCK_R - 0.25) < 1e-6 and config.SM_TTL_HOURS == 0
-    assert abs(config.SM_PARTIAL_TP_R - 2.0) < 1e-6 and abs(config.SM_PARTIAL_TP_SHARE - 0.50) < 1e-6
+    assert abs(config.SM_PARTIAL_TP_R - 2.0) < 1e-6 and abs(config.SM_PARTIAL_TP_SHARE - 0.0) < 1e-6
     assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.070) < 1e-6
     assert config.SM_ANTI_CHOP_ENABLED is True and abs(config.SM_ANTI_CHOP_RISK_MULT - 0.75) < 1e-6
     assert config.SM_ANTI_CHOP_LOSS_STREAK == 2 and abs(config.SM_ANTI_CHOP_DD_PCT - 0.15) < 1e-6 and config.SM_ANTI_CHOP_RECOVER_WINS == 2
@@ -331,6 +331,8 @@ async def run_suite():
     assert abs(config.SM_ML_TIER_HIGH_MIN - 0.30) < 1e-6 and abs(config.SM_ML_TIER_HIGH_RISK - 0.100) < 1e-6
     assert abs(config.SM_MAX_NOTIONAL_PCT - 4.0) < 1e-6
     assert config.SM_MAX_SLOTS == 6 and config.SM_MAX_SAME_SIDE == 3 and config.SM_MAX_PER_BAR == 1
+    assert config.SM_TREND_SLOTS_ENABLED is True and abs(config.SM_TREND_BTC_MIN_24H - 0.040) < 1e-6
+    assert config.SM_TREND_MAX_SLOTS == 15 and config.SM_TREND_MAX_SAME_SIDE == 8 and config.SM_TREND_MAX_PER_BAR == 2
     assert abs(config.SM_MIN_ALPHA24 - 0.030) < 1e-6
     assert config.SM_UNIVERSE == 170 and config.SM_TOP_N == 170 and abs(config.SM_MIN_QV24 - 300000) < 1e-6
     assert config.SM_ML_V7_ENABLED is True and abs(config.SM_ML_V7_MIN_PROB - 0.22) < 1e-6
@@ -1312,6 +1314,86 @@ async def run_suite():
         _sml_mod.sm_ml_v7.predict_proba = _orig_ml_pred
         config.SM_ML_V7_ENABLED = _orig_ml_on
     print("  ✓ Фильтр и сортировка Alpha24-лидеров (α24>=+3%, rank=α24 поверх ML/RVOL, слоты 6/3/1) подтверждены!")
+
+    # Проверка динамического расширения TREND-15 (|BTC 24h|>=4%, по тренду BTC, без Anti-Chop)
+    _saved_tr_pf = (
+        portfolio.persist_enabled,
+        dict(portfolio.open_positions),
+        list(portfolio.trade_history),
+        float(portfolio.cash),
+        float(portfolio.peak_equity),
+    )
+    _tr_orig_extra = _sm._extra
+    _tr_orig_px = binance_client.fetch_price
+    _tr_orig_bg = _sm._is_realistic_paper_bitget
+    try:
+        portfolio.persist_enabled = False
+        _sm._extra = _mock_extra
+        binance_client.fetch_price = _mock_px
+        _sm._is_realistic_paper_bitget = lambda: False
+
+        def _reset_tr(hist=None):
+            portfolio.open_positions.clear()
+            portfolio.trade_history = list(hist or [])
+            portfolio.cash = 100.0
+            portfolio.peak_equity = 100.0
+            _sm.last_signal_bar.clear()
+            _sm.bar_opened.clear()
+            _sm.calm_bar_opened.clear()
+
+        def _mk_tr_cand(sym_t: str, side_t: int):
+            _sm._oi4_cache[(sym_t, _sm_now)] = None
+            return dict(_cand_base, sym=sym_t, side=side_t, alpha24=0.06, ml_p=0.28)
+
+        _tkr_ok = {"funding_rate": 0.0, "spread_pct": 0.0005}
+        # 1) Обычный день (BTC +2.5%): 1-й LONG открывается, 2-й LONG на той же свече блокируется (макс 1/бар)
+        _reset_tr()
+        await _sm._try_open(_mk_tr_cand("TRN1USDT", 1), 0.025, ticker_info=_tkr_ok)
+        await _sm._try_open(_mk_tr_cand("TRN2USDT", 1), 0.025, ticker_info=_tkr_ok)
+        assert "TRN1USDT" in portfolio.open_positions and "TRN2USDT" not in portfolio.open_positions
+        assert "🔥TREND-" not in portfolio.open_positions["TRN1USDT"]["groq_reason"]
+
+        # 2) Контртренд в сильный день (BTC +4.5%, SHORT): 2-й SHORT блокируется (TREND-15 только ПО тренду BTC)
+        _reset_tr()
+        await _sm._try_open(_mk_tr_cand("TRCT1USDT", -1), 0.045, ticker_info=_tkr_ok)
+        await _sm._try_open(_mk_tr_cand("TRCT2USDT", -1), 0.045, ticker_info=_tkr_ok)
+        assert "TRCT1USDT" in portfolio.open_positions and "TRCT2USDT" not in portfolio.open_positions
+
+        # 3) Трендовый день ПРИ активном Anti-Chop (2 стопа подряд): 2-й LONG блокируется (Anti-Chop отключает TREND-15)
+        _reset_tr(hist=[{"realized_pnl": -2.0}, {"realized_pnl": -2.0}])
+        await _sm._try_open(_mk_tr_cand("TRAC1USDT", 1), 0.045, ticker_info=_tkr_ok)
+        await _sm._try_open(_mk_tr_cand("TRAC2USDT", 1), 0.045, ticker_info=_tkr_ok)
+        assert "TRAC1USDT" in portfolio.open_positions and "TRAC2USDT" not in portfolio.open_positions
+
+        # 4) Сильный трендовый день ПО тренду BTC и БЕЗ Anti-Chop: 2 LONG на одной свече + 7-я поза поверх лимита 6
+        _reset_tr()
+        await _sm._try_open(_mk_tr_cand("TROK1USDT", 1), 0.045, ticker_info=_tkr_ok)
+        await _sm._try_open(_mk_tr_cand("TROK2USDT", 1), 0.045, ticker_info=_tkr_ok)
+        assert "TROK1USDT" in portfolio.open_positions and "TROK2USDT" in portfolio.open_positions
+        assert "🔥TREND-15" in portfolio.open_positions["TROK1USDT"]["groq_reason"]
+        # Забиваем ещё 4 позиции (итого 6) и проверяем, что 7-я открывается на следующей свече (eff_max_slots=15)
+        for _idx in range(4):
+            _s_fill = f"TRFILL{_idx}USDT"
+            assert portfolio.open_position(_s_fill, "SHORT", 1.0, 2.0, 1.1, 0.7, 0.6, "fill", leverage=10)
+        assert len(portfolio.open_positions) == 6
+        _sm.bar_opened.clear()
+        await _sm._try_open(_mk_tr_cand("TROK7USDT", 1), 0.045, ticker_info=_tkr_ok)
+        assert "TROK7USDT" in portfolio.open_positions and len(portfolio.open_positions) == 7
+    finally:
+        _sm._extra = _tr_orig_extra
+        binance_client.fetch_price = _tr_orig_px
+        _sm._is_realistic_paper_bitget = _tr_orig_bg
+        (
+            portfolio.persist_enabled,
+            portfolio.open_positions,
+            portfolio.trade_history,
+            portfolio.cash,
+            portfolio.peak_equity,
+        ) = _saved_tr_pf
+        _sm.last_signal_bar.clear()
+        _sm.bar_opened.clear()
+        _sm.calm_bar_opened.clear()
+    print("  ✓ Динамическое расширение TREND-15 (|BTC 24h|>=4%, по тренду BTC, выкл в Anti-Chop, 6→15 слотов) подтверждено!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

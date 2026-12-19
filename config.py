@@ -443,6 +443,11 @@ SM_MIN_MARGIN_USDT = float(os.getenv("SM_MIN_MARGIN_USDT", "0.05"))
 SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS_V12", "6"))                     # макс. 6 одновременных позиций (меньше корреляции с BTC)
 SM_MAX_SAME_SIDE = int(os.getenv("SM_MAX_SAME_SIDE_V12", "3"))             # макс. 3 позиции в одну сторону (анти-корреляция)
 SM_MAX_PER_BAR = int(os.getenv("SM_MAX_PER_BAR_V12", "1"))                 # макс. 1 лучший alpha-лидер в сторону на одной 1H свече
+SM_TREND_SLOTS_ENABLED = os.getenv("SM_TREND_SLOTS_ENABLED_V13", "true").lower() == "true"
+SM_TREND_BTC_MIN_24H = float(os.getenv("SM_TREND_BTC_MIN_24H_V13", "0.040"))  # |BTC 24h| >= 4.0% по тренду и без Anti-Chop -> TREND-15
+SM_TREND_MAX_SLOTS = int(os.getenv("SM_TREND_MAX_SLOTS_V13", "15"))           # макс. 15 позиций в сильный тренд
+SM_TREND_MAX_SAME_SIDE = int(os.getenv("SM_TREND_MAX_SAME_SIDE_V13", "8"))    # макс. 8 в сторону тренда BTC
+SM_TREND_MAX_PER_BAR = int(os.getenv("SM_TREND_MAX_PER_BAR_V13", "2"))        # макс. 2 лучших α24-лидера на 1H свече в тренд
 SM_COOLDOWN_BARS = int(os.getenv("SM_COOLDOWN_BARS_V6", "4"))              # 4 x 1H = 4 часа кулдаун по монете после закрытия
 SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP_V6", "0.0"))              # 0.0 = выкл (чтобы рабочая просадка не замораживала входы)
 
@@ -500,7 +505,7 @@ SM_SL_MIN = float(os.getenv("SM_SL_MIN_V6", "0.025"))                      # м�
 SM_SL_MAX = float(os.getenv("SM_SL_MAX_V6", "0.10"))                       # макс. 10.0%
 SM_TP1_R = float(os.getenv("SM_TP1_R_V6", "4.0"))                          # тейк-профит 4.0R (финальная цель)
 SM_PARTIAL_TP_R = float(os.getenv("SM_PARTIAL_TP_R_V12", "2.0"))           # Гибрид TP1: фиксируем 50% позиции живыми деньгами на +2.0R
-SM_PARTIAL_TP_SHARE = float(os.getenv("SM_PARTIAL_TP_SHARE_V12", "0.50"))  # доля частичной фиксации на TP1 (0.0 = выкл, 100% на 4R)
+SM_PARTIAL_TP_SHARE = float(os.getenv("SM_PARTIAL_TP_SHARE_V13", "0.0"))   # 0.0 = 100% @ 4.0R (макс. разгон на α24-лидерах; 0.50 = гибрид)
 SM_BE_TRIGGER_R = float(os.getenv("SM_BE_TRIGGER_R_V7B", "1.0"))           # +1.0R -> перенос стопа в чистый плюс (+0.25R); на 23м OOS +65% к прибыли и ниже DD
 SM_SAFE_LOCK_R = float(os.getenv("SM_SAFE_LOCK_R_V7D", "0.25"))            # усиленный замок стопа +0.25R (выше всех комиссий)
 SM_LOCK2_TRIGGER_R = float(os.getenv("SM_LOCK2_TRIGGER_R_V7E", "2.0"))       # Stage-2 Profit-Lock: при >= +2.0R поднимаем замок SL до +1.0R!

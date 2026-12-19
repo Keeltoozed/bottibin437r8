@@ -730,7 +730,14 @@ class SmartMoneyLive:
         )
         _a24_min = float(getattr(config, "SM_MIN_ALPHA24", 0.0) or 0.0)
         _a24_hdr = f" α24≥{_a24_min*100:.0f}%" if _a24_min > 0.0 else ""
-        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7{_a24_hdr} {_tp_tag} (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{calm_tag}"
+        _tr_on = (
+            bool(getattr(config, "SM_TREND_SLOTS_ENABLED", True))
+            and np.isfinite(btc_tr)
+            and abs(float(btc_tr)) >= float(getattr(config, "SM_TREND_BTC_MIN_24H", 0.040))
+            and (not portfolio.get_anti_chop_state()["active"])
+        )
+        _tr_hdr = f" | 🔥 TREND-{int(getattr(config, 'SM_TREND_MAX_SLOTS', 15))} ON" if _tr_on else ""
+        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7{_a24_hdr} {_tp_tag} (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{calm_tag}{_tr_hdr}"
         portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + len(syms_all)
         portfolio.funnel_stats["gate_failed"] = portfolio.funnel_stats.get("gate_failed", 0) + max(0, len(syms_all) - hg_cnt)
         portfolio.funnel_stats["hard_gates"] = portfolio.funnel_stats.get("hard_gates", 0) + hg_cnt
@@ -861,14 +868,27 @@ class SmartMoneyLive:
         is_dead = (BAR == 3600) and sm_calm_day.is_dead_regime(btc_tr)
         dead_don_cap = int(getattr(config, "SM_DEAD_MAX_DON_SLOTS", 2))
         dead_max_rv = float(getattr(config, "SM_DEAD_DON_MAX_RVOL", 8.0))
+        ac = portfolio.get_anti_chop_state(calm_only=is_calm)
+        trend_btc_min = float(getattr(config, "SM_TREND_BTC_MIN_24H", 0.040))
+        is_trend_boost = (
+            (not is_calm)
+            and bool(getattr(config, "SM_TREND_SLOTS_ENABLED", True))
+            and (not ac["active"])
+            and np.isfinite(btc_tr)
+            and abs(float(btc_tr)) >= trend_btc_min
+            and (side_i * float(btc_tr) > 0.0)
+        )
+        eff_max_slots = int(getattr(config, "SM_TREND_MAX_SLOTS", 15)) if is_trend_boost else int(config.SM_MAX_SLOTS)
+        eff_max_same = int(getattr(config, "SM_TREND_MAX_SAME_SIDE", 8)) if is_trend_boost else int(getattr(config, "SM_MAX_SAME_SIDE", 3))
+        eff_max_bar = int(getattr(config, "SM_TREND_MAX_PER_BAR", 2)) if is_trend_boost else int(getattr(config, "SM_MAX_PER_BAR", 1))
         if sym in portfolio.open_positions:
             skip = "уже открыта"
         elif (bar - self.last_signal_bar.get(sym, 0) < cd_bars * BAR) or (last_close_ts > 0 and (time.time() - last_close_ts) < cd_bars * BAR):
             skip = f"кулдаун {max(1, (cd_bars * BAR) // 3600)}ч"
             portfolio.funnel_stats["cooldown_blocked"] = portfolio.funnel_stats.get("cooldown_blocked", 0) + 1
-        elif len(portfolio.open_positions) >= config.SM_MAX_SLOTS:
+        elif len(portfolio.open_positions) >= eff_max_slots:
             skip = "слоты заняты"
-        elif same_side_cnt >= int(getattr(config, "SM_MAX_SAME_SIDE", 6)):
+        elif same_side_cnt >= eff_max_same:
             skip = "лимит стороны"
         elif (not is_calm) and is_dead and dead_don_cap >= 0 and don_open_cnt >= dead_don_cap:
             skip = f"лимит Don24 в тихий день ({dead_don_cap})"
@@ -880,7 +900,7 @@ class SmartMoneyLive:
             skip = "лимит calm-стороны"
         elif is_calm and self.calm_bar_opened.get((bar, side_i), 0) >= int(getattr(config, "SM_CALM_MAX_PER_BAR", 2)):
             skip = "лимит calm на свечу"
-        elif (not is_calm) and self.bar_opened.get((bar, side_i), 0) >= int(getattr(config, "SM_MAX_PER_BAR", 2)):
+        elif (not is_calm) and self.bar_opened.get((bar, side_i), 0) >= eff_max_bar:
             skip = "лимит на свечу"
         elif c.get("ai_status") == "reject":
             skip = f"ИИ отказ p={c['ai_p']:.2f}: {c.get('ai_why', '')}"
@@ -947,7 +967,6 @@ class SmartMoneyLive:
                 tp2_share = 0.0
                 tp1_lock_r = 0.0
                 tp_tag = f"{r1:.1f}R"
-            ac = portfolio.get_anti_chop_state(calm_only=is_calm)
             ml_rk = compute_smart_ml_risk(None if is_calm else c.get("ml_p"), ac)
             risk_pct_eff = float(ml_rk["risk_pct"]) * (float(c.get("risk_mult", 1.0)) if is_calm else 1.0)
             oi_boost_tag = ""
@@ -1080,9 +1099,10 @@ class SmartMoneyLive:
                 if ok_exec:
                     hdr_tag = f"🌤️ {setup_tag}" if is_calm else f"1H DON{don_n}"
                     a24_tag = f" | α24 {float(c['alpha24'])*100:+.1f}%" if (not is_calm and c.get("alpha24") is not None) else ""
+                    trend_tag = f" | 🔥TREND-{eff_max_slots}" if is_trend_boost else ""
                     ok = portfolio.open_position(
                         symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
-                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f}{a24_tag} | SL {sl_pct*100:.2f}% | TP {tp_tag}{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%{ac_tag}){oi_boost_tag}"
+                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f}{a24_tag} | SL {sl_pct*100:.2f}% | TP {tp_tag}{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%{ac_tag}){oi_boost_tag}{trend_tag}"
                                     + (f" | ИИ p={c['ai_p']:.2f}: {c.get('ai_why', '')}" if c.get("ai_p") is not None else ""),
                         leverage=lev_used, atr_pct=c["atr"],
                         risk_usd=round(margin * lev_used * sl_pct, 3), exit_plan=plan, live_meta=live_meta)
@@ -1096,7 +1116,7 @@ class SmartMoneyLive:
                     row.update(entry=price, sl_pct=round(sl_pct, 5), tp1=tp1)
                     open_prefix = "🌤️ [CALM OPEN]" if is_calm else "🟢 [SM OPEN]"
                     tp_log = f"TP1 {tp1} ({r1:.1f}R) / TP2 {tp2} ({r2:.1f}R)" if use_hybrid else f"TP {tp1} ({r1}R)"
-                    print(f"{open_prefix} {side} {sym} [{setup_tag}] @ {config.round_price(price)} | поза ${margin*lev_used:.1f} (маржа ${margin:.2f} x{lev_used}{sim_note}, риск {risk_pct_eff*100:.1f}%{ac_tag}){oi_boost_tag} | "
+                    print(f"{open_prefix} {side} {sym} [{setup_tag}] @ {config.round_price(price)} | поза ${margin*lev_used:.1f} (маржа ${margin:.2f} x{lev_used}{sim_note}, риск {risk_pct_eff*100:.1f}%{ac_tag}){oi_boost_tag}{trend_tag} | "
                           f"SL {sl} ({sl_pct*100:.2f}%) | {tp_log}", flush=True)
                 elif ok_exec:
                     skip = "tracker отклонил"
@@ -1618,8 +1638,13 @@ class SmartMoneyLive:
         )
         _a24_ban = float(getattr(config, "SM_MIN_ALPHA24", 0.0) or 0.0)
         _a24_txt = f" α24>={_a24_ban*100:.0f}%" if _a24_ban > 0.0 else ""
+        _slots_ban = (
+            f"слотов {config.SM_MAX_SLOTS}→{getattr(config, 'SM_TREND_MAX_SLOTS', 15)} (TREND |BTC|≥{float(getattr(config, 'SM_TREND_BTC_MIN_24H', 0.040))*100:.0f}%)"
+            if getattr(config, "SM_TREND_SLOTS_ENABLED", True)
+            else f"слотов {config.SM_MAX_SLOTS} (макс {config.SM_MAX_SAME_SIDE}/сторона, {config.SM_MAX_PER_BAR}/свеча)"
+        )
         print(f"🧠 [SM v7 Dual-ML (Entry+Exit)] {TF_INTERVAL.upper()} Don{getattr(config, 'SM_DON_N', 24)}{_a24_txt} {_tp_banner} | {size_txt}, {config.SM_LEVERAGE}x Cross | "
-              f"слотов {config.SM_MAX_SLOTS} (макс {config.SM_MAX_SAME_SIDE}/сторона, {config.SM_MAX_PER_BAR}/свеча) | "
+              f"{_slots_ban} | "
               f"TTL {ttl_txt} | {win_txt} | {'PAPER' if config.PAPER_TRADING else 'LIVE!'}", flush=True)
         while self.is_running:
             try:
