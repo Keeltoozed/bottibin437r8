@@ -510,6 +510,7 @@ class SmartMoneyLive:
         ml_on = use_1h and bool(getattr(config, "SM_ML_V7_ENABLED", True))
         calm_ml_on = use_1h and bool(getattr(config, "SM_CALM_ML_ENABLED", True))
         ml_min_p = float(getattr(config, "SM_ML_V7_MIN_PROB", 0.22))
+        min_alpha24 = float(getattr(config, "SM_MIN_ALPHA24", 0.030))
 
         def _td4(df_):
             qv = df_["quote_vol"].values; tb = df_["tbq"].values
@@ -525,7 +526,17 @@ class SmartMoneyLive:
                     f = compute_features(df[["time_s", "open", "high", "low", "close", "volume", "quote_vol"]], btc)
                     sgs = self.evaluate(f, btc_tr, rej)
                 td4_val = None
+                c_arr = df["close"].values
+                coin_r24 = float(c_arr[-1] / c_arr[-25] - 1.0) if (len(c_arr) >= 25 and c_arr[-25] > 0) else float("nan")
                 for sg in sgs:
+                    alpha24 = float(sg["side"]) * (coin_r24 - float(btc_tr)) if (np.isfinite(coin_r24) and np.isfinite(btc_tr)) else float("nan")
+                    if use_1h and min_alpha24 > -0.9:
+                        if (not np.isfinite(alpha24)) or alpha24 < min_alpha24:
+                            if rej is not None:
+                                rej["alpha24"] = rej.get("alpha24", 0) + 1
+                            continue
+                    if np.isfinite(alpha24):
+                        sg["alpha24"] = round(alpha24, 5)
                     if ml_on:
                         p = sm_ml_v7.predict_proba(df, btc, sg["side"], mkt_breadth)
                         if p is not None:
@@ -535,6 +546,8 @@ class SmartMoneyLive:
                                 continue
                             sg["ml_p"] = p
                             sg["rank"] = p
+                    if use_1h and np.isfinite(alpha24):
+                        sg["rank"] = alpha24
                     if td4_val is None:
                         td4_val = _td4(df)
                     cands.append(dict(sym=s, f=f, close=float(df["close"].values[-1]), taker_delta4=td4_val, **sg))
@@ -715,7 +728,9 @@ class SmartMoneyLive:
             if (0.01 <= _p_sh <= 0.95 and 0.1 < _p_r < config.SM_TP1_R)
             else f"TP{config.SM_TP1_R:.0f}R"
         )
-        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7 {_tp_tag} (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{calm_tag}"
+        _a24_min = float(getattr(config, "SM_MIN_ALPHA24", 0.0) or 0.0)
+        _a24_hdr = f" α24≥{_a24_min*100:.0f}%" if _a24_min > 0.0 else ""
+        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7{_a24_hdr} {_tp_tag} (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{calm_tag}"
         portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + len(syms_all)
         portfolio.funnel_stats["gate_failed"] = portfolio.funnel_stats.get("gate_failed", 0) + max(0, len(syms_all) - hg_cnt)
         portfolio.funnel_stats["hard_gates"] = portfolio.funnel_stats.get("hard_gates", 0) + hg_cnt
@@ -1064,9 +1079,10 @@ class SmartMoneyLive:
                 ok = False
                 if ok_exec:
                     hdr_tag = f"🌤️ {setup_tag}" if is_calm else f"1H DON{don_n}"
+                    a24_tag = f" | α24 {float(c['alpha24'])*100:+.1f}%" if (not is_calm and c.get("alpha24") is not None) else ""
                     ok = portfolio.open_position(
                         symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
-                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f} | SL {sl_pct*100:.2f}% | TP {tp_tag}{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%{ac_tag}){oi_boost_tag}"
+                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f}{a24_tag} | SL {sl_pct*100:.2f}% | TP {tp_tag}{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%{ac_tag}){oi_boost_tag}"
                                     + (f" | ИИ p={c['ai_p']:.2f}: {c.get('ai_why', '')}" if c.get("ai_p") is not None else ""),
                         leverage=lev_used, atr_pct=c["atr"],
                         risk_usd=round(margin * lev_used * sl_pct, 3), exit_plan=plan, live_meta=live_meta)
@@ -1600,7 +1616,9 @@ class SmartMoneyLive:
             if (0.01 <= _b_sh <= 0.95 and 0.1 < _b_r < config.SM_TP1_R)
             else f"TP{config.SM_TP1_R:.1f}R"
         )
-        print(f"🧠 [SM v7 Dual-ML (Entry+Exit)] {TF_INTERVAL.upper()} Don{getattr(config, 'SM_DON_N', 24)} {_tp_banner} | {size_txt}, {config.SM_LEVERAGE}x Cross | "
+        _a24_ban = float(getattr(config, "SM_MIN_ALPHA24", 0.0) or 0.0)
+        _a24_txt = f" α24>={_a24_ban*100:.0f}%" if _a24_ban > 0.0 else ""
+        print(f"🧠 [SM v7 Dual-ML (Entry+Exit)] {TF_INTERVAL.upper()} Don{getattr(config, 'SM_DON_N', 24)}{_a24_txt} {_tp_banner} | {size_txt}, {config.SM_LEVERAGE}x Cross | "
               f"слотов {config.SM_MAX_SLOTS} (макс {config.SM_MAX_SAME_SIDE}/сторона, {config.SM_MAX_PER_BAR}/свеча) | "
               f"TTL {ttl_txt} | {win_txt} | {'PAPER' if config.PAPER_TRADING else 'LIVE!'}", flush=True)
         while self.is_running:

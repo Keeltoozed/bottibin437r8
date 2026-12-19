@@ -440,9 +440,9 @@ SM_MAX_NOTIONAL_PCT = float(os.getenv("SM_MAX_NOTIONAL_PCT_V7", "4.00"))   # п�
 SM_NOTIONAL_USDT = float(os.getenv("SM_NOTIONAL_USDT_V6", "0"))            # 0 = риск-нормализованный сайзинг
 SM_REINVEST = os.getenv("SM_REINVEST", "true").lower() == "true"
 SM_MIN_MARGIN_USDT = float(os.getenv("SM_MIN_MARGIN_USDT", "0.05"))
-SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS_V6", "10"))                     # макс. 10 одновременных позиций
-SM_MAX_SAME_SIDE = int(os.getenv("SM_MAX_SAME_SIDE_V6", "6"))              # макс. 6 позиций в одну сторону (анти-корреляция)
-SM_MAX_PER_BAR = int(os.getenv("SM_MAX_PER_BAR_V6", "2"))                  # макс. 2 новых входа в одну сторону на одной 1H свече
+SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS_V12", "6"))                     # макс. 6 одновременных позиций (меньше корреляции с BTC)
+SM_MAX_SAME_SIDE = int(os.getenv("SM_MAX_SAME_SIDE_V12", "3"))             # макс. 3 позиции в одну сторону (анти-корреляция)
+SM_MAX_PER_BAR = int(os.getenv("SM_MAX_PER_BAR_V12", "1"))                 # макс. 1 лучший alpha-лидер в сторону на одной 1H свече
 SM_COOLDOWN_BARS = int(os.getenv("SM_COOLDOWN_BARS_V6", "4"))              # 4 x 1H = 4 часа кулдаун по монете после закрытия
 SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP_V6", "0.0"))              # 0.0 = выкл (чтобы рабочая просадка не замораживала входы)
 
@@ -458,6 +458,7 @@ SM_OI_BOOST_MIN_CHG = float(os.getenv("SM_OI_BOOST_MIN_CHG_V10", "0.030"))  # у
 SM_OI_BOOST_MULT = float(os.getenv("SM_OI_BOOST_MULT_V10", "1.25"))         # множитель риска +25% на подтверждённом притоке OI
 SM_OI_BOOST_MAX_RISK = float(os.getenv("SM_OI_BOOST_MAX_RISK_V12", "0.085")) # жёсткий потолок риска с OI-усилением (8.5%)
 SM_DON_MIN_CLV = float(os.getenv("SM_DON_MIN_CLV_V6", "0.55"))             # плотное закрытие свечи >= 0.55
+SM_MIN_ALPHA24 = float(os.getenv("SM_MIN_ALPHA24_V12", "0.030"))           # мин. опережение BTC за 24ч: side*(coin24-btc24) >= +3.0% (<= -0.9 выкл)
 SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot #1: 3-летний Dual-XGBoost JSON на 38 признаках
 SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB_V9", "0.22"))          # порог входа 22% (слабая зона 22-25% идёт с половинным риском 4%)
 SM_ML_V7_MODEL_PATH = os.getenv("SM_ML_V7_MODEL_PATH_JSON", "models/sm_1h_v7_xgb.json")

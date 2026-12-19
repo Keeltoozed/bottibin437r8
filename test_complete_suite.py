@@ -330,7 +330,8 @@ async def run_suite():
     assert abs(config.SM_ML_TIER_LOW_MAX - 0.25) < 1e-6 and abs(config.SM_ML_TIER_LOW_RISK - 0.040) < 1e-6
     assert abs(config.SM_ML_TIER_HIGH_MIN - 0.30) < 1e-6 and abs(config.SM_ML_TIER_HIGH_RISK - 0.100) < 1e-6
     assert abs(config.SM_MAX_NOTIONAL_PCT - 4.0) < 1e-6
-    assert config.SM_MAX_SLOTS == 10 and config.SM_MAX_SAME_SIDE == 6 and config.SM_MAX_PER_BAR == 2
+    assert config.SM_MAX_SLOTS == 6 and config.SM_MAX_SAME_SIDE == 3 and config.SM_MAX_PER_BAR == 1
+    assert abs(config.SM_MIN_ALPHA24 - 0.030) < 1e-6
     assert config.SM_UNIVERSE == 170 and config.SM_TOP_N == 170 and abs(config.SM_MIN_QV24 - 300000) < 1e-6
     assert config.SM_ML_V7_ENABLED is True and abs(config.SM_ML_V7_MIN_PROB - 0.22) < 1e-6
     assert abs(config.SM_DON_MAX_RVOL - 50.0) < 1e-6 and abs(config.SM_FUNDING_GUARD_MAX - 0.00015) < 1e-9
@@ -1135,6 +1136,7 @@ async def run_suite():
         # 5) Растущий OI (+5.0%) проходит и повышает ровный риск 7.0% * 1.25 = 8.75% -> потолок 8.5%, то же для ML>=30%!
         await _sm._try_open(dict(_cand_base, sym="BRUSDT", ml_p=0.28), 0.04, ticker_info={"funding_rate": 0.00005, "spread_pct": 0.0005})
         assert "BRUSDT" in portfolio.open_positions and "8.5%" in portfolio.open_positions["BRUSDT"]["groq_reason"] and "⚡OI4h +5.0%" in portfolio.open_positions["BRUSDT"]["groq_reason"]
+        _sm.bar_opened.clear()
         _sm._record_oi_snapshots({"TOPMLUSDT": {"open_interest": 1000.0}}, _sm_now - 4 * 3600, {"CFGUSDT", "BRUSDT", "TOPMLUSDT"})
         _sm._record_oi_snapshots({"TOPMLUSDT": {"open_interest": 1060.0}}, _sm_now, {"CFGUSDT", "BRUSDT", "TOPMLUSDT"})
         await _sm._try_open(dict(_cand_base, sym="TOPMLUSDT", ml_p=0.35), 0.04, ticker_info={"funding_rate": -0.0003, "spread_pct": 0.0005})
@@ -1259,6 +1261,57 @@ async def run_suite():
             portfolio.peak_equity,
         ) = _saved_hyb_pf
     print("  ✓ Фикс Anti-Chop по реализованному пику и Гибрид 50%@2R + 50%@4R (LONG/SHORT) подтверждены!")
+
+    # Проверка фильтра и сортировки Alpha24-лидеров (alpha24 >= +3%, rank = alpha24 не перезаписывается ML)
+    import sm_live as _sml_mod
+    def _mk_brk_df(r24_target: float, rvol_mult: float) -> pd.DataFrame:
+        n_b = 260
+        t0_b = 1796000000
+        ts_b = np.arange(t0_b, t0_b + n_b * 3600, 3600)
+        closes = np.linspace(80.0, 100.0, n_b)
+        # Ensure exact 24h return c[-1]/c[-25] - 1 == r24_target while staying strictly above Don24 high & EMAs
+        closes[-25:] = np.linspace(100.0, 100.0 * (1.0 + r24_target * 0.6), 25)
+        closes[-1] = closes[-25] * (1.0 + r24_target)
+        highs = closes * 1.003
+        lows = closes * 0.997
+        # Keep prior 24h highs below final close breakout
+        highs[-25:-1] = np.minimum(highs[-25:-1], closes[-1] * 0.995)
+        lows[-1] = closes[-1] * 0.99
+        highs[-1] = closes[-1] * 1.001
+        opens = closes * 0.996
+        qv = np.full(n_b, 50000.0)
+        qv[-1] = 50000.0 * rvol_mult
+        return pd.DataFrame({"time_s": ts_b, "open": opens, "high": highs, "low": lows, "close": closes, "volume": qv / closes, "quote_vol": qv, "tbq": qv * 0.6})
+
+    _orig_ml_pred = _sml_mod.sm_ml_v7.predict_proba
+    _orig_ml_on = config.SM_ML_V7_ENABLED
+    try:
+        config.SM_ML_V7_ENABLED = True
+        _ml_map = {"ALPHALOWUSDT": 0.40, "ALPHAMIDUSDT": 0.35, "ALPHATOPUSDT": 0.24}
+        _df_map_a = {
+            "ALPHALOWUSDT": _mk_brk_df(0.010, 5.0),
+            "ALPHAMIDUSDT": _mk_brk_df(0.045, 4.0),
+            "ALPHATOPUSDT": _mk_brk_df(0.090, 2.0),
+        }
+        _cur_sym_a = {"s": ""}
+        def _fake_pred(df_, btc_, side_, br_):
+            for _k, _v in _df_map_a.items():
+                if df_ is _v:
+                    return _ml_map[_k]
+            return 0.30
+        _sml_mod.sm_ml_v7.predict_proba = _fake_pred
+        _btc_a = _mk_brk_df(0.02, 1.5)
+        _rej_a = {}
+        _cands_a = _sm._heavy(list(_df_map_a.items()), _btc_a, btc_tr=0.0, rej=_rej_a, mkt_breadth=0.6, calm_active=False)
+        _cands_a.sort(key=lambda c: (not bool(c.get("is_calm", False)), c.get("rank", 0.0), c["score"], c["atr"]), reverse=True)
+        assert _rej_a.get("alpha24") == 1, f"expected alpha24 reject=1, got {_rej_a}"
+        assert [c["sym"] for c in _cands_a] == ["ALPHATOPUSDT", "ALPHAMIDUSDT"], f"unexpected order: {[c['sym'] for c in _cands_a]}"
+        assert abs(_cands_a[0]["rank"] - _cands_a[0]["alpha24"]) < 1e-4 and _cands_a[0]["alpha24"] > _cands_a[1]["alpha24"]
+        assert abs(_cands_a[0]["ml_p"] - 0.24) < 1e-6 and abs(_cands_a[1]["ml_p"] - 0.35) < 1e-6
+    finally:
+        _sml_mod.sm_ml_v7.predict_proba = _orig_ml_pred
+        config.SM_ML_V7_ENABLED = _orig_ml_on
+    print("  ✓ Фильтр и сортировка Alpha24-лидеров (α24>=+3%, rank=α24 поверх ML/RVOL, слоты 6/3/1) подтверждены!")
 
     await binance_client.close()
     print("\n" + "=" * 78)
