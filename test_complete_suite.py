@@ -333,7 +333,7 @@ async def run_suite():
     assert config.SM_MAX_SLOTS == 6 and config.SM_MAX_SAME_SIDE == 3 and config.SM_MAX_PER_BAR == 1
     assert config.SM_TREND_SLOTS_ENABLED is True and abs(config.SM_TREND_BTC_MIN_24H - 0.040) < 1e-6
     assert config.SM_TREND_MAX_SLOTS == 15 and config.SM_TREND_MAX_SAME_SIDE == 8 and config.SM_TREND_MAX_PER_BAR == 2
-    assert abs(config.SM_MIN_ALPHA24 - 0.030) < 1e-6
+    assert config.SM_MIN_ALPHA24 <= -0.9
     assert config.SM_UNIVERSE == 170 and config.SM_TOP_N == 170 and abs(config.SM_MIN_QV24 - 300000) < 1e-6
     assert config.SM_ML_V7_ENABLED is True and abs(config.SM_ML_V7_MIN_PROB - 0.22) < 1e-6
     assert abs(config.SM_DON_MAX_RVOL - 50.0) < 1e-6 and abs(config.SM_FUNDING_GUARD_MAX - 0.00015) < 1e-9
@@ -1293,7 +1293,9 @@ async def run_suite():
 
     _orig_ml_pred = _sml_mod.sm_ml_v7.predict_proba
     _orig_ml_on = config.SM_ML_V7_ENABLED
+    _orig_min_a24 = config.SM_MIN_ALPHA24
     try:
+        assert config.SM_MIN_ALPHA24 <= -0.9, f"expected V15 SM_MIN_ALPHA24 <= -0.9, got {config.SM_MIN_ALPHA24}"
         config.SM_ML_V7_ENABLED = True
         _ml_map = {"ALPHALOWUSDT": 0.40, "ALPHAMIDUSDT": 0.35, "ALPHATOPUSDT": 0.24}
         _df_map_a = {
@@ -1309,6 +1311,17 @@ async def run_suite():
             return 0.30
         _sml_mod.sm_ml_v7.predict_proba = _fake_pred
         _btc_a = _mk_brk_df(0.02, 1.5)
+        # 1) Дефолт V15 (SM_MIN_ALPHA24 = -1.0): все 3 проходят, сортировка по ML descending
+        _rej_v15 = {}
+        _cands_v15 = _sm._heavy(list(_df_map_a.items()), _btc_a, btc_tr=0.0, rej=_rej_v15, mkt_breadth=0.6, calm_active=False)
+        _cands_v15.sort(key=lambda c: (not bool(c.get("is_calm", False)), c.get("rank", 0.0), c["score"], c["atr"]), reverse=True)
+        assert _rej_v15.get("alpha24", 0) == 0, f"expected no alpha24 rejects under V15 default, got {_rej_v15}"
+        assert [c["sym"] for c in _cands_v15] == ["ALPHALOWUSDT", "ALPHAMIDUSDT", "ALPHATOPUSDT"], f"unexpected V15 order: {[c['sym'] for c in _cands_v15]}"
+        for _c in _cands_v15:
+            assert abs(_c["rank"] - _c["ml_p"]) < 1e-6, f"expected rank=ml_p under V15, got {_c}"
+
+        # 2) Опциональный режим Alpha24 (SM_MIN_ALPHA24 = 0.030): отсекает ALPHALOWUSDT, сортирует по alpha24
+        config.SM_MIN_ALPHA24 = 0.030
         _rej_a = {}
         _cands_a = _sm._heavy(list(_df_map_a.items()), _btc_a, btc_tr=0.0, rej=_rej_a, mkt_breadth=0.6, calm_active=False)
         _cands_a.sort(key=lambda c: (not bool(c.get("is_calm", False)), c.get("rank", 0.0), c["score"], c["atr"]), reverse=True)
@@ -1319,7 +1332,8 @@ async def run_suite():
     finally:
         _sml_mod.sm_ml_v7.predict_proba = _orig_ml_pred
         config.SM_ML_V7_ENABLED = _orig_ml_on
-    print("  ✓ Фильтр и сортировка Alpha24-лидеров (α24>=+3%, rank=α24 поверх ML/RVOL, слоты 6/3/1) подтверждены!")
+        config.SM_MIN_ALPHA24 = _orig_min_a24
+    print("  ✓ V15 сортировка по ML (α24 выкл по умолчанию) и опциональный фильтр Alpha24-лидеров подтверждены!")
 
     # Проверка динамического расширения TREND-15 (|BTC 24h|>=4%, по тренду BTC, без Anti-Chop)
     _saved_tr_pf = (

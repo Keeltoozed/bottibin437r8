@@ -546,7 +546,7 @@ class SmartMoneyLive:
                                 continue
                             sg["ml_p"] = p
                             sg["rank"] = p
-                    if use_1h and np.isfinite(alpha24):
+                    if use_1h and min_alpha24 > -0.9 and np.isfinite(alpha24):
                         sg["rank"] = alpha24
                     if td4_val is None:
                         td4_val = _td4(df)

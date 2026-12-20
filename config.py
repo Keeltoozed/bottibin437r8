@@ -463,7 +463,7 @@ SM_OI_BOOST_MIN_CHG = float(os.getenv("SM_OI_BOOST_MIN_CHG_V10", "0.030"))  # у
 SM_OI_BOOST_MULT = float(os.getenv("SM_OI_BOOST_MULT_V10", "1.25"))         # множитель риска +25% на подтверждённом притоке OI
 SM_OI_BOOST_MAX_RISK = float(os.getenv("SM_OI_BOOST_MAX_RISK_V12", "0.085")) # жёсткий потолок риска с OI-усилением (8.5%)
 SM_DON_MIN_CLV = float(os.getenv("SM_DON_MIN_CLV_V6", "0.55"))             # плотное закрытие свечи >= 0.55
-SM_MIN_ALPHA24 = float(os.getenv("SM_MIN_ALPHA24_V12", "0.030"))           # мин. опережение BTC за 24ч: side*(coin24-btc24) >= +3.0% (<= -0.9 выкл)
+SM_MIN_ALPHA24 = float(os.getenv("SM_MIN_ALPHA24_V15", "-1.0"))           # V15: выкл (<= -0.9), чтобы не резать ранние трендовые входы с высоким ML; > -0.9 включает фильтр и сортировку α24
 SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot #1: 3-летний Dual-XGBoost JSON на 38 признаках
 SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB_V9", "0.22"))          # порог входа 22% (слабая зона 22-25% идёт с половинным риском 4%)
 SM_ML_V7_MODEL_PATH = os.getenv("SM_ML_V7_MODEL_PATH_JSON", "models/sm_1h_v7_xgb.json")
