@@ -526,13 +526,9 @@ SM_HARD_EXCLUDED = ((EXCLUDED_TICKERS - TRADFI_EXCLUSION_SET) - {"MEGAUSDT", "CR
 
 
 # ------------------------------------------------------------------------------
-# 9B. CALM-DAY MODULE (sm_calm_day.py): сетапы для спокойных/обычных дней (|BTC 24h| < 4%)
-# Проверено на 4-месячном (Aug-Dec), 32-дневном Bitget LIVE ($20 -> $3,831 vs $534), Pure OOS ($145.6) и Dec 10-12 (+168%):
-#   - CALM_PUMP_FADE: шорт выдохшегося пампа (>= +15% за 12-24ч) при BB_Z >= 2.0, RSI >= 75, RVOL >= 2.0, CLV <= 0.42
-#                     и отсутствии ралли BTC (btc24 <= +1.5%, btc4 <= +0.5%).
-#   - CALM_MR_EXT: Mean-Reversion Exhaustion Fade при |BB_Z| >= 2.2, RSI <= 28 / >= 72, RVOL >= 1.5,
-#                  ADX <= 30, без входа против 4h импульса BTC (< 0.8%), SL 2.0*ATR (2..8%), БЕ @0.8R (+0.20R), TP 1.5R, TTL 36ч.
-#   - Независимый Anti-Chop для Calm (серия стопов Don24 не режет размер Calm-сделок), лимит Don24 <= 2 и фильтр RVOL <= 8x при |BTC 24h| < 2.5%.
+# 9B. CALM-DAY / QUIET-BTC MODULE (sm_calm_day.py):
+#   - V14: контртрендовые CALM_PUMP_FADE и CALM_MR_EXT выключены по умолчанию (убыточны без ML на 4M и Dec OOS).
+#   - Защита тихих дней (|BTC 24h| < 2.5%): лимит Don24 <= 2 и фильтр climax RVOL <= 8x остаются активными.
 # ------------------------------------------------------------------------------
 SM_CALM_ENABLED = os.getenv("SM_CALM_ENABLED_V3", "true").lower() == "true"
 SM_CALM_ML_ENABLED = os.getenv("SM_CALM_ML_ENABLED", "true").lower() == "true"
@@ -542,7 +538,7 @@ SM_CALM_MAX_BTC_24H = float(os.getenv("SM_CALM_MAX_BTC_24H", "0.040"))
 SM_DEAD_MAX_BTC_24H = float(os.getenv("SM_DEAD_MAX_BTC_24H_V4", "0.025"))
 SM_DEAD_MAX_DON_SLOTS = int(os.getenv("SM_DEAD_MAX_DON_SLOTS_V6", "2"))
 SM_DEAD_DON_MAX_RVOL = float(os.getenv("SM_DEAD_DON_MAX_RVOL_V6", "8.0"))
-SM_CALM_PUMP_FADE_ENABLED = os.getenv("SM_CALM_PUMP_FADE_ENABLED_V5", "true").lower() == "true"
+SM_CALM_PUMP_FADE_ENABLED = os.getenv("SM_CALM_PUMP_FADE_ENABLED_V14", "false").lower() == "true"
 SM_CALM_PUMP_MIN_PCT = float(os.getenv("SM_CALM_PUMP_MIN_PCT_V5", "0.15"))
 SM_CALM_PUMP_Z_MIN = float(os.getenv("SM_CALM_PUMP_Z_MIN_V5", "2.0"))
 SM_CALM_PUMP_RSI_MIN = float(os.getenv("SM_CALM_PUMP_RSI_MIN_V5", "75.0"))
@@ -550,7 +546,7 @@ SM_CALM_PUMP_MIN_RVOL = float(os.getenv("SM_CALM_PUMP_MIN_RVOL_V5", "2.00"))
 SM_CALM_PUMP_MAX_CLV = float(os.getenv("SM_CALM_PUMP_MAX_CLV_V5", "0.42"))
 SM_CALM_PUMP_MAX_BTC24 = float(os.getenv("SM_CALM_PUMP_MAX_BTC24_V5", "0.015"))
 SM_CALM_PUMP_MAX_BTC4 = float(os.getenv("SM_CALM_PUMP_MAX_BTC4_V5", "0.005"))
-SM_CALM_MR_ENABLED = os.getenv("SM_CALM_MR_ENABLED_V4", "true").lower() == "true"
+SM_CALM_MR_ENABLED = os.getenv("SM_CALM_MR_ENABLED_V14", "false").lower() == "true"
 SM_CALM_MR_MIN_QV24 = float(os.getenv("SM_CALM_MR_MIN_QV24_V4", "1000000"))
 SM_CALM_MR_MIN_ATR = float(os.getenv("SM_CALM_MR_MIN_ATR_V4", "0.006"))
 SM_CALM_MR_Z_MIN = float(os.getenv("SM_CALM_MR_Z_MIN_V4", "2.2"))

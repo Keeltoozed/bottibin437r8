@@ -713,9 +713,17 @@ class SmartMoneyLive:
         ml_rej = int(rej.get("ml_v7", 0)) + int(rej.get("calm_ml", 0))
         hg_cnt = len(cands) + ml_rej
         dead_active = (BAR == 3600) and sm_calm_day.is_dead_regime(btc_tr)
-        if dead_active:
+        _calm_entries_on = bool(
+            getattr(config, "SM_CALM_MR_ENABLED", False)
+            or getattr(config, "SM_CALM_PUMP_FADE_ENABLED", False)
+            or getattr(config, "SM_CALM_DON16_ENABLED", False)
+            or getattr(config, "SM_CALM_PB_ENABLED", False)
+        )
+        if dead_active and _calm_entries_on:
             calm_tag = f" | 🌤️ Calm-MR+Pump ON (Don24≤{int(getattr(config, 'SM_DEAD_MAX_DON_SLOTS', 2))})"
-        elif calm_active:
+        elif dead_active:
+            calm_tag = f" | 🛡️ Quiet-BTC (Don24≤{int(getattr(config, 'SM_DEAD_MAX_DON_SLOTS', 2))}, RVOL≤{float(getattr(config, 'SM_DEAD_DON_MAX_RVOL', 8.0)):.0f}x)"
+        elif calm_active and _calm_entries_on:
             calm_tag = " | 🌤️ Calm-MR+Pump ON"
         else:
             calm_tag = ""

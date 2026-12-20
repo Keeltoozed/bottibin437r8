@@ -452,7 +452,16 @@ with st.sidebar:
         _, _st_ex = sm_exit_ml_v7.status_summary()
         st.text(f"Bot #1 Entry-ML: {_st_en}")
         st.text(f"Bot #2 Exit-ML: {_st_ex}")
-        if getattr(config, "SM_CALM_ENABLED", True) and sm_calm_ml is not None:
+        _calm_ui_on = bool(
+            getattr(config, "SM_CALM_ENABLED", True)
+            and (
+                getattr(config, "SM_CALM_MR_ENABLED", False)
+                or getattr(config, "SM_CALM_PUMP_FADE_ENABLED", False)
+                or getattr(config, "SM_CALM_DON16_ENABLED", False)
+                or getattr(config, "SM_CALM_PB_ENABLED", False)
+            )
+        )
+        if _calm_ui_on and sm_calm_ml is not None:
             _, _st_cm = sm_calm_ml.status_summary()
             st.text(f"Bot #3 Calm-ML: {_st_cm}")
     else:
@@ -523,7 +532,16 @@ if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_e
     _ok_en, _txt_en = sm_ml_v7.status_summary()
     _ok_ex, _txt_ex = sm_exit_ml_v7.status_summary()
     _calm_badge = ""
-    if getattr(config, "SM_CALM_ENABLED", True) and sm_calm_ml is not None:
+    _calm_ui_on = bool(
+        getattr(config, "SM_CALM_ENABLED", True)
+        and (
+            getattr(config, "SM_CALM_MR_ENABLED", False)
+            or getattr(config, "SM_CALM_PUMP_FADE_ENABLED", False)
+            or getattr(config, "SM_CALM_DON16_ENABLED", False)
+            or getattr(config, "SM_CALM_PB_ENABLED", False)
+        )
+    )
+    if _calm_ui_on and sm_calm_ml is not None:
         _ok_cm, _ = sm_calm_ml.status_summary()
         _calm_badge = f" **Calm-ML:** {'🟢' if _ok_cm else '🔴'}"
     _ai_badges = f" | 🧠 **Entry-ML:** {'🟢' if _ok_en else '🔴'} **Exit-ML:** {'🟢' if _ok_ex else '🔴'}{_calm_badge}"
@@ -1259,7 +1277,16 @@ with tab_brain:
             _ok2, _s2 = sm_exit_ml_v7.status_summary()
             st.markdown("### ⚡ Dual-ML v7 JSON (1H Don24 + Exit-ML)")
             _calm_line = ""
-            if getattr(config, "SM_CALM_ENABLED", True) and sm_calm_ml is not None:
+            _calm_ui_on = bool(
+                getattr(config, "SM_CALM_ENABLED", True)
+                and (
+                    getattr(config, "SM_CALM_MR_ENABLED", False)
+                    or getattr(config, "SM_CALM_PUMP_FADE_ENABLED", False)
+                    or getattr(config, "SM_CALM_DON16_ENABLED", False)
+                    or getattr(config, "SM_CALM_PB_ENABLED", False)
+                )
+            )
+            if _calm_ui_on and sm_calm_ml is not None:
                 _, _s3 = sm_calm_ml.status_summary()
                 _calm_line = f"\n\n**Bot #3 Calm-ML (|BTC 24h|<4%):** {_s3} (порог P ≥ {getattr(config, 'SM_CALM_ML_MIN_PROB', 0.48)*100:.0f}%)"
             st.info(f"**Bot #1 Entry-ML:** {_s1}\n\n**Bot #2 Exit-ML:** {_s2}{_calm_line}")

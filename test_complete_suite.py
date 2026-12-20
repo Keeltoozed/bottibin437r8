@@ -477,7 +477,7 @@ async def run_suite():
     from sm_calm_ml import sm_calm_ml
     from smart_money_engine import compute_1h_donchian_features
     assert config.SM_CALM_ENABLED is True, f"Режим спокойной торговли должен быть включён по умолчанию, получено {config.SM_CALM_ENABLED}"
-    assert config.SM_CALM_PUMP_FADE_ENABLED is True and config.SM_CALM_MR_ENABLED is True and config.SM_CALM_PB_ENABLED is False
+    assert config.SM_CALM_PUMP_FADE_ENABLED is False and config.SM_CALM_MR_ENABLED is False and config.SM_CALM_PB_ENABLED is False
     assert abs(config.SM_CALM_TP1_R - 1.5) < 1e-6 and abs(config.SM_CALM_BE_TRIGGER_R - 0.8) < 1e-6
     assert config.SM_CALM_TTL_HOURS == 36 and config.SM_DEAD_MAX_DON_SLOTS == 2
     assert abs(config.SM_DEAD_DON_MAX_RVOL - 8.0) < 1e-6
@@ -544,8 +544,14 @@ async def run_suite():
             "quote_vol": _qv_base,
         })
         _df_mr = pd.DataFrame({"time_s": _ts_arr, "open": _omr, "high": _hmr, "low": _lmr, "close": _cmr, "quote_vol": _qmr})
-        assert sm_calm_day.passes_calm_prefilter(_cmr, _hmr, _lmr, _qmr) is True, "passes_calm_prefilter должен пропускать CALM_MR_EXT"
         _f_mr = compute_1h_donchian_features(_df_mr, don_n=24)
+        # V14: при дефолтных флагах (False) Calm-входы не должны срабатывать
+        assert sm_calm_day.passes_calm_prefilter(_cmr, _hmr, _lmr, _qmr) is False, "При дефолтных флагах V14 passes_calm_prefilter должен быть False"
+        assert sm_calm_day.evaluate_calm_1h(_df_mr, _f_mr, _btc_flat, 0.5, None, mkt_er24=0.25, calm_ml_model=None) == [], "При дефолтных флагах V14 Calm-входы должны быть выключены"
+        # Временно включаем для проверки обратной совместимости логики CALM_MR_EXT и CALM_PUMP_FADE
+        config.SM_CALM_MR_ENABLED = True
+        config.SM_CALM_PUMP_FADE_ENABLED = True
+        assert sm_calm_day.passes_calm_prefilter(_cmr, _hmr, _lmr, _qmr) is True, "passes_calm_prefilter должен пропускать CALM_MR_EXT"
         _out_mr = sm_calm_day.evaluate_calm_1h(_df_mr, _f_mr, _btc_flat, 0.5, None, mkt_er24=0.25, calm_ml_model=None)
         assert len(_out_mr) == 1 and _out_mr[0]["setup"] == "CALM_MR_EXT" and _out_mr[0]["side"] == 1 and _out_mr[0]["is_calm"] is True, f"CALM_MR_EXT err: {_out_mr}"
         assert abs(_out_mr[0]["tp1_r"] - 1.5) < 1e-6 and abs(_out_mr[0]["be_trigger_r"] - 0.8) < 1e-6 and abs(_out_mr[0]["safe_lock_r"] - 0.20) < 1e-6
