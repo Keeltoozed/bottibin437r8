@@ -449,9 +449,12 @@ with st.sidebar:
     st.text(f"Радар рынка: 🚀 {_full_mkt} пар → {_active_limit} в разборе")
     if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_exit_ml_v7 is not None:
         _, _st_en = sm_ml_v7.status_summary()
-        _, _st_ex = sm_exit_ml_v7.status_summary()
         st.text(f"Bot #1 Entry-ML: {_st_en}")
-        st.text(f"Bot #2 Exit-ML: {_st_ex}")
+        if getattr(config, "SM_EXIT_ML_ENABLED", False):
+            _, _st_ex = sm_exit_ml_v7.status_summary()
+            st.text(f"Bot #2 Exit-ML: {_st_ex}")
+        else:
+            st.text("Bot #2 Exit-ML: ⚪ Выкл (чистые правила BE/Lock2/TP4R)")
         _calm_ui_on = bool(
             getattr(config, "SM_CALM_ENABLED", True)
             and (
@@ -530,7 +533,8 @@ _ai_badges = ""
 _risk_badge = ""
 if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_exit_ml_v7 is not None:
     _ok_en, _txt_en = sm_ml_v7.status_summary()
-    _ok_ex, _txt_ex = sm_exit_ml_v7.status_summary()
+    _exit_ml_on = bool(getattr(config, "SM_EXIT_ML_ENABLED", False))
+    _exit_badge = f"🟢" if (_exit_ml_on and sm_exit_ml_v7.status_summary()[0]) else ("🔴" if _exit_ml_on else "⚪ Выкл")
     _calm_badge = ""
     _calm_ui_on = bool(
         getattr(config, "SM_CALM_ENABLED", True)
@@ -544,7 +548,7 @@ if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_e
     if _calm_ui_on and sm_calm_ml is not None:
         _ok_cm, _ = sm_calm_ml.status_summary()
         _calm_badge = f" **Calm-ML:** {'🟢' if _ok_cm else '🔴'}"
-    _ai_badges = f" | 🧠 **Entry-ML:** {'🟢' if _ok_en else '🔴'} **Exit-ML:** {'🟢' if _ok_ex else '🔴'}{_calm_badge}"
+    _ai_badges = f" | 🧠 **Entry-ML:** {'🟢' if _ok_en else '🔴'} **Exit-ML:** {_exit_badge}{_calm_badge}"
     _ac = portfolio.get_anti_chop_state()
     if getattr(config, "SM_ML_TIERED_RISK_ENABLED", True):
         _lo = float(getattr(config, "SM_ML_TIER_LOW_RISK", 0.040))
@@ -742,6 +746,10 @@ with tab_pos:
                         st.caption(
                             f"🌤️ Calm-сопровождение (без Exit-ML): БУ @{float(_ep_ui.get('early_be_r', 0.8)):.1f}R "
                             f"(+{float(_ep_ui.get('safe_lock_r', 0.20)):.2f}R) | TP {float(_ep_ui.get('tp1_r', 1.5)):.1f}R{_ttl_s} (прошло {_age_m}м)"
+                        )
+                    elif not getattr(config, "SM_EXIT_ML_ENABLED", False):
+                        st.caption(
+                            f"🛡️ Сопровождение по правилам: БУ @1.0R (+0.25R) → Lock2 @2.0R (+1.0R) → TP 4.0R (прошло {_age_m}м)"
                         )
                     else:
                         _min_a = float(getattr(config, "SM_EXIT_ML_MIN_AGE_H", 1.0))
@@ -1274,8 +1282,13 @@ with tab_brain:
     with b_col1:
         if getattr(config, "SM_ENGINE_ENABLED", False) and getattr(config, "SM_ENGINE_ONLY", False) and sm_ml_v7 is not None and sm_exit_ml_v7 is not None:
             _ok1, _s1 = sm_ml_v7.status_summary()
-            _ok2, _s2 = sm_exit_ml_v7.status_summary()
-            st.markdown("### ⚡ Dual-ML v7 JSON (1H Don24 + Exit-ML)")
+            _exit_ml_on = bool(getattr(config, "SM_EXIT_ML_ENABLED", False))
+            if _exit_ml_on:
+                _, _s2 = sm_exit_ml_v7.status_summary()
+                st.markdown("### ⚡ Dual-ML v7 JSON (1H Don24 + Exit-ML)")
+            else:
+                _s2 = "⚪ Выкл (чистые правила BE/Lock2/TP4R)"
+                st.markdown("### ⚡ Entry-ML v7 JSON (1H Don24 + правила выхода)")
             _calm_line = ""
             _calm_ui_on = bool(
                 getattr(config, "SM_CALM_ENABLED", True)
@@ -1295,9 +1308,14 @@ with tab_brain:
                 st.metric("Покрытие рынка", f"Топ-{config.SM_UNIVERSE} пар")
             with m_c2:
                 st.metric("Защита прибыли", f"БУ @{config.SM_BE_TRIGGER_R:.1f}R / TP {config.SM_TP1_R:.0f}R")
+            _exit_cap = (
+                f" + проверки Exit-ML каждые {config.SM_EXIT_ML_INTERVAL_MIN}м."
+                if _exit_ml_on
+                else " + чистые правила выхода (БУ +0.25R @1.0R → Lock2 +1.0R @2.0R → TP 4.0R)."
+            )
             st.caption(
-                f"Обучены на 3-летней базе Binance Futures (2024–2026: 45,197 сигналов Don24 и 542,776 снимков позиций). "
-                f"Порог входа P ≥ {config.SM_ML_V7_MIN_PROB*100:.0f}%, 2-этапный отбор из 240 монет + проверки Exit-ML каждые {config.SM_EXIT_ML_INTERVAL_MIN}м."
+                f"Обучена на 3-летней базе Binance Futures (2024–2026: 45,197 сигналов Don24). "
+                f"Порог входа P ≥ {config.SM_ML_V7_MIN_PROB*100:.0f}%, 2-этапный отбор из 240 монет{_exit_cap}"
             )
         else:
             from ml_engine import ml_engine

@@ -460,7 +460,7 @@ SM_MAX_SPREAD_PCT = float(os.getenv("SM_MAX_SPREAD_PCT_V10", "0.0020"))     # м
 SM_OI_GUARD_ENABLED = os.getenv("SM_OI_GUARD_ENABLED_V10", "true").lower() == "true"
 SM_OI_4H_MIN_CHG = float(os.getenv("SM_OI_4H_MIN_CHG_V10", "-0.020"))       # блок Don24 при падении OI за 4ч < -2.0% (сквиз без притока денег)
 SM_OI_BOOST_MIN_CHG = float(os.getenv("SM_OI_BOOST_MIN_CHG_V10", "0.030"))  # усиление риска при росте OI за 4ч >= +3.0%
-SM_OI_BOOST_MULT = float(os.getenv("SM_OI_BOOST_MULT_V10", "1.25"))         # множитель риска +25% на подтверждённом притоке OI
+SM_OI_BOOST_MULT = float(os.getenv("SM_OI_BOOST_MULT_V16", "1.0"))          # V16: 1.0 = выкл (ровный риск без раздувания стопов до 8.5%)
 SM_OI_BOOST_MAX_RISK = float(os.getenv("SM_OI_BOOST_MAX_RISK_V12", "0.085")) # жёсткий потолок риска с OI-усилением (8.5%)
 SM_DON_MIN_CLV = float(os.getenv("SM_DON_MIN_CLV_V6", "0.55"))             # плотное закрытие свечи >= 0.55
 SM_MIN_ALPHA24 = float(os.getenv("SM_MIN_ALPHA24_V15", "-1.0"))           # V15: выкл (<= -0.9), чтобы не резать ранние трендовые входы с высоким ML; > -0.9 включает фильтр и сортировку α24
@@ -469,7 +469,7 @@ SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB_V9", "0.22"))          # 
 SM_ML_V7_MODEL_PATH = os.getenv("SM_ML_V7_MODEL_PATH_JSON", "models/sm_1h_v7_xgb.json")
 
 # Bot #2: Exit-ML v7 (Triple-XGBoost JSON: Loss-Cut + Peak-Reg Exit-Now-vs-Hold + P(4R)):
-SM_EXIT_ML_ENABLED = os.getenv("SM_EXIT_ML_ENABLED", "true").lower() == "true"
+SM_EXIT_ML_ENABLED = os.getenv("SM_EXIT_ML_ENABLED_V16", "false").lower() == "true"  # V16: выкл (на 9 мес OOS чистые правила BE/Lock2/TP4R лучше Exit-ML в 2.6-2.9x)
 SM_EXIT_ML_CUT_R = float(os.getenv("SM_EXIT_ML_CUT_R_V7E", "-0.20"))               # резать минус до полного SL, если E[gain] < -0.20R
 SM_EXIT_ML_PEAK_ENABLED = os.getenv("SM_EXIT_ML_PEAK_ENABLED_V7D", "true").lower() == "true"
 SM_EXIT_ML_PEAK_MIN_R = float(os.getenv("SM_EXIT_ML_PEAK_MIN_R_V7E", "1.20"))       # ловим развороты на пике начиная с +1.20R
