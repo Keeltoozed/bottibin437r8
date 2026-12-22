@@ -323,10 +323,10 @@ async def run_suite():
     assert config.SM_TIMEFRAME == "1h" and config.SM_DON_N == 24 and config.SM_TRADE_24H is True
     assert config.SM_TP1_R == 4.0 and abs(config.SM_BE_TRIGGER_R - 1.0) < 1e-6 and abs(config.SM_SAFE_LOCK_R - 0.25) < 1e-6 and config.SM_TTL_HOURS == 0
     assert abs(config.SM_PARTIAL_TP_R - 2.0) < 1e-6 and abs(config.SM_PARTIAL_TP_SHARE - 0.0) < 1e-6
-    assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.070) < 1e-6
-    assert config.SM_ANTI_CHOP_ENABLED is True and abs(config.SM_ANTI_CHOP_RISK_MULT - 0.75) < 1e-6
+    assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.090) < 1e-6
+    assert config.SM_ANTI_CHOP_ENABLED is True and abs(config.SM_ANTI_CHOP_RISK_MULT - 0.6667) < 1e-6
     assert config.SM_ANTI_CHOP_LOSS_STREAK == 2 and abs(config.SM_ANTI_CHOP_DD_PCT - 0.15) < 1e-6 and config.SM_ANTI_CHOP_RECOVER_WINS == 2
-    assert config.SM_ML_TIERED_RISK_ENABLED is False and abs(config.SM_ANTI_CHOP_MIN_RISK - 0.050) < 1e-6
+    assert config.SM_ML_TIERED_RISK_ENABLED is False and abs(config.SM_ANTI_CHOP_MIN_RISK - 0.055) < 1e-6
     assert abs(config.SM_ML_TIER_LOW_MAX - 0.25) < 1e-6 and abs(config.SM_ML_TIER_LOW_RISK - 0.040) < 1e-6
     assert abs(config.SM_ML_TIER_HIGH_MIN - 0.30) < 1e-6 and abs(config.SM_ML_TIER_HIGH_RISK - 0.100) < 1e-6
     assert abs(config.SM_MAX_NOTIONAL_PCT - 4.0) < 1e-6
@@ -339,7 +339,7 @@ async def run_suite():
     assert abs(config.SM_DON_MAX_RVOL - 50.0) < 1e-6 and abs(config.SM_FUNDING_GUARD_MAX - 0.00015) < 1e-9
     assert abs(config.SM_MAX_SPREAD_PCT - 0.0020) < 1e-6 and config.SM_OI_GUARD_ENABLED is True
     assert abs(config.SM_OI_4H_MIN_CHG - (-0.020)) < 1e-6 and abs(config.SM_OI_BOOST_MIN_CHG - 0.030) < 1e-6
-    assert abs(config.SM_OI_BOOST_MULT - 1.0) < 1e-6 and abs(config.SM_OI_BOOST_MAX_RISK - 0.085) < 1e-6
+    assert abs(config.SM_OI_BOOST_MULT - 1.0) < 1e-6 and abs(config.SM_OI_BOOST_MAX_RISK - 0.110) < 1e-6
     assert abs(config.SM_CALM_MR_MAX_BTC24_AGAINST - 0.020) < 1e-6
     assert config.SM_EXIT_ML_ENABLED is False
     assert abs(config.SM_EXIT_ML_CUT_R - (-0.20)) < 1e-6 and abs(config.SM_EXIT_ML_MIN_AGE_H - 1.0) < 1e-6
@@ -989,15 +989,15 @@ async def run_suite():
             config.SM_ANTI_CHOP_MIN_RISK,
         ) = _saved_ac_cfg
         _pf_cal.cash, _pf_cal.peak_equity, _pf_cal.trade_history, _ = _saved_ac_pf
-    # Проверка нового дефолтного ровного риска 7.0% ⇄ 5.25% (без тиров ML)
+    # Проверка нового дефолтного ровного риска 9.0% ⇄ 6.0% (V17, без тиров ML)
     from tracker import compute_smart_ml_risk as _cs_flat
     _st_flat_ok = compute_anti_chop_state([], 20.0, 20.0)
-    _st_flat_ac = compute_anti_chop_state([{"realized_pnl": -1.4}, {"realized_pnl": -1.4}], 17.2, 20.0)
-    assert abs(_cs_flat(0.23, _st_flat_ok)["risk_pct"] - 0.070) < 1e-6
-    assert abs(_cs_flat(0.35, _st_flat_ok)["risk_pct"] - 0.070) < 1e-6
-    assert abs(_cs_flat(0.23, _st_flat_ac)["risk_pct"] - 0.0525) < 1e-6
-    assert abs(_cs_flat(0.35, _st_flat_ac)["risk_pct"] - 0.0525) < 1e-6
-    print("  ✓ Двусторонний Anti-Chop (вкл. ровный 7.0% ⇄ 5.25% и legacy-тиры) подтверждён!")
+    _st_flat_ac = compute_anti_chop_state([{"realized_pnl": -1.8}, {"realized_pnl": -1.8}], 16.4, 20.0)
+    assert abs(_cs_flat(0.23, _st_flat_ok)["risk_pct"] - 0.090) < 1e-6
+    assert abs(_cs_flat(0.35, _st_flat_ok)["risk_pct"] - 0.090) < 1e-6
+    assert abs(_cs_flat(0.23, _st_flat_ac)["risk_pct"] - 0.060) < 1e-4
+    assert abs(_cs_flat(0.35, _st_flat_ac)["risk_pct"] - 0.060) < 1e-4
+    print("  ✓ Двусторонний Anti-Chop (вкл. ровный 9.0% ⇄ 6.0% V17 и legacy-тиры) подтверждён!")
 
     # Проверка sticky Bitget 429 retry (без мгновенного сброса на OKX) и авто-восстановления скорости сканера
     class _FakeResp:
@@ -1142,20 +1142,20 @@ async def run_suite():
         # 4) Падающий OI (-7.26%) блокируется
         await _sm._try_open(dict(_cand_base, sym="CFGUSDT"), -0.04, ticker_info={"funding_rate": 0.00005, "spread_pct": 0.0005})
         assert "CFGUSDT" not in portfolio.open_positions
-        # 5) V16 дефолт (SM_OI_BOOST_MULT=1.0): растущий OI (+5.0%) проходит с ровным риском 7.0% без раздувания
+        # 5) V16/V17 дефолт (SM_OI_BOOST_MULT=1.0): растущий OI (+5.0%) проходит с ровным риском 9.0% без раздувания
         await _sm._try_open(dict(_cand_base, sym="BRUSDT", ml_p=0.28), 0.04, ticker_info={"funding_rate": 0.00005, "spread_pct": 0.0005})
-        assert "BRUSDT" in portfolio.open_positions and "7.0%" in portfolio.open_positions["BRUSDT"]["groq_reason"] and "⚡OI4h" not in portfolio.open_positions["BRUSDT"]["groq_reason"]
-        # Опциональный режим OI Boost (1.25x -> cap 8.5%)
+        assert "BRUSDT" in portfolio.open_positions and "9.0%" in portfolio.open_positions["BRUSDT"]["groq_reason"] and "⚡OI4h" not in portfolio.open_positions["BRUSDT"]["groq_reason"]
+        # Опциональный режим OI Boost (1.25x -> cap 11.0%)
         config.SM_OI_BOOST_MULT = 1.25
         _sm.bar_opened.clear()
         _sm._record_oi_snapshots({"TOPMLUSDT": {"open_interest": 1000.0}}, _sm_now - 4 * 3600, {"CFGUSDT", "BRUSDT", "TOPMLUSDT"})
         _sm._record_oi_snapshots({"TOPMLUSDT": {"open_interest": 1060.0}}, _sm_now, {"CFGUSDT", "BRUSDT", "TOPMLUSDT"})
         await _sm._try_open(dict(_cand_base, sym="TOPMLUSDT", ml_p=0.35), 0.04, ticker_info={"funding_rate": -0.0003, "spread_pct": 0.0005})
-        assert "TOPMLUSDT" in portfolio.open_positions and "8.5%" in portfolio.open_positions["TOPMLUSDT"]["groq_reason"]
-        # 6) Fail-open при None OI4h + SHORT при +0.03% фандинге (мы ПОЛУЧАЕМ фандинг -> пропускает!) открывает с обычным ровным риском 7.0%
+        assert "TOPMLUSDT" in portfolio.open_positions and "11.0%" in portfolio.open_positions["TOPMLUSDT"]["groq_reason"]
+        # 6) Fail-open при None OI4h + SHORT при +0.03% фандинге (мы ПОЛУЧАЕМ фандинг -> пропускает!) открывает с обычным ровным риском 9.0%
         _sm._oi4_cache[("FAILOPENUSDT", _sm_now)] = None
         await _sm._try_open(dict(_cand_base, sym="FAILOPENUSDT", side=-1, ml_p=0.28), 0.04, ticker_info={"funding_rate": 0.0003, "spread_pct": 0.0005})
-        assert "FAILOPENUSDT" in portfolio.open_positions and "7.0%" in portfolio.open_positions["FAILOPENUSDT"]["groq_reason"]
+        assert "FAILOPENUSDT" in portfolio.open_positions and "9.0%" in portfolio.open_positions["FAILOPENUSDT"]["groq_reason"]
     finally:
         config.SM_OI_BOOST_MULT = _orig_oi_mult
         _sm._extra = _orig_extra
@@ -1163,7 +1163,7 @@ async def run_suite():
         _sm._is_realistic_paper_bitget = _orig_paper_bg
         portfolio.open_positions.clear(); portfolio.trade_history.clear(); portfolio.cash = 100.0
         portfolio.peak_equity = 100.0; portfolio.calm_peak_equity = 100.0
-    print("  ✓ Защиты V10/V16 (RVOL<=50x, Funding<=0.015%, Spread<=0.20%, OI4h>=-2%, OI Boost выкл по дефолту / опц. cap 8.5%) подтверждены!")
+    print("  ✓ Защиты V10/V17 (RVOL<=50x, Funding<=0.015%, Spread<=0.20%, OI4h>=-2%, OI Boost выкл по дефолту / опц. cap 11.0%) подтверждены!")
 
     # Проверка трекинга mfe_at_ts (bars_since_mfe для Exit-ML по тикам и 5m свечам LONG/SHORT)
     _saved_mfe_pf = (portfolio.persist_enabled, dict(portfolio.open_positions), float(portfolio.cash))
