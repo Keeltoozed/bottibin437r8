@@ -566,6 +566,13 @@ if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_e
         _risk_badge = f" | 🛡️ **Anti-Chop: {_ac['risk_pct']*100:.1f}%** ({_ac['reason']})"
     else:
         _risk_badge = f" | ⚡ **Риск: {_ac['risk_pct']*100:.1f}%**"
+    _unsh_now = sum(
+        1 for _p in portfolio.open_positions.values()
+        if not (_p.get("breakeven_set", False) or _p.get("lock2_set", False) or _p.get("tp1_hit", False))
+    )
+    _max_u = int(getattr(config, "SM_MAX_UNSHIELDED", 2) or 0)
+    if _max_u > 0:
+        _risk_badge += f" | 🛡️ Без БУ: **{_unsh_now}/{_max_u}**"
 st.caption(f"🌍 **Макро-щит (Защита от пролива/выноса BTC):** {btc_regime_info} | 🌐 Биржа: **{active_mirror_info}**{_ai_badges}{_risk_badge} | ⏱️ Аптайм сервера: **{format_uptime()}**")
 if live_executor.is_live_mode():
     _ex_env = live_executor.exchange_name()

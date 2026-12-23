@@ -425,11 +425,11 @@ SM_LEVERAGE = int(os.getenv("SM_LEVERAGE_V6", "50"))                       # 50x
 # Сбалансированный режим разгона: ровный риск 7.0% на полный стоп (без 4x перекоса между тирами), мягкий Anti-Chop 0.75x -> 5.25% (пол 5.0%), потолок с OI Boost 8.5%.
 SM_RISK_PCT = float(os.getenv("SM_RISK_PCT_V17", "0.090"))                  # V17: пик Келли 9.0% депозита риска на 1 полный SL
 SM_ANTI_CHOP_ENABLED = os.getenv("SM_ANTI_CHOP_ENABLED_V8", "true").lower() == "true"
-SM_ANTI_CHOP_RISK_MULT = float(os.getenv("SM_ANTI_CHOP_RISK_MULT_V17", "0.6667"))   # V17: 9.0% -> 6.0% в Anti-Chop
-SM_ANTI_CHOP_LOSS_STREAK = int(os.getenv("SM_ANTI_CHOP_LOSS_STREAK_V8", "2"))         # >= 2 убыточных сделок подряд -> мягкий Anti-Chop
-SM_ANTI_CHOP_DD_PCT = float(os.getenv("SM_ANTI_CHOP_DD_PCT_V8", "0.15"))              # просадка >= 15% от пика -> мягкий Anti-Chop
-SM_ANTI_CHOP_RECOVER_WINS = int(os.getenv("SM_ANTI_CHOP_RECOVER_WINS_V8", "2"))       # 2 плюса подряд возвращают риск даже при DD >= 15%
-SM_ANTI_CHOP_MIN_RISK = float(os.getenv("SM_ANTI_CHOP_MIN_RISK_V17", "0.055"))     # V17: пол 5.5% в Anti-Chop
+SM_ANTI_CHOP_RISK_MULT = float(os.getenv("SM_ANTI_CHOP_RISK_MULT_V18", "0.4444"))   # V18: 9.0% -> 4.0% в Anti-Chop (ровное плато на 24м)
+SM_ANTI_CHOP_LOSS_STREAK = int(os.getenv("SM_ANTI_CHOP_LOSS_STREAK_V8", "2"))         # >= 2 убыточных сделок подряд -> Anti-Chop
+SM_ANTI_CHOP_DD_PCT = float(os.getenv("SM_ANTI_CHOP_DD_PCT_V8", "0.15"))              # просадка >= 15% от пика -> Anti-Chop
+SM_ANTI_CHOP_RECOVER_WINS = int(os.getenv("SM_ANTI_CHOP_RECOVER_WINS_V18", "1"))      # V18: 1 плюс возвращает полный риск 9.0% даже при DD >= 15%
+SM_ANTI_CHOP_MIN_RISK = float(os.getenv("SM_ANTI_CHOP_MIN_RISK_V18", "0.035"))        # V18: пол 3.5% в Anti-Chop
 SM_ML_TIERED_RISK_ENABLED = os.getenv("SM_ML_TIERED_RISK_ENABLED_V12", "false").lower() == "true"  # выкл: ровный риск 7.0% без 4-кратного перекоса
 SM_ML_TIER_LOW_MAX = float(os.getenv("SM_ML_TIER_LOW_MAX_V9", "0.25"))                 # ML 22..25% -> 4.0% (не пропускаем ракеты вроде BLESS, но страхуемся)
 SM_ML_TIER_LOW_RISK = float(os.getenv("SM_ML_TIER_LOW_RISK_V9", "0.040"))
@@ -448,6 +448,9 @@ SM_TREND_BTC_MIN_24H = float(os.getenv("SM_TREND_BTC_MIN_24H_V13", "0.040"))  # 
 SM_TREND_MAX_SLOTS = int(os.getenv("SM_TREND_MAX_SLOTS_V13", "15"))           # макс. 15 позиций в сильный тренд
 SM_TREND_MAX_SAME_SIDE = int(os.getenv("SM_TREND_MAX_SAME_SIDE_V13", "8"))    # макс. 8 в сторону тренда BTC
 SM_TREND_MAX_PER_BAR = int(os.getenv("SM_TREND_MAX_PER_BAR_V13", "2"))        # макс. 2 лучших α24-лидера на 1H свече в тренд
+SM_MAX_UNSHIELDED = int(os.getenv("SM_MAX_UNSHIELDED_V18", "2"))              # V18: макс. 2 сделки одновременно БЕЗ безубытка (после выхода в БУ слоты до 15 открываются дальше)
+SM_DEAD_MAX_UNSHIELDED = int(os.getenv("SM_DEAD_MAX_UNSHIELDED_V18", "1"))    # V18: в тихий рынок/пилу (|BTC 24h| < 2.5%) макс. 1 сделка без безубытка
+SM_STARTUP_STALE_BAR_MAX_SEC = int(os.getenv("SM_STARTUP_STALE_BAR_MAX_SEC_V18", "300"))  # V18: при старте сервера позже 5 мин от закрытия 1H бара не открываем устаревшие сигналы
 SM_COOLDOWN_BARS = int(os.getenv("SM_COOLDOWN_BARS_V6", "4"))              # 4 x 1H = 4 часа кулдаун по монете после закрытия
 SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP_V6", "0.0"))              # 0.0 = выкл (чтобы рабочая просадка не замораживала входы)
 

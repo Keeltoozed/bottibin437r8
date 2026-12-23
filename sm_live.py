@@ -572,7 +572,7 @@ class SmartMoneyLive:
         return cands
 
     # ------------------------------------------------------------ один проход по закрытию 1H/15m бара
-    async def scan_once(self):
+    async def scan_once(self, allow_entries: bool = True):
         self.stats["scans"] += 1
         self._prefer_exchange_mirror()
         if not getattr(config, "SM_TRADE_24H", True) and not config.in_trade_window():
@@ -722,7 +722,9 @@ class SmartMoneyLive:
         if dead_active and _calm_entries_on:
             calm_tag = f" | 🌤️ Calm-MR+Pump ON (Don24≤{int(getattr(config, 'SM_DEAD_MAX_DON_SLOTS', 2))})"
         elif dead_active:
-            calm_tag = f" | 🛡️ Quiet-BTC (Don24≤{int(getattr(config, 'SM_DEAD_MAX_DON_SLOTS', 2))}, RVOL≤{float(getattr(config, 'SM_DEAD_DON_MAX_RVOL', 8.0)):.0f}x)"
+            _d_unsh = int(getattr(config, "SM_DEAD_MAX_UNSHIELDED", 1) or 0)
+            _d_unsh_s = f", ≤{_d_unsh} без БУ" if _d_unsh > 0 else ""
+            calm_tag = f" | 🛡️ Quiet-BTC (Don24≤{int(getattr(config, 'SM_DEAD_MAX_DON_SLOTS', 2))}{_d_unsh_s}, RVOL≤{float(getattr(config, 'SM_DEAD_DON_MAX_RVOL', 8.0)):.0f}x)"
         elif calm_active and _calm_entries_on:
             calm_tag = " | 🌤️ Calm-MR+Pump ON"
         else:
@@ -758,9 +760,12 @@ class SmartMoneyLive:
         base_cnt = sum(1 for c in cands if not c.get("is_calm"))
         calm_cnt = len(cands) - base_cnt
         print(f"🧭 [SM v7] {TF_INTERVAL} Don{don_n}+MLv7 (BTC 24h {btc_tr*100:+.2f}%, ширина {mkt_breadth*100:.0f}%{calm_tag}), монет {len(syms_all)} (свечи {len(fetch_syms)}), кандидатов {len(cands)} (Don24={base_cnt}, Calm={calm_cnt})", flush=True)
-        await self._ai_review(cands, btc_tr)
-        for c in cands:
-            await self._try_open(c, btc_tr, ticker_info=t_map.get(c["sym"]))
+        if allow_entries:
+            await self._ai_review(cands, btc_tr)
+            for c in cands:
+                await self._try_open(c, btc_tr, ticker_info=t_map.get(c["sym"]))
+        elif cands:
+            print(f"⏳ [SM] Холодный старт после закрытия бара: пропущено {len(cands)} устаревших кандидатов (ждём свежую свечу :00)", flush=True)
         portfolio.save()
 
     async def _ai_review(self, cands: List[Dict[str, Any]], btc_tr: float):
@@ -889,6 +894,16 @@ class SmartMoneyLive:
         eff_max_slots = int(getattr(config, "SM_TREND_MAX_SLOTS", 15)) if is_trend_boost else int(config.SM_MAX_SLOTS)
         eff_max_same = int(getattr(config, "SM_TREND_MAX_SAME_SIDE", 8)) if is_trend_boost else int(getattr(config, "SM_MAX_SAME_SIDE", 3))
         eff_max_bar = int(getattr(config, "SM_TREND_MAX_PER_BAR", 2)) if is_trend_boost else int(getattr(config, "SM_MAX_PER_BAR", 1))
+        unshielded_cnt = sum(
+            1 for p in portfolio.open_positions.values()
+            if not (p.get("breakeven_set", False) or p.get("lock2_set", False) or p.get("tp1_hit", False))
+        )
+        max_unsh = int(getattr(config, "SM_MAX_UNSHIELDED", 2) or 0)
+        dead_max_unsh = int(getattr(config, "SM_DEAD_MAX_UNSHIELDED", 1) or 0)
+        if is_dead and dead_max_unsh > 0:
+            eff_max_unsh = min(max_unsh, dead_max_unsh) if max_unsh > 0 else dead_max_unsh
+        else:
+            eff_max_unsh = max_unsh
         if sym in portfolio.open_positions:
             skip = "уже открыта"
         elif (bar - self.last_signal_bar.get(sym, 0) < cd_bars * BAR) or (last_close_ts > 0 and (time.time() - last_close_ts) < cd_bars * BAR):
@@ -898,6 +913,8 @@ class SmartMoneyLive:
             skip = "слоты заняты"
         elif same_side_cnt >= eff_max_same:
             skip = "лимит стороны"
+        elif (not is_calm) and eff_max_unsh > 0 and unshielded_cnt >= eff_max_unsh:
+            skip = f"щит риска: {unshielded_cnt}/{eff_max_unsh} без БУ (ждём безубыток)"
         elif (not is_calm) and is_dead and dead_don_cap >= 0 and don_open_cnt >= dead_don_cap:
             skip = f"лимит Don24 в тихий день ({dead_don_cap})"
         elif (not is_calm) and is_dead and dead_max_rv > 0 and float(c.get("rvol", 0.0)) > dead_max_rv:
@@ -1651,6 +1668,8 @@ class SmartMoneyLive:
             if getattr(config, "SM_TREND_SLOTS_ENABLED", True)
             else f"слотов {config.SM_MAX_SLOTS} (макс {config.SM_MAX_SAME_SIDE}/сторона, {config.SM_MAX_PER_BAR}/свеча)"
         )
+        if int(getattr(config, "SM_MAX_UNSHIELDED", 2) or 0) > 0:
+            _slots_ban += f" | щит ≤{config.SM_MAX_UNSHIELDED} без БУ (Quiet≤{config.SM_DEAD_MAX_UNSHIELDED})"
         print(f"🧠 [SM v7 Dual-ML (Entry+Exit)] {TF_INTERVAL.upper()} Don{getattr(config, 'SM_DON_N', 24)}{_a24_txt} {_tp_banner} | {size_txt}, {config.SM_LEVERAGE}x Cross | "
               f"{_slots_ban} | "
               f"TTL {ttl_txt} | {win_txt} | {'PAPER' if config.PAPER_TRADING else 'LIVE!'}", flush=True)
@@ -1666,8 +1685,19 @@ class SmartMoneyLive:
                 cur_bar = int(now // BAR) * BAR
                 nxt = cur_bar + BAR + 6                      # через 6 с после закрытия 15m свечи
                 if self.last_bar != cur_bar and now >= cur_bar + 6:
+                    is_cold_start = (self.last_bar == 0)
+                    bar_age_s = now - cur_bar
+                    stale_max_s = int(getattr(config, "SM_STARTUP_STALE_BAR_MAX_SEC", 300) or 0)
+                    allow_new = True
+                    if is_cold_start and stale_max_s > 0 and bar_age_s > stale_max_s:
+                        allow_new = False
+                        print(
+                            f"⏳ [SM] Старт сервера через {int(bar_age_s // 60)}м {int(bar_age_s % 60)}с после закрытия 1H бара "
+                            f"(>{stale_max_s // 60}м): обновляем радар без открытия устаревших сделок, ждём свежую свечу :00.",
+                            flush=True,
+                        )
                     self.last_bar = cur_bar
-                    await self.scan_once()
+                    await self.scan_once(allow_entries=allow_new)
                 await self.maybe_review_exits_ml_v7()
                 await self.maybe_review_exits()        # 24/7 по своему таймеру (раз в 40 мин), независимо от окна входов 08-24
                 await asyncio.sleep(max(2.0, min(30.0, nxt - time.time())))
