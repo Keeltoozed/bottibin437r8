@@ -422,14 +422,14 @@ SM_TIMEFRAME = os.getenv("SM_TIMEFRAME_V6", "1h").strip().lower()          # о�
 SM_TRADE_24H = os.getenv("SM_TRADE_24H_V6", "true").lower() == "true"      # true: торговля 24/7 без ночного пропуска
 SM_MARGIN_PCT = float(os.getenv("SM_MARGIN_PCT", "0.04"))                  # совместимость
 SM_LEVERAGE = int(os.getenv("SM_LEVERAGE_V6", "50"))                       # 50x Cross Margin
-# Сбалансированный режим разгона: ровный риск 7.0% на полный стоп (без 4x перекоса между тирами), мягкий Anti-Chop 0.75x -> 5.25% (пол 5.0%), потолок с OI Boost 8.5%.
-SM_RISK_PCT = float(os.getenv("SM_RISK_PCT_V17", "0.090"))                  # V17: пик Келли 9.0% депозита риска на 1 полный SL
+# V19: ровный риск 6.0% с мягким Anti-Chop 0.75x -> 4.5% (пол 4.5%), без перекоса 9%->4% и без TREND-15.
+SM_RISK_PCT = float(os.getenv("SM_RISK_PCT_V19", "0.060"))                  # V19: базовый риск 6.0% депозита на 1 полный SL
 SM_ANTI_CHOP_ENABLED = os.getenv("SM_ANTI_CHOP_ENABLED_V8", "true").lower() == "true"
-SM_ANTI_CHOP_RISK_MULT = float(os.getenv("SM_ANTI_CHOP_RISK_MULT_V18", "0.4444"))   # V18: 9.0% -> 4.0% в Anti-Chop (ровное плато на 24м)
+SM_ANTI_CHOP_RISK_MULT = float(os.getenv("SM_ANTI_CHOP_RISK_MULT_V19", "0.75"))     # V19: мягкий Anti-Chop 6.0% -> 4.5%
 SM_ANTI_CHOP_LOSS_STREAK = int(os.getenv("SM_ANTI_CHOP_LOSS_STREAK_V8", "2"))         # >= 2 убыточных сделок подряд -> Anti-Chop
 SM_ANTI_CHOP_DD_PCT = float(os.getenv("SM_ANTI_CHOP_DD_PCT_V8", "0.15"))              # просадка >= 15% от пика -> Anti-Chop
-SM_ANTI_CHOP_RECOVER_WINS = int(os.getenv("SM_ANTI_CHOP_RECOVER_WINS_V18", "1"))      # V18: 1 плюс возвращает полный риск 9.0% даже при DD >= 15%
-SM_ANTI_CHOP_MIN_RISK = float(os.getenv("SM_ANTI_CHOP_MIN_RISK_V18", "0.035"))        # V18: пол 3.5% в Anti-Chop
+SM_ANTI_CHOP_RECOVER_WINS = int(os.getenv("SM_ANTI_CHOP_RECOVER_WINS_V18", "1"))      # V18: 1 плюс возвращает полный риск 6.0% даже при DD >= 15%
+SM_ANTI_CHOP_MIN_RISK = float(os.getenv("SM_ANTI_CHOP_MIN_RISK_V19", "0.045"))        # V19: пол 4.5% в Anti-Chop
 SM_ML_TIERED_RISK_ENABLED = os.getenv("SM_ML_TIERED_RISK_ENABLED_V12", "false").lower() == "true"  # выкл: ровный риск 7.0% без 4-кратного перекоса
 SM_ML_TIER_LOW_MAX = float(os.getenv("SM_ML_TIER_LOW_MAX_V9", "0.25"))                 # ML 22..25% -> 4.0% (не пропускаем ракеты вроде BLESS, но страхуемся)
 SM_ML_TIER_LOW_RISK = float(os.getenv("SM_ML_TIER_LOW_RISK_V9", "0.040"))
@@ -443,13 +443,13 @@ SM_MIN_MARGIN_USDT = float(os.getenv("SM_MIN_MARGIN_USDT", "0.05"))
 SM_MAX_SLOTS = int(os.getenv("SM_MAX_SLOTS_V12", "6"))                     # макс. 6 одновременных позиций (меньше корреляции с BTC)
 SM_MAX_SAME_SIDE = int(os.getenv("SM_MAX_SAME_SIDE_V12", "3"))             # макс. 3 позиции в одну сторону (анти-корреляция)
 SM_MAX_PER_BAR = int(os.getenv("SM_MAX_PER_BAR_V12", "1"))                 # макс. 1 лучший alpha-лидер в сторону на одной 1H свече
-SM_TREND_SLOTS_ENABLED = os.getenv("SM_TREND_SLOTS_ENABLED_V13", "true").lower() == "true"
+SM_TREND_SLOTS_ENABLED = os.getenv("SM_TREND_SLOTS_ENABLED_V19", "false").lower() == "true"
 SM_TREND_BTC_MIN_24H = float(os.getenv("SM_TREND_BTC_MIN_24H_V13", "0.040"))  # |BTC 24h| >= 4.0% по тренду и без Anti-Chop -> TREND-15
 SM_TREND_MAX_SLOTS = int(os.getenv("SM_TREND_MAX_SLOTS_V13", "15"))           # макс. 15 позиций в сильный тренд
 SM_TREND_MAX_SAME_SIDE = int(os.getenv("SM_TREND_MAX_SAME_SIDE_V13", "8"))    # макс. 8 в сторону тренда BTC
 SM_TREND_MAX_PER_BAR = int(os.getenv("SM_TREND_MAX_PER_BAR_V13", "2"))        # макс. 2 лучших α24-лидера на 1H свече в тренд
-SM_MAX_UNSHIELDED = int(os.getenv("SM_MAX_UNSHIELDED_V18", "2"))              # V18: макс. 2 сделки одновременно БЕЗ безубытка (после выхода в БУ слоты до 15 открываются дальше)
-SM_DEAD_MAX_UNSHIELDED = int(os.getenv("SM_DEAD_MAX_UNSHIELDED_V18", "1"))    # V18: в тихий рынок/пилу (|BTC 24h| < 2.5%) макс. 1 сделка без безубытка
+SM_MAX_UNSHIELDED = int(os.getenv("SM_MAX_UNSHIELDED_V19", "3"))              # V19: макс. 3 сделки одновременно БЕЗ безубытка (после выхода в БУ слоты открываются дальше)
+SM_DEAD_MAX_UNSHIELDED = int(os.getenv("SM_DEAD_MAX_UNSHIELDED_V19", "2"))    # V19: в тихий рынок/пилу (|BTC 24h| < 2.5%) макс. 2 сделки без безубытка
 SM_STARTUP_STALE_BAR_MAX_SEC = int(os.getenv("SM_STARTUP_STALE_BAR_MAX_SEC_V18", "300"))  # V18: при старте сервера позже 5 мин от закрытия 1H бара не открываем устаревшие сигналы
 SM_COOLDOWN_BARS = int(os.getenv("SM_COOLDOWN_BARS_V6", "4"))              # 4 x 1H = 4 часа кулдаун по монете после закрытия
 SM_MAX_DD_STOP = float(os.getenv("SM_MAX_DD_STOP_V6", "0.0"))              # 0.0 = выкл (чтобы рабочая просадка не замораживала входы)
@@ -467,6 +467,8 @@ SM_OI_BOOST_MULT = float(os.getenv("SM_OI_BOOST_MULT_V16", "1.0"))          # V1
 SM_OI_BOOST_MAX_RISK = float(os.getenv("SM_OI_BOOST_MAX_RISK_V17", "0.110")) # жёсткий потолок риска при ручном OI-усилении (11.0%)
 SM_DON_MIN_CLV = float(os.getenv("SM_DON_MIN_CLV_V6", "0.55"))             # плотное закрытие свечи >= 0.55
 SM_MIN_ALPHA24 = float(os.getenv("SM_MIN_ALPHA24_V15", "-1.0"))           # V15: выкл (<= -0.9), чтобы не резать ранние трендовые входы с высоким ML; > -0.9 включает фильтр и сортировку α24
+SM_SORT_BY_ALPHA24 = os.getenv("SM_SORT_BY_ALPHA24_V19", "true").lower() == "true"  # V19: сортировка кандидатов (после ML>=0.22) по относительной силе α24 вместо переобученного хвоста ML
+SM_BTC_EMA_MAX_EXT = float(os.getenv("SM_BTC_EMA_MAX_EXT_V19", "0.002"))            # V19 Anti-Chase: блок 1H Don24, если side*(BTC_EMA20/EMA50-1) > +0.2% (>=9.0 выкл)
 SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot #1: 3-летний Dual-XGBoost JSON на 38 признаках
 SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB_V9", "0.22"))          # порог входа 22% (слабая зона 22-25% идёт с половинным риском 4%)
 SM_ML_V7_MODEL_PATH = os.getenv("SM_ML_V7_MODEL_PATH_JSON", "models/sm_1h_v7_xgb.json")

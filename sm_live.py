@@ -511,6 +511,15 @@ class SmartMoneyLive:
         calm_ml_on = use_1h and bool(getattr(config, "SM_CALM_ML_ENABLED", True))
         ml_min_p = float(getattr(config, "SM_ML_V7_MIN_PROB", 0.22))
         min_alpha24 = float(getattr(config, "SM_MIN_ALPHA24", 0.030))
+        sort_by_alpha24 = bool(getattr(config, "SM_SORT_BY_ALPHA24", True))
+        btc_ema_max_ext = float(getattr(config, "SM_BTC_EMA_MAX_EXT", 0.002))
+        btc_btr = 0.0
+        if use_1h and btc is not None and len(btc) >= 50:
+            _bc_s = pd.Series(btc["close"].values.astype(np.float64))
+            _be20 = float(_bc_s.ewm(span=20, adjust=False).mean().iloc[-1])
+            _be50 = float(_bc_s.ewm(span=50, adjust=False).mean().iloc[-1])
+            if np.isfinite(_be20) and np.isfinite(_be50) and _be50 > 0:
+                btc_btr = _be20 / _be50 - 1.0
 
         def _td4(df_):
             qv = df_["quote_vol"].values; tb = df_["tbq"].values
@@ -530,6 +539,11 @@ class SmartMoneyLive:
                 coin_r24 = float(c_arr[-1] / c_arr[-25] - 1.0) if (len(c_arr) >= 25 and c_arr[-25] > 0) else float("nan")
                 for sg in sgs:
                     alpha24 = float(sg["side"]) * (coin_r24 - float(btc_tr)) if (np.isfinite(coin_r24) and np.isfinite(btc_tr)) else float("nan")
+                    if use_1h and btc_ema_max_ext < 9.0 and np.isfinite(btc_btr):
+                        if float(sg["side"]) * btc_btr > btc_ema_max_ext:
+                            if rej is not None:
+                                rej["btc_chase"] = rej.get("btc_chase", 0) + 1
+                            continue
                     if use_1h and min_alpha24 > -0.9:
                         if (not np.isfinite(alpha24)) or alpha24 < min_alpha24:
                             if rej is not None:
@@ -546,7 +560,7 @@ class SmartMoneyLive:
                                 continue
                             sg["ml_p"] = p
                             sg["rank"] = p
-                    if use_1h and min_alpha24 > -0.9 and np.isfinite(alpha24):
+                    if use_1h and (sort_by_alpha24 or min_alpha24 > -0.9) and np.isfinite(alpha24):
                         sg["rank"] = alpha24
                     if td4_val is None:
                         td4_val = _td4(df)
@@ -740,6 +754,10 @@ class SmartMoneyLive:
         )
         _a24_min = float(getattr(config, "SM_MIN_ALPHA24", 0.0) or 0.0)
         _a24_hdr = f" α24≥{_a24_min*100:.0f}%" if _a24_min > 0.0 else ""
+        if bool(getattr(config, "SM_SORT_BY_ALPHA24", True)):
+            _a24_hdr += " α24-rank"
+        _btc_ext = float(getattr(config, "SM_BTC_EMA_MAX_EXT", 0.002))
+        _ac_hdr = f" | AntiChase≤{_btc_ext*100:+.1f}%" if _btc_ext < 9.0 else ""
         _tr_on = (
             bool(getattr(config, "SM_TREND_SLOTS_ENABLED", True))
             and np.isfinite(btc_tr)
@@ -747,7 +765,7 @@ class SmartMoneyLive:
             and (not portfolio.get_anti_chop_state()["active"])
         )
         _tr_hdr = f" | 🔥 TREND-{int(getattr(config, 'SM_TREND_MAX_SLOTS', 15))} ON" if _tr_on else ""
-        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7{_a24_hdr} {_tp_tag} (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{calm_tag}{_tr_hdr}"
+        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7{_a24_hdr} {_tp_tag} (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{_ac_hdr}{calm_tag}{_tr_hdr}"
         portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + len(syms_all)
         portfolio.funnel_stats["gate_failed"] = portfolio.funnel_stats.get("gate_failed", 0) + max(0, len(syms_all) - hg_cnt)
         portfolio.funnel_stats["hard_gates"] = portfolio.funnel_stats.get("hard_gates", 0) + hg_cnt
