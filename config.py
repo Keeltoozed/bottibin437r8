@@ -511,10 +511,10 @@ SM_SL_MAX = float(os.getenv("SM_SL_MAX_V6", "0.10"))                       # м�
 SM_TP1_R = float(os.getenv("SM_TP1_R_V6", "4.0"))                          # тейк-профит 4.0R (финальная цель)
 SM_PARTIAL_TP_R = float(os.getenv("SM_PARTIAL_TP_R_V12", "2.0"))           # Гибрид TP1: фиксируем 50% позиции живыми деньгами на +2.0R
 SM_PARTIAL_TP_SHARE = float(os.getenv("SM_PARTIAL_TP_SHARE_V13", "0.0"))   # 0.0 = 100% @ 4.0R (макс. разгон на α24-лидерах; 0.50 = гибрид)
-SM_BE_TRIGGER_R = float(os.getenv("SM_BE_TRIGGER_R_V7B", "1.0"))           # +1.0R -> перенос стопа в чистый плюс (+0.25R); на 23м OOS +65% к прибыли и ниже DD
-SM_SAFE_LOCK_R = float(os.getenv("SM_SAFE_LOCK_R_V7D", "0.25"))            # усиленный замок стопа +0.25R (выше всех комиссий)
-SM_LOCK2_TRIGGER_R = float(os.getenv("SM_LOCK2_TRIGGER_R_V7E", "2.0"))       # Stage-2 Profit-Lock: при >= +2.0R поднимаем замок SL до +1.0R!
-SM_LOCK2_LOCK_R = float(os.getenv("SM_LOCK2_LOCK_R_V7E", "1.0"))             # гарантированный минимум +1.0R (~+100..250%) для каждой ракеты!
+SM_BE_TRIGGER_R = float(os.getenv("SM_BE_TRIGGER_R_V19", "0.85"))          # V19 FastLock: +0.85R -> перенос стопа в чистый плюс (+0.20R)
+SM_SAFE_LOCK_R = float(os.getenv("SM_SAFE_LOCK_R_V19", "0.20"))            # V19 FastLock: замок стопа +0.20R (выше всех комиссий)
+SM_LOCK2_TRIGGER_R = float(os.getenv("SM_LOCK2_TRIGGER_R_V19", "1.7"))     # V19 FastLock: при >= +1.7R поднимаем замок SL до +0.85R!
+SM_LOCK2_LOCK_R = float(os.getenv("SM_LOCK2_LOCK_R_V19", "0.85"))          # V19 FastLock: гарантированный минимум +0.85R на откатах
 SM_SAFE_BUFFER_PCT = float(os.getenv("SM_SAFE_BUFFER_PCT_V6", "0.0020"))
 SM_SAFE_FRAC = float(os.getenv("SM_SAFE_FRAC_V6", "0.0"))                  # отключён
 SM_TTL_HOURS = int(os.getenv("SM_TTL_HOURS_V6", "0"))                      # 0 = TTL отключён (держим до SL или TP 4.0R)

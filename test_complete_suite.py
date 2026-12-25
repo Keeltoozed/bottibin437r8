@@ -321,7 +321,7 @@ async def run_suite():
 
     # Проверка параметров SM 1H Don24 + Dual-ML v7 (защищены _V6/_V7 переменными от старых значений в Render)
     assert config.SM_TIMEFRAME == "1h" and config.SM_DON_N == 24 and config.SM_TRADE_24H is True
-    assert config.SM_TP1_R == 4.0 and abs(config.SM_BE_TRIGGER_R - 1.0) < 1e-6 and abs(config.SM_SAFE_LOCK_R - 0.25) < 1e-6 and config.SM_TTL_HOURS == 0
+    assert config.SM_TP1_R == 4.0 and abs(config.SM_BE_TRIGGER_R - 0.85) < 1e-6 and abs(config.SM_SAFE_LOCK_R - 0.20) < 1e-6 and config.SM_TTL_HOURS == 0
     assert abs(config.SM_PARTIAL_TP_R - 2.0) < 1e-6 and abs(config.SM_PARTIAL_TP_SHARE - 0.0) < 1e-6
     assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.060) < 1e-6
     assert config.SM_ANTI_CHOP_ENABLED is True and abs(config.SM_ANTI_CHOP_RISK_MULT - 0.75) < 1e-6
@@ -371,7 +371,7 @@ async def run_suite():
     assert config.SM_EXIT_ML_ENABLED is False
     assert abs(config.SM_EXIT_ML_CUT_R - (-0.20)) < 1e-6 and abs(config.SM_EXIT_ML_MIN_AGE_H - 1.0) < 1e-6
     assert abs(config.SM_EXIT_ML_PEAK_MIN_R - 1.20) < 1e-6 and abs(config.SM_EXIT_ML_PEAK_REG_THR - (-0.05)) < 1e-6
-    assert abs(config.SM_LOCK2_TRIGGER_R - 2.0) < 1e-6 and abs(config.SM_LOCK2_LOCK_R - 1.0) < 1e-6
+    assert abs(config.SM_LOCK2_TRIGGER_R - 1.7) < 1e-6 and abs(config.SM_LOCK2_LOCK_R - 0.85) < 1e-6
     assert config.SM_EXIT_ML_INTERVAL_MIN == 5
     import json as _json_test
     with open("portfolio_backup_live.json", "r", encoding="utf-8") as _bfp:
