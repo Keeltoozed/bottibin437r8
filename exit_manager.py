@@ -340,6 +340,22 @@ class ExitManager:
                                 portfolio.save()
                                 print(f"🔒 [PROFIT LOCK 2R] {sym}: MFE {mfe_r:.2f}R ≥ {l2_trig:.1f}R | Замок SL → +{l2_lock:.1f}R ({pos['wick_sl']})!", flush=True)
 
+                        # Stage-3 Profit-Lock Ratchet (по умолчанию >= 3.0R -> замок стопа на +2.2R!)
+                        if is_tg_profile and not pos["tp1_hit"] and not pos.get("lock3_set"):
+                            l3_trig = float(ep.get("lock3_trigger_r", getattr(config, "SM_LOCK3_TRIGGER_R", 3.0)))
+                            l3_lock = float(ep.get("lock3_lock_r", getattr(config, "SM_LOCK3_LOCK_R", 2.2)))
+                            if 0 < l3_trig < 90.0 and mfe_r >= l3_trig:
+                                l3_price = config.round_price(entry + l3_lock * risk_dist)
+                                if l3_price > pos["wick_sl"]:
+                                    pos["wick_sl"] = l3_price
+                                pos["breakeven_set"] = True
+                                pos["lock2_set"] = True
+                                pos["lock3_set"] = True
+                                pos.setdefault("partial_notes", []).append(f"Lock3(+{l3_lock:.1f}R)")
+                                await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                portfolio.save()
+                                print(f"🔒 [PROFIT LOCK 3R] {sym}: MFE {mfe_r:.2f}R ≥ {l3_trig:.1f}R | Замок SL → +{l3_lock:.1f}R ({pos['wick_sl']})!", flush=True)
+
                         # Stage 1 (TP1 / Lock1): перенос SL в плюс и/или частичный тейк (учитывает пик highest, чтобы не пропустить быстрый сквиз)
                         hit_tp1_l = (cur_price >= tp1) or (highest >= tp1)
                         if not pos["tp1_hit"] and hit_tp1_l:
@@ -608,6 +624,22 @@ class ExitManager:
                                 await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                 portfolio.save()
                                 print(f"🔒 [PROFIT LOCK 2R] {sym}: MFE {mfe_r:.2f}R ≥ {l2_trig:.1f}R | Замок SL → +{l2_lock:.1f}R ({pos['wick_sl']})!", flush=True)
+
+                        # Stage-3 Profit-Lock Ratchet SHORT (по умолчанию >= 3.0R -> замок стопа на +2.2R!)
+                        if is_tg_profile and not pos["tp1_hit"] and not pos.get("lock3_set"):
+                            l3_trig = float(ep.get("lock3_trigger_r", getattr(config, "SM_LOCK3_TRIGGER_R", 3.0)))
+                            l3_lock = float(ep.get("lock3_lock_r", getattr(config, "SM_LOCK3_LOCK_R", 2.2)))
+                            if 0 < l3_trig < 90.0 and mfe_r >= l3_trig:
+                                l3_price = config.round_price(entry - l3_lock * risk_dist)
+                                if l3_price < pos["wick_sl"]:
+                                    pos["wick_sl"] = l3_price
+                                pos["breakeven_set"] = True
+                                pos["lock2_set"] = True
+                                pos["lock3_set"] = True
+                                pos.setdefault("partial_notes", []).append(f"Lock3(+{l3_lock:.1f}R)")
+                                await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                portfolio.save()
+                                print(f"🔒 [PROFIT LOCK 3R] {sym}: MFE {mfe_r:.2f}R ≥ {l3_trig:.1f}R | Замок SL → +{l3_lock:.1f}R ({pos['wick_sl']})!", flush=True)
 
                         # Stage 1 (TP1 / Lock1): перенос SL в плюс и/или частичный тейк (учитывает пик шорта lowest, чтобы не пропустить быстрый пролив)
                         hit_tp1_s = (cur_price <= tp1) or (lowest <= tp1)

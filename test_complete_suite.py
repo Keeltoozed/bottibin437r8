@@ -321,25 +321,25 @@ async def run_suite():
 
     # Проверка параметров SM 1H Don24 + Dual-ML v7 (защищены _V6/_V7 переменными от старых значений в Render)
     assert config.SM_TIMEFRAME == "1h" and config.SM_DON_N == 24 and config.SM_TRADE_24H is True
-    assert config.SM_TP1_R == 4.0 and abs(config.SM_BE_TRIGGER_R - 0.85) < 1e-6 and abs(config.SM_SAFE_LOCK_R - 0.20) < 1e-6 and config.SM_TTL_HOURS == 0
+    assert config.SM_TP1_R == 4.0 and abs(config.SM_BE_TRIGGER_R - 1.0) < 1e-6 and abs(config.SM_SAFE_LOCK_R - 0.25) < 1e-6 and config.SM_TTL_HOURS == 0
     assert abs(config.SM_PARTIAL_TP_R - 2.0) < 1e-6 and abs(config.SM_PARTIAL_TP_SHARE - 0.0) < 1e-6
-    assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.060) < 1e-6
+    assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.080) < 1e-6
     assert config.SM_ANTI_CHOP_ENABLED is True and abs(config.SM_ANTI_CHOP_RISK_MULT - 0.75) < 1e-6
     assert config.SM_ANTI_CHOP_LOSS_STREAK == 2 and abs(config.SM_ANTI_CHOP_DD_PCT - 0.15) < 1e-6 and config.SM_ANTI_CHOP_RECOVER_WINS == 1
-    assert config.SM_ML_TIERED_RISK_ENABLED is False and abs(config.SM_ANTI_CHOP_MIN_RISK - 0.045) < 1e-6
+    assert config.SM_ML_TIERED_RISK_ENABLED is False and abs(config.SM_ANTI_CHOP_MIN_RISK - 0.060) < 1e-6
     assert abs(config.SM_ML_TIER_LOW_MAX - 0.25) < 1e-6 and abs(config.SM_ML_TIER_LOW_RISK - 0.040) < 1e-6
     assert abs(config.SM_ML_TIER_HIGH_MIN - 0.30) < 1e-6 and abs(config.SM_ML_TIER_HIGH_RISK - 0.100) < 1e-6
     assert abs(config.SM_MAX_NOTIONAL_PCT - 4.0) < 1e-6
-    assert config.SM_MAX_SLOTS == 6 and config.SM_MAX_SAME_SIDE == 3 and config.SM_MAX_PER_BAR == 1
+    assert config.SM_MAX_SLOTS == 8 and config.SM_MAX_SAME_SIDE == 4 and config.SM_MAX_PER_BAR == 2
     assert config.SM_TREND_SLOTS_ENABLED is False and abs(config.SM_TREND_BTC_MIN_24H - 0.040) < 1e-6
     assert config.SM_TREND_MAX_SLOTS == 15 and config.SM_TREND_MAX_SAME_SIDE == 8 and config.SM_TREND_MAX_PER_BAR == 2
-    assert config.SM_MAX_UNSHIELDED == 3 and config.SM_DEAD_MAX_UNSHIELDED == 2
+    assert config.SM_MAX_UNSHIELDED == 4 and config.SM_DEAD_MAX_UNSHIELDED == 3
     assert config.SM_SORT_BY_ALPHA24 is True and abs(config.SM_BTC_EMA_MAX_EXT - 0.002) < 1e-6
     assert config.SM_STARTUP_STALE_BAR_MAX_SEC == 300
-    # Лёгкая проверка логики V19 (щит риска по незащищённым позициям без БУ: Quiet<=2, Active<=3)
-    _orig_open_v19 = dict(portfolio.open_positions)
+    # Лёгкая проверка логики V20 (щит риска по незащищённым позициям без БУ: Quiet<=3, Active<=4)
+    _orig_open_v20 = dict(portfolio.open_positions)
     try:
-        def _v19_blocked(btc_tr_val: float) -> bool:
+        def _v20_blocked(btc_tr_val: float) -> bool:
             _is_dead = abs(btc_tr_val) < config.SM_DEAD_MAX_BTC_24H
             _unsh = sum(
                 1 for _p in portfolio.open_positions.values()
@@ -351,17 +351,18 @@ async def run_suite():
         portfolio.open_positions = {
             "T1USDT": {"side": "LONG", "breakeven_set": False, "lock2_set": False, "tp1_hit": False},
             "T2USDT": {"side": "LONG", "breakeven_set": False, "lock2_set": False, "tp1_hit": False},
+            "T3USDT": {"side": "LONG", "breakeven_set": False, "lock2_set": False, "tp1_hit": False},
         }
-        assert _v19_blocked(0.01) is True, "Quiet-BTC (|btc_tr|<2.5%) должен блокировать при 2 незащищённых позах!"
-        assert _v19_blocked(0.05) is False, "Активный рынок должен разрешать 3-ю позу при 2 незащищённых!"
-        portfolio.open_positions["T3USDT"] = {"side": "LONG", "breakeven_set": False, "lock2_set": False, "tp1_hit": False}
-        assert _v19_blocked(0.05) is True, "Активный рынок должен блокировать 4-ю позу при 3 незащищённых!"
+        assert _v20_blocked(0.01) is True, "Quiet-BTC (|btc_tr|<2.5%) должен блокировать при 3 незащищённых позах!"
+        assert _v20_blocked(0.05) is False, "Активный рынок должен разрешать 4-ю позу при 3 незащищённых!"
+        portfolio.open_positions["T4USDT"] = {"side": "LONG", "breakeven_set": False, "lock2_set": False, "tp1_hit": False}
+        assert _v20_blocked(0.05) is True, "Активный рынок должен блокировать 5-ю позу при 4 незащищённых!"
         portfolio.open_positions["T1USDT"]["breakeven_set"] = True
-        assert _v19_blocked(0.05) is False, "После выхода T1 в БУ лимит должен разблокироваться!"
+        assert _v20_blocked(0.05) is False, "После выхода T1 в БУ лимит должен разблокироваться!"
     finally:
-        portfolio.open_positions = _orig_open_v19
+        portfolio.open_positions = _orig_open_v20
     assert config.SM_MIN_ALPHA24 <= -0.9
-    assert config.SM_UNIVERSE == 170 and config.SM_TOP_N == 170 and abs(config.SM_MIN_QV24 - 300000) < 1e-6
+    assert config.SM_UNIVERSE == 240 and config.SM_TOP_N == 240 and abs(config.SM_MIN_QV24 - 150000) < 1e-6
     assert config.SM_ML_V7_ENABLED is True and abs(config.SM_ML_V7_MIN_PROB - 0.22) < 1e-6
     assert abs(config.SM_DON_MAX_RVOL - 50.0) < 1e-6 and abs(config.SM_FUNDING_GUARD_MAX - 0.00015) < 1e-9
     assert abs(config.SM_MAX_SPREAD_PCT - 0.0020) < 1e-6 and config.SM_OI_GUARD_ENABLED is True
@@ -371,7 +372,8 @@ async def run_suite():
     assert config.SM_EXIT_ML_ENABLED is False
     assert abs(config.SM_EXIT_ML_CUT_R - (-0.20)) < 1e-6 and abs(config.SM_EXIT_ML_MIN_AGE_H - 1.0) < 1e-6
     assert abs(config.SM_EXIT_ML_PEAK_MIN_R - 1.20) < 1e-6 and abs(config.SM_EXIT_ML_PEAK_REG_THR - (-0.05)) < 1e-6
-    assert abs(config.SM_LOCK2_TRIGGER_R - 1.7) < 1e-6 and abs(config.SM_LOCK2_LOCK_R - 0.85) < 1e-6
+    assert abs(config.SM_LOCK2_TRIGGER_R - 2.0) < 1e-6 and abs(config.SM_LOCK2_LOCK_R - 1.0) < 1e-6
+    assert abs(config.SM_LOCK3_TRIGGER_R - 3.0) < 1e-6 and abs(config.SM_LOCK3_LOCK_R - 2.2) < 1e-6
     assert config.SM_EXIT_ML_INTERVAL_MIN == 5
     import json as _json_test
     with open("portfolio_backup_live.json", "r", encoding="utf-8") as _bfp:
@@ -506,7 +508,7 @@ async def run_suite():
     assert config.SM_CALM_ENABLED is True, f"Режим спокойной торговли должен быть включён по умолчанию, получено {config.SM_CALM_ENABLED}"
     assert config.SM_CALM_PUMP_FADE_ENABLED is False and config.SM_CALM_MR_ENABLED is False and config.SM_CALM_PB_ENABLED is False
     assert abs(config.SM_CALM_TP1_R - 1.5) < 1e-6 and abs(config.SM_CALM_BE_TRIGGER_R - 0.8) < 1e-6
-    assert config.SM_CALM_TTL_HOURS == 36 and config.SM_DEAD_MAX_DON_SLOTS == 2
+    assert config.SM_CALM_TTL_HOURS == 36 and config.SM_DEAD_MAX_DON_SLOTS == 4
     assert abs(config.SM_DEAD_DON_MAX_RVOL - 8.0) < 1e-6
     assert config.SM_CALM_MAX_SLOTS == 5 and config.SM_CALM_MAX_SAME_SIDE == 3 and config.SM_CALM_MAX_PER_BAR == 2 and abs(config.SM_CALM_RISK_MULT - 1.0) < 1e-6
     _old_calm_en = config.SM_CALM_ENABLED
@@ -1016,17 +1018,17 @@ async def run_suite():
             config.SM_ANTI_CHOP_MIN_RISK,
         ) = _saved_ac_cfg
         _pf_cal.cash, _pf_cal.peak_equity, _pf_cal.trade_history, _ = _saved_ac_pf
-    # Проверка нового дефолтного ровного риска 6.0% ⇄ 4.5% (V19, возврат после 1 плюса, без тиров ML)
+    # Проверка нового дефолтного ровного риска 8.0% ⇄ 6.0% (V20 Boost, возврат после 1 плюса, без тиров ML)
     from tracker import compute_smart_ml_risk as _cs_flat
     _st_flat_ok = compute_anti_chop_state([], 20.0, 20.0)
-    _st_flat_ac = compute_anti_chop_state([{"realized_pnl": -1.2}, {"realized_pnl": -1.2}], 17.6, 20.0)
-    _st_flat_rec = compute_anti_chop_state([{"realized_pnl": -1.2}, {"realized_pnl": -1.2}, {"realized_pnl": 1.0}], 18.6, 20.0)
-    assert abs(_cs_flat(0.23, _st_flat_ok)["risk_pct"] - 0.060) < 1e-6
-    assert abs(_cs_flat(0.35, _st_flat_ok)["risk_pct"] - 0.060) < 1e-6
-    assert abs(_cs_flat(0.23, _st_flat_ac)["risk_pct"] - 0.045) < 1e-4
-    assert abs(_cs_flat(0.35, _st_flat_ac)["risk_pct"] - 0.045) < 1e-4
-    assert _st_flat_rec["active"] is False and abs(_cs_flat(0.23, _st_flat_rec)["risk_pct"] - 0.060) < 1e-6
-    print("  ✓ Двусторонний Anti-Chop (вкл. ровный 6.0% ⇄ 4.5% V19, возврат 1 плюс и legacy-тиры) подтверждён!")
+    _st_flat_ac = compute_anti_chop_state([{"realized_pnl": -1.6}, {"realized_pnl": -1.6}], 16.8, 20.0)
+    _st_flat_rec = compute_anti_chop_state([{"realized_pnl": -1.6}, {"realized_pnl": -1.6}, {"realized_pnl": 1.0}], 17.8, 20.0)
+    assert abs(_cs_flat(0.23, _st_flat_ok)["risk_pct"] - 0.080) < 1e-6
+    assert abs(_cs_flat(0.35, _st_flat_ok)["risk_pct"] - 0.080) < 1e-6
+    assert abs(_cs_flat(0.23, _st_flat_ac)["risk_pct"] - 0.060) < 1e-4
+    assert abs(_cs_flat(0.35, _st_flat_ac)["risk_pct"] - 0.060) < 1e-4
+    assert _st_flat_rec["active"] is False and abs(_cs_flat(0.23, _st_flat_rec)["risk_pct"] - 0.080) < 1e-6
+    print("  ✓ Двусторонний Anti-Chop (вкл. ровный 8.0% ⇄ 6.0% V20 Boost, возврат 1 плюс и legacy-тиры) подтверждён!")
 
     # Проверка sticky Bitget 429 retry (без мгновенного сброса на OKX) и авто-восстановления скорости сканера
     class _FakeResp:
@@ -1171,24 +1173,25 @@ async def run_suite():
         # 4) Падающий OI (-7.26%) блокируется
         await _sm._try_open(dict(_cand_base, sym="CFGUSDT"), -0.04, ticker_info={"funding_rate": 0.00005, "spread_pct": 0.0005})
         assert "CFGUSDT" not in portfolio.open_positions
-        # 5) V19 дефолт (SM_OI_BOOST_MULT=1.0): растущий OI (+5.0%) проходит с ровным риском 6.0% без раздувания
+        # 5) V20 Boost дефолт (SM_OI_BOOST_MULT=1.0): растущий OI (+5.0%) проходит с ровным риском 8.0% без раздувания
         await _sm._try_open(dict(_cand_base, sym="BRUSDT", ml_p=0.28), 0.04, ticker_info={"funding_rate": 0.00005, "spread_pct": 0.0005})
-        assert "BRUSDT" in portfolio.open_positions and "6.0%" in portfolio.open_positions["BRUSDT"]["groq_reason"] and "⚡OI4h" not in portfolio.open_positions["BRUSDT"]["groq_reason"]
-        # Опциональный режим OI Boost (1.25x: 6.0% -> 7.5%, потолок 11.0%)
+        assert "BRUSDT" in portfolio.open_positions and "8.0%" in portfolio.open_positions["BRUSDT"]["groq_reason"] and "⚡OI4h" not in portfolio.open_positions["BRUSDT"]["groq_reason"]
+        # Опциональный режим OI Boost (1.25x: 8.0% -> 10.0%, потолок 11.0%)
         config.SM_OI_BOOST_MULT = 1.25
         _sm.bar_opened.clear()
         _sm._record_oi_snapshots({"TOPMLUSDT": {"open_interest": 1000.0}}, _sm_now - 4 * 3600, {"CFGUSDT", "BRUSDT", "TOPMLUSDT"})
         _sm._record_oi_snapshots({"TOPMLUSDT": {"open_interest": 1060.0}}, _sm_now, {"CFGUSDT", "BRUSDT", "TOPMLUSDT"})
         await _sm._try_open(dict(_cand_base, sym="TOPMLUSDT", ml_p=0.35), 0.04, ticker_info={"funding_rate": -0.0003, "spread_pct": 0.0005})
-        assert "TOPMLUSDT" in portfolio.open_positions and "7.5%" in portfolio.open_positions["TOPMLUSDT"]["groq_reason"]
-        # 6) V19 щит риска: при 3 незащищённых позах (BRUSDT, TOPMLUSDT, FILLUNSHUSDT без БУ) 4-я FAILOPENUSDT блокируется; после выхода BRUSDT в БУ открывается с ровным риском 6.0%
-        assert portfolio.open_position("FILLUNSHUSDT", "LONG", 1.0, 2.0, 0.9, 1.3, 1.5, "fill", leverage=10)
+        assert "TOPMLUSDT" in portfolio.open_positions and "10.0%" in portfolio.open_positions["TOPMLUSDT"]["groq_reason"]
+        # 6) V20 щит риска: при 4 незащищённых позах (BRUSDT, TOPMLUSDT, FILLUNSH1USDT, FILLUNSH2USDT без БУ) 5-я FAILOPENUSDT блокируется; после выхода BRUSDT в БУ открывается с ровным риском 8.0%
+        assert portfolio.open_position("FILLUNSH1USDT", "LONG", 1.0, 2.0, 0.9, 1.3, 1.5, "fill", leverage=10)
+        assert portfolio.open_position("FILLUNSH2USDT", "LONG", 1.0, 2.0, 0.9, 1.3, 1.5, "fill", leverage=10)
         _sm._oi4_cache[("FAILOPENUSDT", _sm_now)] = None
         await _sm._try_open(dict(_cand_base, sym="FAILOPENUSDT", side=-1, ml_p=0.28), 0.04, ticker_info={"funding_rate": 0.0003, "spread_pct": 0.0005})
-        assert "FAILOPENUSDT" not in portfolio.open_positions, "V19 должен блокировать 4-ю позу при 3 незащищённых без БУ!"
+        assert "FAILOPENUSDT" not in portfolio.open_positions, "V20 должен блокировать 5-ю позу при 4 незащищённых без БУ!"
         portfolio.open_positions["BRUSDT"]["breakeven_set"] = True
         await _sm._try_open(dict(_cand_base, sym="FAILOPENUSDT", side=-1, ml_p=0.28), 0.04, ticker_info={"funding_rate": 0.0003, "spread_pct": 0.0005})
-        assert "FAILOPENUSDT" in portfolio.open_positions and "6.0%" in portfolio.open_positions["FAILOPENUSDT"]["groq_reason"]
+        assert "FAILOPENUSDT" in portfolio.open_positions and "8.0%" in portfolio.open_positions["FAILOPENUSDT"]["groq_reason"]
     finally:
         config.SM_OI_BOOST_MULT = _orig_oi_mult
         _sm._extra = _orig_extra
@@ -1196,7 +1199,7 @@ async def run_suite():
         _sm._is_realistic_paper_bitget = _orig_paper_bg
         portfolio.open_positions.clear(); portfolio.trade_history.clear(); portfolio.cash = 100.0
         portfolio.peak_equity = 100.0; portfolio.calm_peak_equity = 100.0
-    print("  ✓ Защиты V10/V19 (RVOL<=50x, Funding<=0.015%, Spread<=0.20%, OI4h>=-2%, щит 3 без БУ, OI Boost выкл / опц. 1.25x->7.5%) подтверждены!")
+    print("  ✓ Защиты V10/V20 (RVOL<=50x, Funding<=0.015%, Spread<=0.20%, OI4h>=-2%, щит 4 без БУ, OI Boost выкл / опц. 1.25x->10.0%) подтверждены!")
 
     # Проверка трекинга mfe_at_ts (bars_since_mfe для Exit-ML по тикам и 5m свечам LONG/SHORT)
     _saved_mfe_pf = (portfolio.persist_enabled, dict(portfolio.open_positions), float(portfolio.cash))
@@ -1404,7 +1407,9 @@ async def run_suite():
     _tr_orig_px = binance_client.fetch_price
     _tr_orig_bg = _sm._is_realistic_paper_bitget
     _tr_orig_on = config.SM_TREND_SLOTS_ENABLED
+    _tr_orig_slots = (config.SM_MAX_SLOTS, config.SM_MAX_SAME_SIDE, config.SM_MAX_PER_BAR)
     try:
+        config.SM_MAX_SLOTS, config.SM_MAX_SAME_SIDE, config.SM_MAX_PER_BAR = 6, 3, 1
         config.SM_TREND_SLOTS_ENABLED = True
         portfolio.persist_enabled = False
         _sm._extra = _mock_extra
@@ -1464,6 +1469,7 @@ async def run_suite():
         await _sm._try_open(_mk_tr_cand("TROK7USDT", 1), 0.045, ticker_info=_tkr_ok)
         assert "TROK7USDT" in portfolio.open_positions and len(portfolio.open_positions) == 7
     finally:
+        config.SM_MAX_SLOTS, config.SM_MAX_SAME_SIDE, config.SM_MAX_PER_BAR = _tr_orig_slots
         config.SM_TREND_SLOTS_ENABLED = _tr_orig_on
         _sm._extra = _tr_orig_extra
         binance_client.fetch_price = _tr_orig_px
@@ -1479,6 +1485,65 @@ async def run_suite():
         _sm.bar_opened.clear()
         _sm.calm_bar_opened.clear()
     print("  ✓ Динамическое расширение TREND-15 (|BTC 24h|>=4%, по тренду BTC, выкл в Anti-Chop, 6→15 слотов) подтверждено!")
+
+    # Проверка Stage-3 Profit-Lock (Lock3 @ 3.0R -> +2.2R) для LONG и SHORT
+    _saved_l3_pf = (portfolio.persist_enabled, dict(portfolio.open_positions), list(portfolio.trade_history), float(portfolio.cash))
+    _orig_book_l3 = binance_client.fetch_all_book_tickers
+    _orig_hl_l3 = binance_client.fetch_recent_high_low
+    try:
+        portfolio.persist_enabled = False
+        portfolio.open_positions.clear(); portfolio.trade_history.clear(); portfolio.cash = 100.0
+        _ep_l3 = {
+            "profile": "SMART_MONEY_TG_1H_DON24", "tp1_r": 4.0, "tp1_share": 1.0, "tp1_lock_r": 0.0,
+            "tp2_r": 5.0, "tp2_share": 0.0, "tp2_lock_r": 0.0, "trail_r": 99.0,
+            "early_be_r": 1.0, "safe_lock_r": 0.25, "safe_buf_pct": 0.0020,
+            "lock2_trigger_r": 2.0, "lock2_lock_r": 1.0,
+            "lock3_trigger_r": 3.0, "lock3_lock_r": 2.2,
+            "ttl_hours": 0, "stag_min": 0,
+        }
+        assert portfolio.open_position("L3LONGUSDT", "LONG", 10.0, 2.0, 9.0, 14.0, 15.0, "l3", leverage=10, exit_plan=dict(_ep_l3))
+        assert portfolio.open_position("L3SHORTUSDT", "SHORT", 10.0, 2.0, 11.0, 6.0, 5.0, "l3", leverage=10, exit_plan=dict(_ep_l3))
+
+        async def _fake_books_l3(max_age=1.5):
+            return None
+        async def _fake_hl_l3(sym, limit=2, since_ms=None):
+            return None
+        binance_client.fetch_all_book_tickers = _fake_books_l3
+        binance_client.fetch_recent_high_low = _fake_hl_l3
+        _em_l3 = ExitManager()
+        _em_l3._last_hl_sync = time.time()
+
+        # Шаг 1: касание +3.1R -> SL переходит в +2.2R (LONG: 12.2, SHORT: 7.8)
+        binance_client._book_tickers_cache = {"L3LONGUSDT": (13.1, 13.1), "L3SHORTUSDT": (6.9, 6.9)}
+        binance_client._book_tickers_cache_time = time.time()
+        _orig_sleep_l3 = asyncio.sleep
+        async def _stop_after_one(_s):
+            _em_l3.is_running = False
+        asyncio.sleep = _stop_after_one
+        try:
+            await _em_l3.run_loop()
+            _pl = portfolio.open_positions["L3LONGUSDT"]
+            _ps = portfolio.open_positions["L3SHORTUSDT"]
+            assert _pl.get("lock3_set") is True and abs(_pl["wick_sl"] - 12.2) < 1e-6 and "Lock3(+2.2R)" in _pl["partial_notes"]
+            assert _ps.get("lock3_set") is True and abs(_ps["wick_sl"] - 7.8) < 1e-6 and "Lock3(+2.2R)" in _ps["partial_notes"]
+            # Шаг 2: откат до +2.1R -> обе закрываются по Profit-Lock Shield около +2.2R, а не +1.0R
+            binance_client._book_tickers_cache = {"L3LONGUSDT": (12.1, 12.1), "L3SHORTUSDT": (7.9, 7.9)}
+            binance_client._book_tickers_cache_time = time.time()
+            _em_l3._last_hl_sync = time.time()
+            await _em_l3.run_loop()
+            assert "L3LONGUSDT" not in portfolio.open_positions and "L3SHORTUSDT" not in portfolio.open_positions
+            _l3_recs = {t["symbol"]: t for t in portfolio.trade_history}
+            assert "Profit-Lock Shield" in _l3_recs["L3LONGUSDT"]["reason"] and "Lock3(+2.2R)" in _l3_recs["L3LONGUSDT"]["reason"]
+            assert "Profit-Lock Shield" in _l3_recs["L3SHORTUSDT"]["reason"] and "Lock3(+2.2R)" in _l3_recs["L3SHORTUSDT"]["reason"]
+            assert abs(_l3_recs["L3LONGUSDT"]["exit_price"] - 12.2) < 0.08
+            assert abs(_l3_recs["L3SHORTUSDT"]["exit_price"] - 7.8) < 0.08
+        finally:
+            asyncio.sleep = _orig_sleep_l3
+    finally:
+        binance_client.fetch_all_book_tickers = _orig_book_l3
+        binance_client.fetch_recent_high_low = _orig_hl_l3
+        portfolio.persist_enabled, portfolio.open_positions, portfolio.trade_history, portfolio.cash = _saved_l3_pf
+    print("  ✓ Stage-3 Profit-Lock (Lock3 @ 3.0R -> +2.2R, LONG/SHORT) подтверждён!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

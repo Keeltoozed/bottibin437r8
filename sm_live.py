@@ -1054,6 +1054,7 @@ class SmartMoneyLive:
                 be_trig = float(c.get("be_trigger_r", getattr(config, "SM_BE_TRIGGER_R", 99.0))) if is_calm else float(getattr(config, "SM_BE_TRIGGER_R", 99.0))
                 safe_r = be_trig if 0 < be_trig < 90.0 else 99.0
                 l2_trig = float(c.get("lock2_trigger_r", getattr(config, "SM_LOCK2_TRIGGER_R", 2.0))) if is_calm else float(getattr(config, "SM_LOCK2_TRIGGER_R", 2.0))
+                l3_trig = 99.0 if is_calm else float(getattr(config, "SM_LOCK3_TRIGGER_R", 3.0))
                 use_exit_ml = bool(c.get("use_exit_ml", True)) if is_calm else True
                 don_n = int(getattr(config, "SM_DON_N", 48))
                 setup_tag = c.get("setup", f"1H_DON{don_n}")
@@ -1067,6 +1068,8 @@ class SmartMoneyLive:
                     "safe_buf_pct": float(getattr(config, "SM_SAFE_BUFFER_PCT", 0.0020)),
                     "lock2_trigger_r": l2_trig,
                     "lock2_lock_r": float(getattr(config, "SM_LOCK2_LOCK_R", 1.0)),
+                    "lock3_trigger_r": l3_trig,
+                    "lock3_lock_r": float(getattr(config, "SM_LOCK3_LOCK_R", 2.2)),
                     "exit_ml_enabled": use_exit_ml,
                     "ttl_hours": ttl_h,
                     "stag_min": config.SM_STAG_MINUTES, "stag_mfe_r": config.SM_STAG_MFE_R,
