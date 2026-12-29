@@ -321,7 +321,7 @@ async def run_suite():
 
     # Проверка параметров SM 1H Don24 + Dual-ML v7 (защищены _V6/_V7 переменными от старых значений в Render)
     assert config.SM_TIMEFRAME == "1h" and config.SM_DON_N == 24 and config.SM_TRADE_24H is True
-    assert config.SM_TP1_R == 4.0 and abs(config.SM_BE_TRIGGER_R - 1.0) < 1e-6 and abs(config.SM_SAFE_LOCK_R - 0.25) < 1e-6 and config.SM_TTL_HOURS == 0
+    assert config.SM_TP1_R == 6.0 and abs(config.SM_BE_TRIGGER_R - 1.0) < 1e-6 and abs(config.SM_SAFE_LOCK_R - 0.25) < 1e-6 and config.SM_TTL_HOURS == 0
     assert abs(config.SM_PARTIAL_TP_R - 2.0) < 1e-6 and abs(config.SM_PARTIAL_TP_SHARE - 0.0) < 1e-6
     assert config.SM_ALLOW_TRADFI is False and abs(config.SM_RISK_PCT - 0.080) < 1e-6
     assert config.SM_ANTI_CHOP_ENABLED is True and abs(config.SM_ANTI_CHOP_RISK_MULT - 0.75) < 1e-6
@@ -374,6 +374,15 @@ async def run_suite():
     assert abs(config.SM_EXIT_ML_PEAK_MIN_R - 1.20) < 1e-6 and abs(config.SM_EXIT_ML_PEAK_REG_THR - (-0.05)) < 1e-6
     assert abs(config.SM_LOCK2_TRIGGER_R - 2.0) < 1e-6 and abs(config.SM_LOCK2_LOCK_R - 1.0) < 1e-6
     assert abs(config.SM_LOCK3_TRIGGER_R - 3.0) < 1e-6 and abs(config.SM_LOCK3_LOCK_R - 2.2) < 1e-6
+    assert abs(config.SM_PROFIT_TRAIL_TRIGGER_R - 2.5) < 1e-6 and abs(config.SM_PROFIT_TRAIL_DIST_R - 0.8) < 1e-6
+    assert abs(config.SM_ALPHA_BOOST_PCT - 0.25) < 1e-6 and abs(config.SM_ALPHA_BOOST_HIGH - 0.08) < 1e-6
+    assert abs(config.SM_ALPHA_BOOST_LOW - 0.025) < 1e-6 and abs(config.SM_ALPHA_BOOST_MAX_RISK - 0.130) < 1e-6
+    assert abs(config.SM_DEEP_BRAKE_DD1 - 0.30) < 1e-6 and abs(config.SM_DEEP_BRAKE_MULT1 - 0.60) < 1e-6
+    assert abs(config.SM_DEEP_BRAKE_DD2 - 0.45) < 1e-6 and abs(config.SM_DEEP_BRAKE_MULT2 - 0.30) < 1e-6
+    assert abs(config.SM_BTC_MAX_1H_MOVE - 0.012) < 1e-6
+    assert abs(config.SM_BTC_CORR_MAX - 0.65) < 1e-6 and abs(config.SM_BTC_CORR_RISK_MULT - 0.60) < 1e-6
+    assert config.SM_FAST_FAIL_ENABLED is True and abs(config.SM_FAST_FAIL_MAX_HOURS - 3.2) < 1e-6
+    assert abs(config.SM_FAST_FAIL_MAX_MFE_R - 0.25) < 1e-6 and abs(config.SM_FAST_FAIL_CUT_R - (-0.50)) < 1e-6
     assert config.SM_EXIT_ML_INTERVAL_MIN == 5
     import json as _json_test
     with open("portfolio_backup_live.json", "r", encoding="utf-8") as _bfp:
@@ -1499,6 +1508,7 @@ async def run_suite():
             "early_be_r": 1.0, "safe_lock_r": 0.25, "safe_buf_pct": 0.0020,
             "lock2_trigger_r": 2.0, "lock2_lock_r": 1.0,
             "lock3_trigger_r": 3.0, "lock3_lock_r": 2.2,
+            "profit_trail_trigger_r": 99.0,
             "ttl_hours": 0, "stag_min": 0,
         }
         assert portfolio.open_position("L3LONGUSDT", "LONG", 10.0, 2.0, 9.0, 14.0, 15.0, "l3", leverage=10, exit_plan=dict(_ep_l3))
@@ -1544,6 +1554,242 @@ async def run_suite():
         binance_client.fetch_recent_high_low = _orig_hl_l3
         portfolio.persist_enabled, portfolio.open_positions, portfolio.trade_history, portfolio.cash = _saved_l3_pf
     print("  ✓ Stage-3 Profit-Lock (Lock3 @ 3.0R -> +2.2R, LONG/SHORT) подтверждён!")
+
+    # Проверка V21 Rocket Trail (@2.5R, шаг 0.8R, TP 6.0R) и α24-Conviction Boost (+25% / -12.5%)
+    _saved_v21_pf = (
+        portfolio.persist_enabled,
+        dict(portfolio.open_positions),
+        list(portfolio.trade_history),
+        float(portfolio.cash),
+        float(portfolio.peak_equity),
+    )
+    _v21_orig_extra = _sm._extra
+    _v21_orig_px = binance_client.fetch_price
+    _v21_orig_bg = _sm._is_realistic_paper_bitget
+    _v21_orig_book = binance_client.fetch_all_book_tickers
+    _v21_orig_hl = binance_client.fetch_recent_high_low
+    try:
+        portfolio.persist_enabled = False
+        portfolio.open_positions.clear(); portfolio.trade_history.clear()
+        portfolio.cash = 100.0; portfolio.peak_equity = 100.0
+        _sm.last_signal_bar.clear(); _sm.bar_opened.clear(); _sm.calm_bar_opened.clear()
+        _sm._extra = _mock_extra
+        binance_client.fetch_price = _mock_px
+        _sm._is_realistic_paper_bitget = lambda: False
+
+        _tkr_v21 = {"funding_rate": 0.0, "spread_pct": 0.0005}
+        for _sym_v, _a24_v in [("A24HIUSDT", 0.10), ("A24MIDUSDT", 0.05), ("A24LOUSDT", 0.01)]:
+            _sm._oi4_cache[(_sym_v, _sm_now)] = None
+            _sm.bar_opened.clear()
+            await _sm._try_open(dict(_cand_base, sym=_sym_v, alpha24=_a24_v, ml_p=0.28), 0.04, ticker_info=_tkr_v21)
+
+        _p_hi = portfolio.open_positions["A24HIUSDT"]
+        _p_mid = portfolio.open_positions["A24MIDUSDT"]
+        _p_lo = portfolio.open_positions["A24LOUSDT"]
+        assert "10.0%" in _p_hi["groq_reason"] and "⚡α24+25%" in _p_hi["groq_reason"], _p_hi["groq_reason"]
+        assert "8.0%" in _p_mid["groq_reason"] and "α24" not in _p_mid["groq_reason"].split("(риск")[1], _p_mid["groq_reason"]
+        assert "7.0%" in _p_lo["groq_reason"] and "α24-12%" in _p_lo["groq_reason"], _p_lo["groq_reason"]
+        assert abs(_p_hi["exit_plan"]["tp1_r"] - 6.0) < 1e-6
+        assert abs(_p_hi["exit_plan"]["profit_trail_trigger_r"] - 2.5) < 1e-6
+        assert abs(_p_hi["exit_plan"]["profit_trail_dist_r"] - 0.8) < 1e-6
+
+        # Проверка плавающего Rocket Trail (LONG: явный V21 exit_plan, SHORT: legacy позиция без profit_trail_trigger_r)
+        portfolio.open_positions.clear(); portfolio.trade_history.clear(); portfolio.cash = 100.0
+        _ep_v21 = {
+            "profile": "SMART_MONEY_TG_1H_DON24", "tp1_r": 6.0, "tp1_share": 1.0, "tp1_lock_r": 0.0,
+            "tp2_r": 7.5, "tp2_share": 0.0, "tp2_lock_r": 0.0, "trail_r": 99.0,
+            "early_be_r": 1.0, "safe_lock_r": 0.25, "safe_buf_pct": 0.0020,
+            "lock2_trigger_r": 2.0, "lock2_lock_r": 1.0,
+            "lock3_trigger_r": 3.0, "lock3_lock_r": 2.2,
+            "profit_trail_trigger_r": 2.5, "profit_trail_dist_r": 0.8,
+            "ttl_hours": 0, "stag_min": 0,
+        }
+        _ep_legacy = {k: v for k, v in _ep_v21.items() if k not in ("profit_trail_trigger_r", "profit_trail_dist_r")}
+        assert portfolio.open_position("PTLONGUSDT", "LONG", 10.0, 2.0, 9.0, 16.0, 17.5, "v21", leverage=10, exit_plan=dict(_ep_v21))
+        assert portfolio.open_position("PTSHORTUSDT", "SHORT", 10.0, 2.0, 11.0, 4.0, 2.5, "v21_leg", leverage=10, exit_plan=dict(_ep_legacy))
+
+        async def _fake_books_v21(max_age=1.5):
+            return None
+        async def _fake_hl_v21(sym, limit=2, since_ms=None):
+            return None
+        binance_client.fetch_all_book_tickers = _fake_books_v21
+        binance_client.fetch_recent_high_low = _fake_hl_v21
+        _em_v21 = ExitManager()
+        _orig_sleep_v21 = asyncio.sleep
+        async def _stop_after_one_v21(_s):
+            _em_v21.is_running = False
+        asyncio.sleep = _stop_after_one_v21
+        try:
+            # Шаг 1: +2.6R -> SL в +1.8R (LONG: 11.8, SHORT: 8.2)
+            binance_client._book_tickers_cache = {"PTLONGUSDT": (12.6, 12.6), "PTSHORTUSDT": (7.4, 7.4)}
+            binance_client._book_tickers_cache_time = time.time()
+            _em_v21._last_hl_sync = time.time()
+            await _em_v21.run_loop()
+            _pl = portfolio.open_positions["PTLONGUSDT"]
+            _ps = portfolio.open_positions["PTSHORTUSDT"]
+            assert _pl.get("profit_trail_set") is True and abs(_pl["wick_sl"] - 11.8) < 1e-6 and "Trail(+1.8R)" in _pl["partial_notes"]
+            assert _ps.get("profit_trail_set") is True and abs(_ps["wick_sl"] - 8.2) < 1e-6 and "Trail(+1.8R)" in _ps["partial_notes"]
+
+            # Шаг 2: +2.65R (рост < 0.10R) -> анти-спам удерживает SL на 11.8 / 8.2
+            binance_client._book_tickers_cache = {"PTLONGUSDT": (12.65, 12.65), "PTSHORTUSDT": (7.35, 7.35)}
+            binance_client._book_tickers_cache_time = time.time()
+            _em_v21._last_hl_sync = time.time()
+            await _em_v21.run_loop()
+            assert abs(_pl["wick_sl"] - 11.8) < 1e-6 and abs(_ps["wick_sl"] - 8.2) < 1e-6
+
+            # Шаг 3: +3.92R (как BANKUSDT) -> SL подтягивается в +3.12R (LONG: 13.12, SHORT: 6.88), тег Trail(...) не дублируется
+            binance_client._book_tickers_cache = {"PTLONGUSDT": (13.92, 13.92), "PTSHORTUSDT": (6.08, 6.08)}
+            binance_client._book_tickers_cache_time = time.time()
+            _em_v21._last_hl_sync = time.time()
+            await _em_v21.run_loop()
+            assert abs(_pl["wick_sl"] - 13.12) < 1e-6 and abs(_ps["wick_sl"] - 6.88) < 1e-6
+            assert [n for n in _pl["partial_notes"] if n.startswith("Trail(")] == ["Trail(+3.1R)"]
+            assert [n for n in _ps["partial_notes"] if n.startswith("Trail(")] == ["Trail(+3.1R)"]
+
+            # Шаг 4: откат до +3.0R -> обе закрываются по Profit-Lock Shield около +3.12R
+            binance_client._book_tickers_cache = {"PTLONGUSDT": (13.0, 13.0), "PTSHORTUSDT": (7.0, 7.0)}
+            binance_client._book_tickers_cache_time = time.time()
+            _em_v21._last_hl_sync = time.time()
+            await _em_v21.run_loop()
+            assert "PTLONGUSDT" not in portfolio.open_positions and "PTSHORTUSDT" not in portfolio.open_positions
+            _v21_recs = {t["symbol"]: t for t in portfolio.trade_history}
+            assert "Profit-Lock Shield" in _v21_recs["PTLONGUSDT"]["reason"] and "Trail(+3.1R)" in _v21_recs["PTLONGUSDT"]["reason"]
+            assert "Profit-Lock Shield" in _v21_recs["PTSHORTUSDT"]["reason"] and "Trail(+3.1R)" in _v21_recs["PTSHORTUSDT"]["reason"]
+            assert abs(_v21_recs["PTLONGUSDT"]["exit_price"] - 13.12) < 0.08
+            assert abs(_v21_recs["PTSHORTUSDT"]["exit_price"] - 6.88) < 0.08
+        finally:
+            asyncio.sleep = _orig_sleep_v21
+    finally:
+        _sm._extra = _v21_orig_extra
+        binance_client.fetch_price = _v21_orig_px
+        _sm._is_realistic_paper_bitget = _v21_orig_bg
+        binance_client.fetch_all_book_tickers = _v21_orig_book
+        binance_client.fetch_recent_high_low = _v21_orig_hl
+        (
+            portfolio.persist_enabled,
+            portfolio.open_positions,
+            portfolio.trade_history,
+            portfolio.cash,
+            portfolio.peak_equity,
+        ) = _saved_v21_pf
+        _sm.last_signal_bar.clear(); _sm.bar_opened.clear(); _sm.calm_bar_opened.clear()
+    print("  ✓ V21 Rocket Trail (@2.5R шаг 0.8R, TP 6.0R, анти-спам, legacy) + α24-Boost (+25% / -12.5%) подтверждены!")
+
+    # Проверка V22-Turbo (BTC 1H Shock Guard <= 1.2%, DeepBrake 30%/45%, FastFail 1H Close)
+    _saved_v22_pf = (
+        portfolio.persist_enabled,
+        dict(portfolio.open_positions),
+        list(portfolio.trade_history),
+        float(portfolio.cash),
+        float(portfolio.peak_equity),
+    )
+    _v22_orig_ml = _sml_mod.sm_ml_v7.predict_proba
+    _v22_orig_extra = _sm._extra
+    _v22_orig_px = binance_client.fetch_price
+    _v22_orig_bg = _sm._is_realistic_paper_bitget
+    _v22_orig_btc_ext = config.SM_BTC_EMA_MAX_EXT
+    try:
+        # 1) BTC 1H Shock Guard (|BTC 1H| > 1.2% блокирует Don24)
+        config.SM_BTC_EMA_MAX_EXT = 99.0
+        _sml_mod.sm_ml_v7.predict_proba = lambda df_, btc_, side_, br_: 0.30
+        _df_v22_brk = _mk_brk_df(0.06, 3.0)
+        _btc_shock = _mk_brk_df(0.02, 1.5).copy()
+        _btc_shock.iloc[-1, _btc_shock.columns.get_loc("close")] = float(_btc_shock["close"].iloc[-2]) * 1.018
+        _rej_sh = {}
+        _c_sh = _sm._heavy([("SHKUSDT", _df_v22_brk)], _btc_shock, btc_tr=0.0, rej=_rej_sh, mkt_breadth=0.6, calm_active=False)
+        assert len(_c_sh) == 0 and _rej_sh.get("btc_1h_shock", 0) >= 1, f"expected btc_1h_shock block, got {_c_sh}, {_rej_sh}"
+        _btc_calm1h = _mk_brk_df(0.02, 1.5).copy()
+        _btc_calm1h.iloc[-1, _btc_calm1h.columns.get_loc("close")] = float(_btc_calm1h["close"].iloc[-2]) * 1.008
+        _rej_ok1h = {}
+        _c_ok1h = _sm._heavy([("OK1HUSDT", _df_v22_brk)], _btc_calm1h, btc_tr=0.0, rej=_rej_ok1h, mkt_breadth=0.6, calm_active=False)
+        assert len(_c_ok1h) == 1 and _rej_ok1h.get("btc_1h_shock", 0) == 0, f"expected pass <=1.2%, got {_c_ok1h}, {_rej_ok1h}"
+        assert "corr_btc" in _c_ok1h[0] and -1.0 <= _c_ok1h[0]["corr_btc"] <= 1.0, f"expected valid corr_btc, got {_c_ok1h[0]}"
+
+        # 2) DeepBrake (DD 35% -> 4.8% без α24-Boost; DD 50% -> 2.4% без α24-Boost)
+        portfolio.persist_enabled = False
+        _sm._extra = _mock_extra
+        binance_client.fetch_price = _mock_px
+        _sm._is_realistic_paper_bitget = lambda: False
+        _tkr_v22 = {"funding_rate": 0.0, "spread_pct": 0.0005}
+
+        portfolio.open_positions.clear(); portfolio.trade_history.clear()
+        portfolio.cash = 65.0; portfolio.peak_equity = 100.0
+        _sm.bar_opened.clear(); _sm.last_signal_bar.clear()
+        _sm._oi4_cache[("DB35USDT", _sm_now)] = None
+        await _sm._try_open(dict(_cand_base, sym="DB35USDT", alpha24=0.10, ml_p=0.28), 0.04, ticker_info=_tkr_v22)
+        _r35 = portfolio.open_positions["DB35USDT"]["groq_reason"]
+        assert "4.8%" in _r35 and "🪂DeepBrake" in _r35 and "⚡α24+" not in _r35, _r35
+
+        portfolio.open_positions.clear(); portfolio.trade_history.clear()
+        portfolio.cash = 50.0; portfolio.peak_equity = 100.0
+        _sm.bar_opened.clear(); _sm.last_signal_bar.clear()
+        _sm._oi4_cache[("DB50USDT", _sm_now)] = None
+        await _sm._try_open(dict(_cand_base, sym="DB50USDT", alpha24=0.10, ml_p=0.28), 0.04, ticker_info=_tkr_v22)
+        _r50 = portfolio.open_positions["DB50USDT"]["groq_reason"]
+        assert "2.4%" in _r50 and "🪂DeepBrake" in _r50 and "⚡α24+" not in _r50, _r50
+
+        # 3) FastFail 1H Close (review_fast_fail_1h)
+        portfolio.open_positions.clear(); portfolio.trade_history.clear(); portfolio.cash = 100.0
+        _ep_ff = {"profile": "SMART_MONEY_TG_1H_DON24", "tp1_r": 6.0}
+        _now_ff = time.time()
+        assert portfolio.open_position("FFLUSDT", "LONG", 10.0, 2.0, 9.0, 16.0, 17.5, "ff", leverage=10, exit_plan=dict(_ep_ff))
+        assert portfolio.open_position("FFSUSDT", "SHORT", 10.0, 2.0, 11.0, 4.0, 2.5, "ff", leverage=10, exit_plan=dict(_ep_ff))
+        assert portfolio.open_position("FFMFEUSDT", "LONG", 10.0, 2.0, 9.0, 16.0, 17.5, "ff", leverage=10, exit_plan=dict(_ep_ff))
+        assert portfolio.open_position("FFOLDUSDT", "LONG", 10.0, 2.0, 9.0, 16.0, 17.5, "ff", leverage=10, exit_plan=dict(_ep_ff))
+        assert portfolio.open_position("FFSHDUSDT", "LONG", 10.0, 2.0, 9.0, 16.0, 17.5, "ff", leverage=10, exit_plan=dict(_ep_ff))
+        assert portfolio.open_position("FFCLMUSDT", "LONG", 10.0, 2.0, 9.0, 16.0, 17.5, "ff", leverage=10, exit_plan=dict(_ep_ff), live_meta={"is_calm": True})
+        portfolio.open_positions["FFLUSDT"].update(opened_at=_now_ff - 1.5 * 3600, highest_price=10.10, lowest_price=9.40)
+        portfolio.open_positions["FFSUSDT"].update(opened_at=_now_ff - 2.0 * 3600, highest_price=10.60, lowest_price=9.90)
+        portfolio.open_positions["FFMFEUSDT"].update(opened_at=_now_ff - 1.5 * 3600, highest_price=10.35, lowest_price=9.40)
+        portfolio.open_positions["FFOLDUSDT"].update(opened_at=_now_ff - 4.0 * 3600, highest_price=10.10, lowest_price=9.40)
+        portfolio.open_positions["FFSHDUSDT"].update(opened_at=_now_ff - 1.5 * 3600, highest_price=10.10, lowest_price=9.40, breakeven_set=True)
+        portfolio.open_positions["FFCLMUSDT"].update(opened_at=_now_ff - 1.5 * 3600, highest_price=10.10, lowest_price=9.40)
+        _dfs_ff = {
+            "FFLUSDT": pd.DataFrame({"close": [9.45]}),
+            "FFSUSDT": pd.DataFrame({"close": [10.55]}),
+            "FFMFEUSDT": pd.DataFrame({"close": [9.45]}),
+            "FFOLDUSDT": pd.DataFrame({"close": [9.45]}),
+            "FFSHDUSDT": pd.DataFrame({"close": [9.45]}),
+            "FFCLMUSDT": pd.DataFrame({"close": [9.45]}),
+        }
+        _cut_cnt = await _sm.review_fast_fail_1h(_dfs_ff)
+        assert _cut_cnt == 2, f"expected 2 FastFail cuts, got {_cut_cnt}"
+        assert "FFLUSDT" not in portfolio.open_positions and "FFSUSDT" not in portfolio.open_positions
+        assert all(s in portfolio.open_positions for s in ("FFMFEUSDT", "FFOLDUSDT", "FFSHDUSDT", "FFCLMUSDT"))
+        _ff_recs = {t["symbol"]: t for t in portfolio.trade_history}
+        assert "V22 FastFail 1H" in _ff_recs["FFLUSDT"]["reason"] and "V22 FastFail 1H" in _ff_recs["FFSUSDT"]["reason"]
+
+        # 4) BTC-Corr Guard (corr_btc > 0.65 -> x0.60 риска; <= 0.65 или Calm -> без изменений)
+        portfolio.open_positions.clear(); portfolio.trade_history.clear()
+        portfolio.cash = 160.0; portfolio.peak_equity = 160.0
+        for _csym, _ccorr, _ccalm in [("CORRHIUSDT", 0.85, False), ("CORRLOUSDT", 0.40, False), ("CORRCLMUSDT", 0.90, True)]:
+            _sm.bar_opened.clear(); _sm.calm_bar_opened.clear(); _sm.last_signal_bar.clear()
+            _sm._oi4_cache[(_csym, _sm_now)] = None
+            _c_cor = dict(_cand_base, sym=_csym, corr_btc=_ccorr, is_calm=_ccalm)
+            if _ccalm:
+                _c_cor["tp1_r"] = 1.5
+            await _sm._try_open(_c_cor, 0.04, ticker_info=_tkr_v22)
+        _r_chi = portfolio.open_positions["CORRHIUSDT"]["groq_reason"]
+        _r_clo = portfolio.open_positions["CORRLOUSDT"]["groq_reason"]
+        _r_ccl = portfolio.open_positions["CORRCLMUSDT"]["groq_reason"]
+        assert "4.8%" in _r_chi and "🔗BTC-Corr(0.85→x0.60)" in _r_chi, _r_chi
+        assert "8.0%" in _r_clo and "BTC-Corr" not in _r_clo, _r_clo
+        assert "8.0%" in _r_ccl and "BTC-Corr" not in _r_ccl, _r_ccl
+    finally:
+        _sml_mod.sm_ml_v7.predict_proba = _v22_orig_ml
+        _sm._extra = _v22_orig_extra
+        binance_client.fetch_price = _v22_orig_px
+        _sm._is_realistic_paper_bitget = _v22_orig_bg
+        config.SM_BTC_EMA_MAX_EXT = _v22_orig_btc_ext
+        (
+            portfolio.persist_enabled,
+            portfolio.open_positions,
+            portfolio.trade_history,
+            portfolio.cash,
+            portfolio.peak_equity,
+        ) = _saved_v22_pf
+        _sm.last_signal_bar.clear(); _sm.bar_opened.clear(); _sm.calm_bar_opened.clear()
+    print("  ✓ V22-Turbo (BTC 1H Shock Guard <=1.2%, DeepBrake 30%/45%, FastFail 1H Close) подтверждён!")
 
     await binance_client.close()
     print("\n" + "=" * 78)

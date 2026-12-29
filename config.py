@@ -51,7 +51,7 @@ BITGET_PRODUCT_TYPE = os.getenv("BITGET_PRODUCT_TYPE", "USDT-FUTURES").strip()
 # 3. TRADING & FIXED-RISK SIZING (STRUCTURAL ROCKET HUNTER)
 # ==============================================================================
 PAPER_TRADING = os.getenv("PAPER_TRADING", "true").lower() == "true"
-INITIAL_BALANCE = float(os.getenv("INITIAL_BALANCE", "20.0"))
+INITIAL_BALANCE = float(os.getenv("INITIAL_BALANCE", "160.0"))
 PAPER_REALISTIC_EXCHANGE = os.getenv("PAPER_REALISTIC_EXCHANGE", "true").lower() == "true"
 PAPER_SLIPPAGE_PCT = float(os.getenv("PAPER_SLIPPAGE_PCT", "0.0003"))
 PAPER_MMR_PCT = float(os.getenv("PAPER_MMR_PCT", "0.005"))
@@ -430,6 +430,10 @@ SM_ANTI_CHOP_LOSS_STREAK = int(os.getenv("SM_ANTI_CHOP_LOSS_STREAK_V8", "2"))   
 SM_ANTI_CHOP_DD_PCT = float(os.getenv("SM_ANTI_CHOP_DD_PCT_V8", "0.15"))              # просадка >= 15% от пика -> Anti-Chop
 SM_ANTI_CHOP_RECOVER_WINS = int(os.getenv("SM_ANTI_CHOP_RECOVER_WINS_V18", "1"))      # V18: 1 плюс возвращает полный риск 8.0% даже при DD >= 15%
 SM_ANTI_CHOP_MIN_RISK = float(os.getenv("SM_ANTI_CHOP_MIN_RISK_V20", "0.060"))        # V20 Boost: пол 6.0% в Anti-Chop
+SM_DEEP_BRAKE_DD1 = float(os.getenv("SM_DEEP_BRAKE_DD1_V22", "0.30"))                # V22-Turbo: DD >= 30% от пика -> 0.60x риска (4.8%) + выкл α24-Boost
+SM_DEEP_BRAKE_MULT1 = float(os.getenv("SM_DEEP_BRAKE_MULT1_V22", "0.60"))
+SM_DEEP_BRAKE_DD2 = float(os.getenv("SM_DEEP_BRAKE_DD2_V22", "0.45"))                # V22-Turbo: аварийный парашют при DD >= 45% -> 0.30x риска (2.4%)
+SM_DEEP_BRAKE_MULT2 = float(os.getenv("SM_DEEP_BRAKE_MULT2_V22", "0.30"))
 SM_ML_TIERED_RISK_ENABLED = os.getenv("SM_ML_TIERED_RISK_ENABLED_V12", "false").lower() == "true"  # выкл: ровный риск 7.0% без 4-кратного перекоса
 SM_ML_TIER_LOW_MAX = float(os.getenv("SM_ML_TIER_LOW_MAX_V9", "0.25"))                 # ML 22..25% -> 4.0% (не пропускаем ракеты вроде BLESS, но страхуемся)
 SM_ML_TIER_LOW_RISK = float(os.getenv("SM_ML_TIER_LOW_RISK_V9", "0.040"))
@@ -469,6 +473,13 @@ SM_DON_MIN_CLV = float(os.getenv("SM_DON_MIN_CLV_V6", "0.55"))             # п�
 SM_MIN_ALPHA24 = float(os.getenv("SM_MIN_ALPHA24_V15", "-1.0"))           # V15: выкл (<= -0.9), чтобы не резать ранние трендовые входы с высоким ML; > -0.9 включает фильтр и сортировку α24
 SM_SORT_BY_ALPHA24 = os.getenv("SM_SORT_BY_ALPHA24_V19", "true").lower() == "true"  # V19: сортировка кандидатов (после ML>=0.22) по относительной силе α24 вместо переобученного хвоста ML
 SM_BTC_EMA_MAX_EXT = float(os.getenv("SM_BTC_EMA_MAX_EXT_V19", "0.002"))            # V19 Anti-Chase: блок 1H Don24, если side*(BTC_EMA20/EMA50-1) > +0.2% (>=9.0 выкл)
+SM_ALPHA_BOOST_PCT = float(os.getenv("SM_ALPHA_BOOST_PCT_V21", "0.25"))             # V21: +25% к риску на сильных лидерах (α24 >= +8%), -12.5% на слабых (< +2.5%); 0 = выкл
+SM_ALPHA_BOOST_HIGH = float(os.getenv("SM_ALPHA_BOOST_HIGH_V21", "0.08"))
+SM_ALPHA_BOOST_LOW = float(os.getenv("SM_ALPHA_BOOST_LOW_V21", "0.025"))
+SM_ALPHA_BOOST_MAX_RISK = float(os.getenv("SM_ALPHA_BOOST_MAX_RISK_V21", "0.130"))
+SM_BTC_MAX_1H_MOVE = float(os.getenv("SM_BTC_MAX_1H_MOVE_V22", "0.012"))            # V22-Turbo: блок 1H Don24, если |BTC 1H| > 1.2% (новостные шпильки; >=9.0 выкл)
+SM_BTC_CORR_MAX = float(os.getenv("SM_BTC_CORR_MAX_V22", "0.65"))                  # V22-Turbo: при 24h корреляции монеты с BTC > 0.65 снижаем риск на 40%
+SM_BTC_CORR_RISK_MULT = float(os.getenv("SM_BTC_CORR_RISK_MULT_V22", "0.60"))      # 0.60 = -40% риска на BTC-клонах (1.0 = выкл)
 SM_ML_V7_ENABLED = os.getenv("SM_ML_V7_ENABLED", "true").lower() == "true" # Bot #1: 3-летний Dual-XGBoost JSON на 38 признаках
 SM_ML_V7_MIN_PROB = float(os.getenv("SM_ML_V7_MIN_PROB_V9", "0.22"))          # порог входа 22% (слабая зона 22-25% идёт с половинным риском 4%)
 SM_ML_V7_MODEL_PATH = os.getenv("SM_ML_V7_MODEL_PATH_JSON", "models/sm_1h_v7_xgb.json")
@@ -508,7 +519,7 @@ SM_MIN_QV24 = float(os.getenv("SM_MIN_QV24_V20", "150000"))               # V20:
 SM_SL_ATR = float(os.getenv("SM_SL_ATR_V6", "2.5"))                        # 2.5 * ATR14 (1H)
 SM_SL_MIN = float(os.getenv("SM_SL_MIN_V6", "0.025"))                      # мин. 2.5%
 SM_SL_MAX = float(os.getenv("SM_SL_MAX_V6", "0.10"))                       # макс. 10.0%
-SM_TP1_R = float(os.getenv("SM_TP1_R_V6", "4.0"))                          # тейк-профит 4.0R (финальная цель)
+SM_TP1_R = float(os.getenv("SM_TP1_R_V21", "6.0"))                          # V21 Rocket Trail: финальный тейк-профит 6.0R (в связке с плавающим трейлом с +2.5R)
 SM_PARTIAL_TP_R = float(os.getenv("SM_PARTIAL_TP_R_V12", "2.0"))           # Гибрид TP1: фиксируем 50% позиции живыми деньгами на +2.0R
 SM_PARTIAL_TP_SHARE = float(os.getenv("SM_PARTIAL_TP_SHARE_V13", "0.0"))   # 0.0 = 100% @ 4.0R (макс. разгон на α24-лидерах; 0.50 = гибрид)
 SM_BE_TRIGGER_R = float(os.getenv("SM_BE_TRIGGER_R_V20", "1.0"))           # V20 Boost: +1.0R -> перенос стопа в чистый плюс (+0.25R)
@@ -517,6 +528,12 @@ SM_LOCK2_TRIGGER_R = float(os.getenv("SM_LOCK2_TRIGGER_R_V20", "2.0"))     # V20
 SM_LOCK2_LOCK_R = float(os.getenv("SM_LOCK2_LOCK_R_V20", "1.0"))           # V20 Boost: гарантированный минимум +1.0R для каждой ракеты!
 SM_LOCK3_TRIGGER_R = float(os.getenv("SM_LOCK3_TRIGGER_R_V20", "3.0"))     # V20 Boost: Stage-3 Profit-Lock при >= +3.0R -> замок +2.2R!
 SM_LOCK3_LOCK_R = float(os.getenv("SM_LOCK3_LOCK_R_V20", "2.2"))           # V20 Boost: не отдаём крупный плюс (+3R+) обратно к +1R
+SM_PROFIT_TRAIL_TRIGGER_R = float(os.getenv("SM_PROFIT_TRAIL_TRIGGER_R_V21", "2.5"))  # V21: с +2.5R включается плавающий трейл (пик - 0.8R)
+SM_PROFIT_TRAIL_DIST_R = float(os.getenv("SM_PROFIT_TRAIL_DIST_R_V21", "0.8"))        # V21: шаг плавающего стопа 0.8R от пика (на +3.9R стоп уже +3.1R)
+SM_FAST_FAIL_ENABLED = os.getenv("SM_FAST_FAIL_ENABLED_V22", "true").lower() == "true"  # V22-Turbo: срез фейковых пробоев строго по закрытию 1H свечи
+SM_FAST_FAIL_MAX_HOURS = float(os.getenv("SM_FAST_FAIL_MAX_HOURS_V22", "3.2"))          # первые 3 закрытых 1H свечи (3.2ч с запасом на лаг скана)
+SM_FAST_FAIL_MAX_MFE_R = float(os.getenv("SM_FAST_FAIL_MAX_MFE_R_V22", "0.25"))         # сделка не доходила до +0.25R
+SM_FAST_FAIL_CUT_R = float(os.getenv("SM_FAST_FAIL_CUT_R_V22", "-0.50"))                # закрытие 1H <= -0.50R -> закрываем на полстопа
 SM_SAFE_BUFFER_PCT = float(os.getenv("SM_SAFE_BUFFER_PCT_V6", "0.0020"))
 SM_SAFE_FRAC = float(os.getenv("SM_SAFE_FRAC_V6", "0.0"))                  # отключён
 SM_TTL_HOURS = int(os.getenv("SM_TTL_HOURS_V6", "0"))                      # 0 = TTL отключён (держим до SL или TP 4.0R)

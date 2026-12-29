@@ -513,13 +513,26 @@ class SmartMoneyLive:
         min_alpha24 = float(getattr(config, "SM_MIN_ALPHA24", 0.030))
         sort_by_alpha24 = bool(getattr(config, "SM_SORT_BY_ALPHA24", True))
         btc_ema_max_ext = float(getattr(config, "SM_BTC_EMA_MAX_EXT", 0.002))
+        btc_max_1h = float(getattr(config, "SM_BTC_MAX_1H_MOVE", 0.012))
         btc_btr = 0.0
+        btc_r1 = float("nan")
+        if use_1h and btc is not None and len(btc) >= 2:
+            _c_prev = float(btc["close"].values[-2])
+            _c_now = float(btc["close"].values[-1])
+            if _c_prev > 0 and np.isfinite(_c_prev) and np.isfinite(_c_now):
+                btc_r1 = _c_now / _c_prev - 1.0
         if use_1h and btc is not None and len(btc) >= 50:
             _bc_s = pd.Series(btc["close"].values.astype(np.float64))
             _be20 = float(_bc_s.ewm(span=20, adjust=False).mean().iloc[-1])
             _be50 = float(_bc_s.ewm(span=50, adjust=False).mean().iloc[-1])
             if np.isfinite(_be20) and np.isfinite(_be50) and _be50 > 0:
                 btc_btr = _be20 / _be50 - 1.0
+        _btc_r24_vec = None
+        _btc_r24_std = 0.0
+        if use_1h and btc is not None and len(btc) >= 25:
+            _btc_c25 = btc["close"].values[-25:].astype(np.float64)
+            _btc_r24_vec = _btc_c25[1:] / np.where(_btc_c25[:-1] > 0, _btc_c25[:-1], np.nan) - 1.0
+            _btc_r24_std = float(np.nanstd(_btc_r24_vec)) if np.isfinite(_btc_r24_vec).all() else 0.0
 
         def _td4(df_):
             qv = df_["quote_vol"].values; tb = df_["tbq"].values
@@ -537,6 +550,15 @@ class SmartMoneyLive:
                 td4_val = None
                 c_arr = df["close"].values
                 coin_r24 = float(c_arr[-1] / c_arr[-25] - 1.0) if (len(c_arr) >= 25 and c_arr[-25] > 0) else float("nan")
+                corr_btc = float("nan")
+                if use_1h and _btc_r24_vec is not None and _btc_r24_std > 1e-9 and len(c_arr) >= 25:
+                    _cc25 = c_arr[-25:].astype(np.float64)
+                    if np.all(_cc25 > 0):
+                        _cr24 = _cc25[1:] / _cc25[:-1] - 1.0
+                        if np.isfinite(_cr24).all() and float(np.std(_cr24)) > 1e-9:
+                            _cv = float(np.corrcoef(_cr24, _btc_r24_vec)[0, 1])
+                            if math.isfinite(_cv):
+                                corr_btc = round(_cv, 3)
                 for sg in sgs:
                     alpha24 = float(sg["side"]) * (coin_r24 - float(btc_tr)) if (np.isfinite(coin_r24) and np.isfinite(btc_tr)) else float("nan")
                     if use_1h and btc_ema_max_ext < 9.0 and np.isfinite(btc_btr):
@@ -544,6 +566,10 @@ class SmartMoneyLive:
                             if rej is not None:
                                 rej["btc_chase"] = rej.get("btc_chase", 0) + 1
                             continue
+                    if use_1h and btc_max_1h < 9.0 and np.isfinite(btc_r1) and abs(btc_r1) > btc_max_1h:
+                        if rej is not None:
+                            rej["btc_1h_shock"] = rej.get("btc_1h_shock", 0) + 1
+                        continue
                     if use_1h and min_alpha24 > -0.9:
                         if (not np.isfinite(alpha24)) or alpha24 < min_alpha24:
                             if rej is not None:
@@ -551,6 +577,8 @@ class SmartMoneyLive:
                             continue
                     if np.isfinite(alpha24):
                         sg["alpha24"] = round(alpha24, 5)
+                    if np.isfinite(corr_btc):
+                        sg["corr_btc"] = corr_btc
                     if ml_on:
                         p = sm_ml_v7.predict_proba(df, btc, sg["side"], mkt_breadth)
                         if p is not None:
@@ -703,6 +731,8 @@ class SmartMoneyLive:
         self._last_mkt_breadth = mkt_breadth
         self._last_mkt_er24 = mkt_er24
 
+        # V22 FastFail 1H Close: режем ложные пробои до полного стопа строго на закрытии часовой свечи
+        await self.review_fast_fail_1h(dfs_map)
         # Bot #2 (Exit-ML v7): сопровождает открытые позиции до открытия новых кандидатов (высвобождая слоты)
         self._last_exit_ml_review = time.time()
         self._last_radar_refresh = self._last_exit_ml_review
@@ -765,7 +795,19 @@ class SmartMoneyLive:
             and (not portfolio.get_anti_chop_state()["active"])
         )
         _tr_hdr = f" | 🔥 TREND-{int(getattr(config, 'SM_TREND_MAX_SLOTS', 15))} ON" if _tr_on else ""
-        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7{_a24_hdr} {_tp_tag} (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{_ac_hdr}{calm_tag}{_tr_hdr}"
+        _pt_tr = float(getattr(config, "SM_PROFIT_TRAIL_TRIGGER_R", 99.0))
+        _pt_ds = float(getattr(config, "SM_PROFIT_TRAIL_DIST_R", 0.8))
+        _pt_hdr = f" Trail@{_pt_tr:.1f}R(-{_pt_ds:.1f}R)" if 0 < _pt_tr < 90.0 else ""
+        _v22_hdr = ""
+        if bool(getattr(config, "SM_FAST_FAIL_ENABLED", True)):
+            _v22_hdr += " FF1H"
+        _db1_h = float(getattr(config, "SM_DEEP_BRAKE_DD1", 0.0) or 0.0)
+        _db2_h = float(getattr(config, "SM_DEEP_BRAKE_DD2", 0.0) or 0.0)
+        if _db1_h > 0.0:
+            _v22_hdr += f" DeepBrk {_db1_h*100:.0f}/{_db2_h*100:.0f}" if _db2_h > 0.0 else f" DeepBrk {_db1_h*100:.0f}"
+        if 0.1 <= float(getattr(config, "SM_BTC_CORR_RISK_MULT", 0.60)) < 1.0:
+            _v22_hdr += f" Corr≤{float(getattr(config, 'SM_BTC_CORR_MAX', 0.65)):.2f}"
+        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7{_a24_hdr} {_tp_tag}{_pt_hdr}{_v22_hdr} (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{_ac_hdr}{calm_tag}{_tr_hdr}"
         portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + len(syms_all)
         portfolio.funnel_stats["gate_failed"] = portfolio.funnel_stats.get("gate_failed", 0) + max(0, len(syms_all) - hg_cnt)
         portfolio.funnel_stats["hard_gates"] = portfolio.funnel_stats.get("hard_gates", 0) + hg_cnt
@@ -1012,6 +1054,53 @@ class SmartMoneyLive:
                 tp_tag = f"{r1:.1f}R"
             ml_rk = compute_smart_ml_risk(None if is_calm else c.get("ml_p"), ac)
             risk_pct_eff = float(ml_rk["risk_pct"]) * (float(c.get("risk_mult", 1.0)) if is_calm else 1.0)
+            deep_brake_active = False
+            deep_brake_tag = ""
+            if not is_calm:
+                _dd_pct = float(ac.get("dd_pct", 0.0) or 0.0)
+                _db_dd2 = float(getattr(config, "SM_DEEP_BRAKE_DD2", 0.45) or 0.0)
+                _db_m2 = float(getattr(config, "SM_DEEP_BRAKE_MULT2", 0.30) or 0.30)
+                _db_dd1 = float(getattr(config, "SM_DEEP_BRAKE_DD1", 0.30) or 0.0)
+                _db_m1 = float(getattr(config, "SM_DEEP_BRAKE_MULT1", 0.60) or 0.60)
+                _base_rk = float(ml_rk.get("tier_base_risk", config.SM_RISK_PCT))
+                if _db_dd2 > 0.0 and _dd_pct >= _db_dd2:
+                    risk_pct_eff = round(max(0.01, _base_rk * _db_m2), 6)
+                    deep_brake_active = True
+                    deep_brake_tag = f" 🪂DeepBrake(DD {_dd_pct * 100:.0f}%→x{_db_m2:.2f})"
+                elif _db_dd1 > 0.0 and _dd_pct >= _db_dd1:
+                    risk_pct_eff = round(max(0.01, _base_rk * _db_m1), 6)
+                    deep_brake_active = True
+                    deep_brake_tag = f" 🪂DeepBrake(DD {_dd_pct * 100:.0f}%→x{_db_m1:.2f})"
+            a24_boost_tag = ""
+            _ab_pct = float(getattr(config, "SM_ALPHA_BOOST_PCT", 0.0) or 0.0)
+            _c_a24 = c.get("alpha24")
+            if (not is_calm) and (not deep_brake_active) and _ab_pct > 0.0 and _c_a24 is not None:
+                try:
+                    _a24_v = float(_c_a24)
+                    if math.isfinite(_a24_v):
+                        _ab_hi = float(getattr(config, "SM_ALPHA_BOOST_HIGH", 0.08))
+                        _ab_lo = float(getattr(config, "SM_ALPHA_BOOST_LOW", 0.025))
+                        _ab_cap = float(getattr(config, "SM_ALPHA_BOOST_MAX_RISK", 0.130))
+                        if _a24_v >= _ab_hi:
+                            risk_pct_eff = round(min(risk_pct_eff * (1.0 + _ab_pct), _ab_cap), 6)
+                            a24_boost_tag = f" ⚡α24+{int(round(_ab_pct * 100))}%"
+                        elif _a24_v < _ab_lo:
+                            risk_pct_eff = round(max(0.01, risk_pct_eff * (1.0 - _ab_pct * 0.5)), 6)
+                            a24_boost_tag = f" α24-{int(round(_ab_pct * 50))}%"
+                except (TypeError, ValueError):
+                    pass
+            corr_tag = ""
+            _c_corr = c.get("corr_btc")
+            _corr_max = float(getattr(config, "SM_BTC_CORR_MAX", 0.65))
+            _corr_mult = float(getattr(config, "SM_BTC_CORR_RISK_MULT", 0.60))
+            if (not is_calm) and _c_corr is not None and 0.1 <= _corr_mult < 1.0:
+                try:
+                    _corr_v = float(_c_corr)
+                    if math.isfinite(_corr_v) and _corr_v > _corr_max:
+                        risk_pct_eff = round(max(0.01, risk_pct_eff * _corr_mult), 6)
+                        corr_tag = f" 🔗BTC-Corr({_corr_v:.2f}→x{_corr_mult:.2f})"
+                except (TypeError, ValueError):
+                    pass
             oi_boost_tag = ""
             if (not is_calm) and oi4_chg is not None and math.isfinite(oi4_chg):
                 oi_b_min = float(getattr(config, "SM_OI_BOOST_MIN_CHG", 0.030))
@@ -1055,6 +1144,8 @@ class SmartMoneyLive:
                 safe_r = be_trig if 0 < be_trig < 90.0 else 99.0
                 l2_trig = float(c.get("lock2_trigger_r", getattr(config, "SM_LOCK2_TRIGGER_R", 2.0))) if is_calm else float(getattr(config, "SM_LOCK2_TRIGGER_R", 2.0))
                 l3_trig = 99.0 if is_calm else float(getattr(config, "SM_LOCK3_TRIGGER_R", 3.0))
+                pt_trig = 99.0 if is_calm else float(getattr(config, "SM_PROFIT_TRAIL_TRIGGER_R", 2.5))
+                pt_dist = float(getattr(config, "SM_PROFIT_TRAIL_DIST_R", 0.8))
                 use_exit_ml = bool(c.get("use_exit_ml", True)) if is_calm else True
                 don_n = int(getattr(config, "SM_DON_N", 48))
                 setup_tag = c.get("setup", f"1H_DON{don_n}")
@@ -1070,6 +1161,8 @@ class SmartMoneyLive:
                     "lock2_lock_r": float(getattr(config, "SM_LOCK2_LOCK_R", 1.0)),
                     "lock3_trigger_r": l3_trig,
                     "lock3_lock_r": float(getattr(config, "SM_LOCK3_LOCK_R", 2.2)),
+                    "profit_trail_trigger_r": pt_trig,
+                    "profit_trail_dist_r": pt_dist,
                     "exit_ml_enabled": use_exit_ml,
                     "ttl_hours": ttl_h,
                     "stag_min": config.SM_STAG_MINUTES, "stag_mfe_r": config.SM_STAG_MFE_R,
@@ -1148,7 +1241,7 @@ class SmartMoneyLive:
                     trend_tag = f" | 🔥TREND-{eff_max_slots}" if is_trend_boost else ""
                     ok = portfolio.open_position(
                         symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
-                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f}{a24_tag} | SL {sl_pct*100:.2f}% | TP {tp_tag}{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%{ac_tag}){oi_boost_tag}{trend_tag}"
+                        groq_reason=f"{hdr_tag}{ml_tag} | RVOL {rvol_val:.1f}x | CLV {clv_val:.2f}{a24_tag} | SL {sl_pct*100:.2f}% | TP {tp_tag}{be_tag}{sim_note} (риск {risk_pct_eff*100:.1f}%{ac_tag}{deep_brake_tag}{a24_boost_tag}{corr_tag}){oi_boost_tag}{trend_tag}"
                                     + (f" | ИИ p={c['ai_p']:.2f}: {c.get('ai_why', '')}" if c.get("ai_p") is not None else ""),
                         leverage=lev_used, atr_pct=c["atr"],
                         risk_usd=round(margin * lev_used * sl_pct, 3), exit_plan=plan, live_meta=live_meta)
@@ -1294,6 +1387,61 @@ class SmartMoneyLive:
                                 age_min=int(it["age_min"]), r_now=round(it["r"], 2), mfe_r=round(it["mfe"], 2), mae_r=round(it["mae"], 2),
                                 stop_r=round(it["stop_r"], 2), safe=int(it["safe"]), ai_p=round(r["p"], 2), ai_action=r["a"], ai_why=r["w"], closed=did))
         print(f"🤖 [SM-EXIT] ИИ пересмотрел {len(items)} позиций, закрыто досрочно {closed_n} (порог p<={config.GEMINI_EXIT_MAX_P})", flush=True)
+
+    async def review_fast_fail_1h(self, dfs_map: Optional[Dict[str, Optional[pd.DataFrame]]] = None) -> int:
+        """V22-Turbo FastFail: режет ложные пробои строго на закрытии 1H свечи (<=3.2ч, MFE < 0.25R, close <= -0.50R)."""
+        if BAR != 3600 or not getattr(config, "SM_FAST_FAIL_ENABLED", True) or not portfolio.open_positions:
+            return 0
+        max_h = float(getattr(config, "SM_FAST_FAIL_MAX_HOURS", 3.2))
+        max_mfe_r = float(getattr(config, "SM_FAST_FAIL_MAX_MFE_R", 0.25))
+        cut_r = float(getattr(config, "SM_FAST_FAIL_CUT_R", -0.50))
+        now = time.time()
+        cut_n = 0
+        for sym, pos in list(portfolio.open_positions.items()):
+            if pos.get("is_calm") or pos.get("breakeven_set") or pos.get("lock2_set") or pos.get("tp1_hit"):
+                continue
+            ep = pos.get("exit_plan") or {}
+            if not str(ep.get("profile", "")).startswith("SMART_MONEY_TG"):
+                continue
+            age_h = (now - float(pos.get("opened_at", now))) / 3600.0
+            if not (0.5 <= age_h <= max_h):
+                continue
+            pos_id = pos.get("id")
+            df = (dfs_map or {}).get(sym)
+            if df is None or len(df) < 1:
+                df = await self._klines_fast(sym)
+            if df is None or len(df) < 1:
+                continue
+            cur_pos = portfolio.open_positions.get(sym)
+            if cur_pos is None or cur_pos.get("id") != pos_id:
+                continue
+            entry = float(cur_pos["entry_price"])
+            close_1h = float(df["close"].values[-1])
+            sg = 1 if cur_pos.get("side", "LONG") == "LONG" else -1
+            risk_dist = max(
+                float(cur_pos.get("risk_dist") or abs(entry - float(cur_pos.get("original_sl", cur_pos["wick_sl"])))),
+                entry * 0.005,
+            )
+            hi = max(float(cur_pos.get("highest_price", entry) or entry), close_1h)
+            lo = min(float(cur_pos.get("lowest_price", entry) or entry), close_1h)
+            mfe_r = max(0.0, (hi - entry) / risk_dist) if sg > 0 else max(0.0, (entry - lo) / risk_dist)
+            r_close = sg * (close_1h - entry) / risk_dist
+            if mfe_r < max_mfe_r and r_close <= cut_r:
+                ok_cut = await live_executor.close_portfolio_position(
+                    portfolio,
+                    sym,
+                    close_1h,
+                    reason=f"⚡ V22 FastFail 1H ({r_close:+.2f}R за {age_h:.1f}ч, MFE {mfe_r:.2f}R)",
+                    partial_pct=1.0,
+                )
+                if ok_cut:
+                    cut_n += 1
+                    print(
+                        f"⚡ [V22 FAST-FAIL 1H] {sym} {cur_pos.get('side')}: close {close_1h} "
+                        f"({r_close:+.2f}R <= {cut_r:+.2f}R, MFE {mfe_r:.2f}R < {max_mfe_r:.2f}R, age {age_h:.1f}ч) -> режем фейкаут!",
+                        flush=True,
+                    )
+        return cut_n
 
     async def review_exits_ml_v7(self, btc: Optional[pd.DataFrame], mkt_breadth: float = 0.5):
         """Bot #2 (Exit-ML v7): каждые 5 мин оценивает открытые сделки — режет убытки, фиксит развороты на пике (Peak-Reg v3) и тянет ракеты до 7R."""

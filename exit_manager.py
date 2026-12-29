@@ -356,6 +356,30 @@ class ExitManager:
                                 portfolio.save()
                                 print(f"🔒 [PROFIT LOCK 3R] {sym}: MFE {mfe_r:.2f}R ≥ {l3_trig:.1f}R | Замок SL → +{l3_lock:.1f}R ({pos['wick_sl']})!", flush=True)
 
+                        # V21 Rocket Profit-Trail Ratchet LONG (по умолчанию >= 2.5R -> плавающий SL = MFE - 0.8R)
+                        if is_tg_profile and not pos["tp1_hit"]:
+                            pt_default_trig = 99.0 if pos.get("is_calm") else float(getattr(config, "SM_PROFIT_TRAIL_TRIGGER_R", 2.5))
+                            pt_trig = float(ep.get("profit_trail_trigger_r", pt_default_trig))
+                            pt_dist = float(ep.get("profit_trail_dist_r", getattr(config, "SM_PROFIT_TRAIL_DIST_R", 0.8)))
+                            if 0 < pt_trig < 90.0 and pt_dist > 0.0 and mfe_r >= pt_trig:
+                                _safe_floor_r = float(ep.get("safe_lock_r", getattr(config, "SM_SAFE_LOCK_R", 0.25)))
+                                pt_lock_r = max(_safe_floor_r, mfe_r - pt_dist)
+                                pt_price = config.round_price(entry + pt_lock_r * risk_dist)
+                                improv = pt_price - pos["wick_sl"]
+                                if (not pos.get("profit_trail_set") and improv > 0.0) or (pos.get("profit_trail_set") and improv >= 0.10 * risk_dist):
+                                    pos["wick_sl"] = pt_price
+                                    pos["breakeven_set"] = True
+                                    pos["lock2_set"] = True
+                                    pos["profit_trail_set"] = True
+                                    pos["profit_trail_lock_r"] = round(pt_lock_r, 2)
+                                    _notes = pos.setdefault("partial_notes", [])
+                                    _pt_note = f"Trail(+{pt_lock_r:.1f}R)"
+                                    _notes[:] = [n for n in _notes if not str(n).startswith("Trail(")]
+                                    _notes.append(_pt_note)
+                                    await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                    portfolio.save()
+                                    print(f"🚀 [ROCKET TRAIL] {sym}: MFE {mfe_r:.2f}R ≥ {pt_trig:.1f}R | Плавающий SL → +{pt_lock_r:.2f}R ({pos['wick_sl']})!", flush=True)
+
                         # Stage 1 (TP1 / Lock1): перенос SL в плюс и/или частичный тейк (учитывает пик highest, чтобы не пропустить быстрый сквиз)
                         hit_tp1_l = (cur_price >= tp1) or (highest >= tp1)
                         if not pos["tp1_hit"] and hit_tp1_l:
@@ -640,6 +664,30 @@ class ExitManager:
                                 await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
                                 portfolio.save()
                                 print(f"🔒 [PROFIT LOCK 3R] {sym}: MFE {mfe_r:.2f}R ≥ {l3_trig:.1f}R | Замок SL → +{l3_lock:.1f}R ({pos['wick_sl']})!", flush=True)
+
+                        # V21 Rocket Profit-Trail Ratchet SHORT (по умолчанию >= 2.5R -> плавающий SL = MFE - 0.8R)
+                        if is_tg_profile and not pos["tp1_hit"]:
+                            pt_default_trig = 99.0 if pos.get("is_calm") else float(getattr(config, "SM_PROFIT_TRAIL_TRIGGER_R", 2.5))
+                            pt_trig = float(ep.get("profit_trail_trigger_r", pt_default_trig))
+                            pt_dist = float(ep.get("profit_trail_dist_r", getattr(config, "SM_PROFIT_TRAIL_DIST_R", 0.8)))
+                            if 0 < pt_trig < 90.0 and pt_dist > 0.0 and mfe_r >= pt_trig:
+                                _safe_floor_r = float(ep.get("safe_lock_r", getattr(config, "SM_SAFE_LOCK_R", 0.25)))
+                                pt_lock_r = max(_safe_floor_r, mfe_r - pt_dist)
+                                pt_price = config.round_price(entry - pt_lock_r * risk_dist)
+                                improv = pos["wick_sl"] - pt_price
+                                if (not pos.get("profit_trail_set") and improv > 0.0) or (pos.get("profit_trail_set") and improv >= 0.10 * risk_dist):
+                                    pos["wick_sl"] = pt_price
+                                    pos["breakeven_set"] = True
+                                    pos["lock2_set"] = True
+                                    pos["profit_trail_set"] = True
+                                    pos["profit_trail_lock_r"] = round(pt_lock_r, 2)
+                                    _notes = pos.setdefault("partial_notes", [])
+                                    _pt_note = f"Trail(+{pt_lock_r:.1f}R)"
+                                    _notes[:] = [n for n in _notes if not str(n).startswith("Trail(")]
+                                    _notes.append(_pt_note)
+                                    await live_executor.sync_sl_if_live(pos, sym, new_sl=pos["wick_sl"])
+                                    portfolio.save()
+                                    print(f"🚀 [ROCKET TRAIL] {sym}: MFE {mfe_r:.2f}R ≥ {pt_trig:.1f}R | Плавающий SL → +{pt_lock_r:.2f}R ({pos['wick_sl']})!", flush=True)
 
                         # Stage 1 (TP1 / Lock1): перенос SL в плюс и/или частичный тейк (учитывает пик шорта lowest, чтобы не пропустить быстрый пролив)
                         hit_tp1_s = (cur_price <= tp1) or (lowest <= tp1)
