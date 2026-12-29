@@ -51,7 +51,7 @@ BITGET_PRODUCT_TYPE = os.getenv("BITGET_PRODUCT_TYPE", "USDT-FUTURES").strip()
 # 3. TRADING & FIXED-RISK SIZING (STRUCTURAL ROCKET HUNTER)
 # ==============================================================================
 PAPER_TRADING = os.getenv("PAPER_TRADING", "true").lower() == "true"
-INITIAL_BALANCE = float(os.getenv("INITIAL_BALANCE", "160.0"))
+INITIAL_BALANCE = float(os.getenv("INITIAL_BALANCE_V22", "160.0"))
 PAPER_REALISTIC_EXCHANGE = os.getenv("PAPER_REALISTIC_EXCHANGE", "true").lower() == "true"
 PAPER_SLIPPAGE_PCT = float(os.getenv("PAPER_SLIPPAGE_PCT", "0.0003"))
 PAPER_MMR_PCT = float(os.getenv("PAPER_MMR_PCT", "0.005"))

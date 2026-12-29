@@ -33,8 +33,8 @@ services:
         sync: false
       - key: PAPER_TRADING
         value: "true"
-      - key: INITIAL_BALANCE
-        value: "20.0"
+      - key: INITIAL_BALANCE_V22
+        value: "160.0"
       - key: PAPER_REALISTIC_EXCHANGE
         value: "true"
       - key: USE_TESTNET
@@ -44,7 +44,7 @@ services:
       - key: LIVE_MARGIN_TYPE
         value: "CROSSED"
       - key: LIVE_ALLOCATED_CAPITAL_USDT
-        value: "20.0"
+        value: "160.0"
       - key: LIVE_MAX_DAILY_LOSS_PCT
         value: "0.30"
       - key: SIZING_MODE

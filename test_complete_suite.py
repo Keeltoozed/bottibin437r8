@@ -66,7 +66,7 @@ async def run_suite():
     assert "adx14" in sol_analysis and "ema200" in sol_analysis and "has_fvg_bull" in sol_analysis and "ema63" in sol_analysis
     assert "high_12h" in sol_analysis and "anti_wall_long_ok" in sol_analysis and "min_recent_5m_qvol" in sol_analysis
     assert config.ALT_FUTURES_MIN_AVG_5M_VOL >= 2500.0 and config.ENABLE_12H_WALL_GUARD is True
-    assert config.INITIAL_BALANCE == 100.0 and config.LEVERAGE == 50 and config.MAX_CONCURRENT_POSITIONS == 15 and config.MAX_SAME_SIDE_POSITIONS == 15 and config.TTL_HOURS == 24
+    assert config.INITIAL_BALANCE == 160.0 and config.LEVERAGE == 50 and config.MAX_CONCURRENT_POSITIONS == 15 and config.MAX_SAME_SIDE_POSITIONS == 15 and config.TTL_HOURS == 24
     assert binance_client.last_full_market_count >= 250, f"Полный скринер должен покрывать >= 250 пар, получено {binance_client.last_full_market_count}"
     print(f"  ✓ Скринер охватил {binance_client.last_full_market_count} пар рынка → топ-{len(tickers)} в разборе; SOLUSDT корректен (CLV={sol_analysis['close_strength_long']}, ADX={sol_analysis['adx14']}, 50x/15slots)")
 
