@@ -35,6 +35,10 @@ services:
         value: "true"
       - key: INITIAL_BALANCE_V22
         value: "160.0"
+      - key: SM_V23_SHADOW_ENABLED_V23
+        value: "true"
+      - key: SM_ANTI_CHOP_WIN_MIN_R_V23
+        value: "0.50"
       - key: PAPER_REALISTIC_EXCHANGE
         value: "true"
       - key: USE_TESTNET

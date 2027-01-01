@@ -8,6 +8,7 @@ from datetime import datetime, timezone, timedelta
 import requests
 from typing import Dict, List, Any, Optional, Tuple
 import config
+import v23_meta
 from obsidian_vault import obsidian_vault
 
 try:
@@ -176,19 +177,45 @@ def compute_daily_pnl_stats(
     }
 
 
+def _is_real_recovery_win(tr: Dict[str, Any], min_r: float) -> bool:
+    """True только для полноценного плюса (>= min_r * risk_usd); копеечный БУ+ не сбрасывает Anti-Chop."""
+    try:
+        pnl = float(tr.get("realized_pnl", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(pnl) or pnl <= 0.0:
+        return False
+    raw_risk = tr.get("risk_usd")
+    if raw_risk is not None:
+        try:
+            rv = float(raw_risk)
+            if math.isfinite(rv) and rv > 0.0:
+                return pnl >= min_r * rv
+        except (TypeError, ValueError):
+            pass
+    reason = str(tr.get("reason") or "")
+    if "Shield(БУ+)" in reason and not any(k in reason for k in ("Lock2", "Lock3", "Trail(", "TP1", "TP2")):
+        return False
+    return True
+
+
 def compute_anti_chop_state(
     trade_history: List[Dict[str, Any]],
     equity: float,
     peak_equity: float,
+    base_risk_override: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Двусторонний адаптивный риск Anti-Chop (7.0% ⇄ 5.25%, пол 5.0%) без зависимости от рестартов."""
-    base_risk = float(getattr(config, "SM_RISK_PCT", 0.070))
+    """Двусторонний адаптивный риск Anti-Chop без зависимости от рестартов (V23: игнорирует копеечный БУ+)."""
+    base_risk = float(base_risk_override) if base_risk_override is not None else float(getattr(config, "SM_RISK_PCT", 0.070))
     enabled = bool(getattr(config, "SM_ANTI_CHOP_ENABLED", True))
     mult = float(getattr(config, "SM_ANTI_CHOP_RISK_MULT", 0.75))
     ac_floor = float(getattr(config, "SM_ANTI_CHOP_MIN_RISK", 0.050))
+    if base_risk_override is not None:
+        ac_floor = min(ac_floor, round(base_risk * mult, 6))
     loss_thr = max(1, int(getattr(config, "SM_ANTI_CHOP_LOSS_STREAK", 2)))
     dd_thr = float(getattr(config, "SM_ANTI_CHOP_DD_PCT", 0.15))
     recover_wins = max(1, int(getattr(config, "SM_ANTI_CHOP_RECOVER_WINS", 2)))
+    win_min_r = float(getattr(config, "SM_ANTI_CHOP_WIN_MIN_R", 0.50))
 
     consec_losses = 0
     consec_wins = 0
@@ -201,6 +228,9 @@ def compute_anti_chop_state(
         except (TypeError, ValueError):
             continue
         if not math.isfinite(pnl) or pnl == 0.0:
+            continue
+        # Копеечный выход по БУ+ (< min_r * R) не засчитываем за победу и не рвём серию стопов
+        if pnl > 0.0 and not _is_real_recovery_win(tr, win_min_r):
             continue
         if streak_dir == 0:
             streak_dir = 1 if pnl > 0.0 else -1
@@ -330,10 +360,15 @@ class PortfolioTracker:
         self.is_paused = False
         self.current_leverage = getattr(config, "LEVERAGE", 12)
         self.peak_equity = float(self.initial_balance)
+        self.v23_meta: Dict[str, Any] = v23_meta.default_v23_state(self.initial_balance)
         self.last_universe_count: int = 0
         self.btc_regime_str = "🟡 Анализ рынка BTC..."
         self.last_scan_str = "Ожидание..."
         self.load()
+
+    def reset_v23_meta(self, cap: float):
+        """Сбрасывает карманы и теневые трекеры V23 к стартовому балансу."""
+        self.v23_meta = v23_meta.default_v23_state(cap)
 
     def export_state_dict(self) -> Dict[str, Any]:
         """Собирает полное состояние портфеля в словарь для сохранения или скачивания бэкапа."""
@@ -353,6 +388,7 @@ class PortfolioTracker:
             "pause_until": self.pause_until,
             "is_paused": self.is_paused,
             "peak_equity": getattr(self, "peak_equity", self.cash),
+            "v23_meta": getattr(self, "v23_meta", v23_meta.default_v23_state(self.initial_balance)),
             "last_updated": time.time(),
         }
 
@@ -385,6 +421,8 @@ class PortfolioTracker:
             self.pause_until = float(state.get("pause_until", 0.0) or 0.0)
             self.is_paused = bool(state.get("is_paused", False))
             self.peak_equity = float(state.get("peak_equity", self.cash) or self.cash)
+            locked_m = sum(float(p.get("margin_usdt", 0.0) or 0.0) for p in self.open_positions.values())
+            self.v23_meta = v23_meta.ensure_v23_state(state.get("v23_meta"), self.cash + locked_m)
             self.save()
             return True, f"Восстановлено {len(self.open_positions)} открытых сделок, кэш ${self.cash:.2f}"
         except Exception as e:
@@ -425,6 +463,10 @@ class PortfolioTracker:
                     self.initial_balance = float(config.INITIAL_BALANCE)
                     self.cash = float(config.INITIAL_BALANCE)
                     self.peak_equity = float(config.INITIAL_BALANCE)
+                    self.v23_meta = v23_meta.default_v23_state(self.initial_balance)
+                else:
+                    locked_m = sum(float(p.get("margin_usdt", 0.0) or 0.0) for p in self.open_positions.values())
+                    self.v23_meta = v23_meta.ensure_v23_state(state.get("v23_meta"), self.cash + locked_m)
                 if not getattr(config, "ENABLE_CIRCUIT_BREAKER", False):
                     self.pause_until = 0.0
                     self.is_paused = False
@@ -761,9 +803,13 @@ class PortfolioTracker:
             "duration_sec": int(time.time() - pos["opened_at"]),
             "live_mode": bool(pos.get("live_mode", False)),
             "is_calm": bool(pos.get("is_calm", False)),
+            "risk_usd": round(float(pos.get("risk_usd", 0.0) or 0.0), 3),
+            "engine_tag": str(pos.get("engine_tag") or ("calm" if pos.get("is_calm") else "v22")),
         }
         self.trade_history.append(trade_record)
         del self.open_positions[symbol]
+        if hasattr(self, "v23_meta") and isinstance(self.v23_meta, dict) and trade_record["engine_tag"] in v23_meta.ENGINES:
+            v23_meta.credit_sleeve_pnl(self.v23_meta, trade_record["engine_tag"], total_realized)
 
         # Умная защита от тильта и серийных убытков:
         # Околонулевой/TTL выход не считается за аварийный стоп-лосс,
@@ -959,14 +1005,30 @@ class PortfolioTracker:
             fallback_utc_offset=fallback_utc_offset,
         )
 
-    def get_anti_chop_state(self, calm_only: bool = False) -> Dict[str, Any]:
-        """Рассчитывает текущее состояние двустороннего Anti-Chop риска (8.0% ⇄ 4.0%)."""
+    def get_anti_chop_state(self, calm_only: bool = False, engine_tag: Optional[str] = None) -> Dict[str, Any]:
+        """Рассчитывает текущее состояние двустороннего Anti-Chop риска без зависимости от рестартов."""
         summary = self.get_portfolio_summary()
         eq = float(summary.get("equity", self.cash))
         realized_eq = float(summary.get("realized_equity", eq))
         peak = max(float(getattr(self, "peak_equity", realized_eq) or realized_eq), realized_eq)
-        hist = [t for t in self.trade_history if isinstance(t, dict) and t.get("is_calm")] if calm_only else self.trade_history
-        return compute_anti_chop_state(hist, eq, peak)
+        base_override: Optional[float] = None
+        if calm_only:
+            hist = [t for t in self.trade_history if isinstance(t, dict) and t.get("is_calm")]
+        elif engine_tag and bool(getattr(config, "SM_V23_SHADOW_ENABLED", True)) and engine_tag in v23_meta.ENGINES:
+            hist = [
+                t for t in self.trade_history
+                if isinstance(t, dict) and str(t.get("engine_tag") or ("calm" if t.get("is_calm") else "v22")) == engine_tag
+            ]
+            v23_st = v23_meta.ensure_v23_state(getattr(self, "v23_meta", None), realized_eq)
+            eq = float(v23_st["sleeve_equity"].get(engine_tag, realized_eq) or realized_eq)
+            peak = max(float(v23_st["sleeve_peak"].get(engine_tag, eq) or eq), eq)
+            if engine_tag == "ema200":
+                base_override = float(getattr(config, "SM_V23_EMA200_RISK_PCT", 0.050))
+            elif engine_tag == "swing1d":
+                base_override = float(getattr(config, "SM_V23_1D_RISK_PCT", 0.060))
+        else:
+            hist = self.trade_history
+        return compute_anti_chop_state(hist, eq, peak, base_risk_override=base_override)
 
     def get_portfolio_summary(self) -> Dict[str, Any]:
         """Возвращает агрегированную сводку (с честным учетом залоговой маржи в Equity!)."""

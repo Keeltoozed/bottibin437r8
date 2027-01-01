@@ -25,6 +25,7 @@ from sm_ml_v7 import sm_ml_v7
 from sm_exit_ml_v7 import sm_exit_ml_v7
 from sm_calm_ml import sm_calm_ml
 import sm_calm_day
+import v23_meta
 
 BAR = 3600 if getattr(config, "SM_TIMEFRAME", "1h") == "1h" else 900
 MIN_BARS = 210 if BAR == 3600 else 900
@@ -89,6 +90,8 @@ class SmartMoneyLive:
         self.last_bar = 0
         self.last_signal_bar: Dict[str, int] = {}
         self.bar_opened: Dict[tuple, int] = {}  # (bar_ts, side_i) -> открыто на этой свече
+        self.ema200_bar_opened: Dict[tuple, int] = {}  # V23: (bar_ts, side_i) -> открытий EMA200 Safe
+        self.swing1d_bar_opened: Dict[tuple, int] = {}  # V23: (bar_ts, side_i) -> открытий 1D Don14
         self.calm_bar_opened: Dict[tuple, int] = {}  # (bar_ts, side_i) -> calm-открытий на свече
         self.paused_dd = False
         self.stats = {"scans": 0, "signals": 0, "opened": 0, "errors": 0}
@@ -301,6 +304,33 @@ class SmartMoneyLive:
                 if df is not None and len(df) >= MIN_BARS:
                     return df
         return await self._klines(sym)
+
+    async def _fetch_1d_klines(self, sym: str, limit: int = 30) -> Optional[pd.DataFrame]:
+        """Загружает закрытые дневные (1D) свечи для V23 движка 1D Don14 Swing."""
+        async with self._get_sem():
+            try:
+                raw = await binance_client._request_with_fallback(
+                    "klines", params={"symbol": sym, "interval": "1d", "limit": limit}
+                )
+                if not raw:
+                    return None
+                arr = _to_arr(raw)
+                if len(arr) == 0:
+                    return None
+                closed = arr[(arr[:, 0] + 86400 * 1000 - 1) < time.time() * 1000]
+                if len(closed) < 18:
+                    return None
+                return pd.DataFrame({
+                    "time_s": (closed[:, 0] // 1000).astype(np.int64),
+                    "open": closed[:, 1],
+                    "high": closed[:, 2],
+                    "low": closed[:, 3],
+                    "close": closed[:, 4],
+                    "volume": closed[:, 5],
+                    "quote_vol": closed[:, 6],
+                })
+            except Exception:
+                return None
 
     async def _extra(self, sym: str) -> Dict[str, float]:
         """funding и OI — только для лога/накопления данных (в решении не участвуют)."""
@@ -516,6 +546,7 @@ class SmartMoneyLive:
         btc_max_1h = float(getattr(config, "SM_BTC_MAX_1H_MOVE", 0.012))
         btc_btr = 0.0
         btc_r1 = float("nan")
+        btc_bull = True
         if use_1h and btc is not None and len(btc) >= 2:
             _c_prev = float(btc["close"].values[-2])
             _c_now = float(btc["close"].values[-1])
@@ -527,6 +558,11 @@ class SmartMoneyLive:
             _be50 = float(_bc_s.ewm(span=50, adjust=False).mean().iloc[-1])
             if np.isfinite(_be20) and np.isfinite(_be50) and _be50 > 0:
                 btc_btr = _be20 / _be50 - 1.0
+                btc_bull = bool(_be20 >= _be50)
+            if len(btc) >= 200:
+                _be200 = float(_bc_s.ewm(span=200, adjust=False).mean().iloc[-1])
+                if np.isfinite(_be200) and _be200 > 0:
+                    btc_bull = bool(float(_bc_s.iloc[-1]) > _be200)
         _btc_r24_vec = None
         _btc_r24_std = 0.0
         if use_1h and btc is not None and len(btc) >= 25:
@@ -579,6 +615,8 @@ class SmartMoneyLive:
                         sg["alpha24"] = round(alpha24, 5)
                     if np.isfinite(corr_btc):
                         sg["corr_btc"] = corr_btc
+                    if use_1h:
+                        sg["btc_bull"] = btc_bull
                     if ml_on:
                         p = sm_ml_v7.predict_proba(df, btc, sg["side"], mkt_breadth)
                         if p is not None:
@@ -740,6 +778,8 @@ class SmartMoneyLive:
 
         # Очистка старых счётчиков bar_opened (старше 2 баров)
         self.bar_opened = {k: v for k, v in self.bar_opened.items() if bar_t - k[0] <= 2 * BAR}
+        self.ema200_bar_opened = {k: v for k, v in self.ema200_bar_opened.items() if bar_t - k[0] <= 2 * BAR}
+        self.swing1d_bar_opened = {k: v for k, v in self.swing1d_bar_opened.items() if bar_t - k[0] <= 2 * 86400}
         self.calm_bar_opened = {k: v for k, v in self.calm_bar_opened.items() if bar_t - k[0] <= 2 * BAR}
         rej: Dict[str, int] = {}
         cands = await asyncio.to_thread(self._heavy, work, btc, btc_tr, rej, mkt_breadth, calm_active, mkt_er24)
@@ -754,6 +794,71 @@ class SmartMoneyLive:
 
         # Обновляем счётчики, радар, воронку и статус для HEARTBEAT / дашборда (приоритет слотов: сначала Don24, потом Calm-Day)
         cands.sort(key=lambda c: (not bool(c.get("is_calm", False)), c.get("rank", 0.0), c["score"], c["atr"]), reverse=True)
+        v23_on = (BAR == 3600) and bool(getattr(config, "SM_V23_SHADOW_ENABLED", True))
+        v23_hdr = ""
+        if v23_on:
+            real_eq_now = float(summary.get("realized_equity", eq) or eq)
+            portfolio.v23_meta = v23_meta.ensure_v23_state(getattr(portfolio, "v23_meta", None), real_eq_now)
+            day_bucket = (bar_t // 86400) * 86400
+            cands_1d: List[Dict[str, Any]] = []
+            if day_bucket > int(portfolio.v23_meta.get("last_1d_bar_ts", 0) or 0):
+                min_1d_qv = float(getattr(config, "SM_V23_1D_MIN_QV", 5_000_000))
+                syms_1d = [
+                    t["symbol"] for t in ranked_tickers
+                    if float(t.get("volume_24h", 0.0) or 0.0) >= min_1d_qv
+                ][:80]
+                btc_1d = await self._fetch_1d_klines("BTCUSDT", limit=30)
+                if btc_1d is not None:
+                    dfs_1d_map: Dict[str, Optional[pd.DataFrame]] = {}
+                    for _ci in range(0, len(syms_1d), 25):
+                        _ch = syms_1d[_ci:_ci + 25]
+                        _res = await asyncio.gather(*[self._fetch_1d_klines(s) for s in _ch])
+                        for _sc, _dfc in zip(_ch, _res):
+                            if _dfc is not None:
+                                dfs_1d_map[_sc] = _dfc
+                    cands_1d = v23_meta.compute_1d_don14_signals(dfs_1d_map, btc_1d)
+                    portfolio.v23_meta["last_1d_bar_ts"] = int(day_bucket)
+                    print(f"📅 [V23 1D-SWING] Закрыт дневной бар: найдено {len(cands_1d)} сигналов Don{int(getattr(config, 'SM_V23_1D_DON_N', 14))}", flush=True)
+
+            don24_raw = [c for c in cands if not c.get("is_calm")]
+            calm_raw = [c for c in cands if c.get("is_calm")]
+            v23_meta.update_shadow_bar(portfolio.v23_meta, bar_t, dfs_map, don24_raw, cands_1d, btc_tr)
+            _switched, _sw_msg = v23_meta.maybe_weekly_switch(portfolio.v23_meta, time.time(), real_eq_now)
+            if _sw_msg:
+                print(_sw_msg, flush=True)
+
+            prio_order = v23_meta.get_engine_priority_order(portfolio.v23_meta)
+            expanded_cands: List[Dict[str, Any]] = []
+            for eng in prio_order:
+                if eng == "v22":
+                    for c_it in sorted(don24_raw, key=lambda x: float(x.get("alpha24", -999.0) or -999.0), reverse=True):
+                        c_cp = dict(c_it)
+                        c_cp["engine_tag"] = "v22"
+                        expanded_cands.append(c_cp)
+                elif eng == "ema200":
+                    ema_ok = [
+                        c_it for c_it in don24_raw
+                        if (int(c_it["side"]) > 0 and bool(c_it.get("btc_bull", True)))
+                        or (int(c_it["side"]) < 0 and not bool(c_it.get("btc_bull", True)))
+                    ]
+                    for c_it in sorted(ema_ok, key=lambda x: float(x.get("ml_p", 0.0) or 0.0), reverse=True):
+                        c_cp = dict(c_it)
+                        c_cp["engine_tag"] = "ema200"
+                        expanded_cands.append(c_cp)
+                elif eng == "swing1d":
+                    for c_it in cands_1d:
+                        c_cp = dict(c_it)
+                        c_cp["engine_tag"] = "swing1d"
+                        c_cp["f"] = pd.DataFrame({"time_s": [int(c_it["bar_ts"])]})
+                        c_cp["taker_delta4"] = float("nan")
+                        expanded_cands.append(c_cp)
+            expanded_cands.extend(calm_raw)
+            cands = expanded_cands
+            _ld = str(portfolio.v23_meta.get("leader") or "v22")
+            _sl_eq = portfolio.v23_meta.get("sleeve_equity") or {}
+            _tot_sl = max(sum(float(_sl_eq.get(e, 0.0) or 0.0) for e in v23_meta.ENGINES), 1e-6)
+            _ld_pct = int(round(float(_sl_eq.get(_ld, 0.0) or 0.0) / _tot_sl * 100.0))
+            v23_hdr = f" 🏆V23:{_ld.upper()}({_ld_pct}%)"
         ml_rej = int(rej.get("ml_v7", 0)) + int(rej.get("calm_ml", 0))
         hg_cnt = len(cands) + ml_rej
         dead_active = (BAR == 3600) and sm_calm_day.is_dead_regime(btc_tr)
@@ -807,7 +912,7 @@ class SmartMoneyLive:
             _v22_hdr += f" DeepBrk {_db1_h*100:.0f}/{_db2_h*100:.0f}" if _db2_h > 0.0 else f" DeepBrk {_db1_h*100:.0f}"
         if 0.1 <= float(getattr(config, "SM_BTC_CORR_RISK_MULT", 0.60)) < 1.0:
             _v22_hdr += f" Corr≤{float(getattr(config, 'SM_BTC_CORR_MAX', 0.65)):.2f}"
-        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7{_a24_hdr} {_tp_tag}{_pt_hdr}{_v22_hdr} (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{_ac_hdr}{calm_tag}{_tr_hdr}"
+        portfolio.btc_regime_str = f"🚀 1H Don{don_n}+MLv7{_a24_hdr} {_tp_tag}{_pt_hdr}{_v22_hdr}{v23_hdr} (24/7) | Ширина: {mkt_breadth*100:.0f}% | BTC 24h: {btc_tr*100:+.2f}%{_ac_hdr}{calm_tag}{_tr_hdr}"
         portfolio.funnel_stats["universe"] = portfolio.funnel_stats.get("universe", 0) + len(syms_all)
         portfolio.funnel_stats["gate_failed"] = portfolio.funnel_stats.get("gate_failed", 0) + max(0, len(syms_all) - hg_cnt)
         portfolio.funnel_stats["hard_gates"] = portfolio.funnel_stats.get("hard_gates", 0) + hg_cnt
@@ -934,29 +1039,44 @@ class SmartMoneyLive:
                         pass
                 break
         is_calm = bool(c.get("is_calm", False))
-        same_side_cnt = sum(1 for p in portfolio.open_positions.values() if p.get("side") == side)
+        v23_on = (BAR == 3600) and bool(getattr(config, "SM_V23_SHADOW_ENABLED", True))
+        engine_tag = str(c.get("engine_tag") or ("calm" if is_calm else "v22"))
+        is_swing1d = (engine_tag == "swing1d")
+        is_ema200 = (engine_tag == "ema200")
+        def _pos_eng(p_dict: Dict[str, Any]) -> str:
+            return str(p_dict.get("engine_tag") or ("calm" if p_dict.get("is_calm") else "v22"))
+        same_side_cnt = sum(1 for p in portfolio.open_positions.values() if p.get("side") == side and (not v23_on or _pos_eng(p) == engine_tag))
         calm_open_cnt = sum(1 for p in portfolio.open_positions.values() if p.get("is_calm"))
         calm_same_side_cnt = sum(1 for p in portfolio.open_positions.values() if p.get("is_calm") and p.get("side") == side)
-        don_open_cnt = sum(1 for p in portfolio.open_positions.values() if not p.get("is_calm"))
+        don_open_cnt = sum(
+            1 for p in portfolio.open_positions.values()
+            if (not p.get("is_calm")) and (not v23_on or _pos_eng(p) == engine_tag)
+        )
         is_dead = (BAR == 3600) and sm_calm_day.is_dead_regime(btc_tr)
         dead_don_cap = int(getattr(config, "SM_DEAD_MAX_DON_SLOTS", 2))
         dead_max_rv = float(getattr(config, "SM_DEAD_DON_MAX_RVOL", 8.0))
-        ac = portfolio.get_anti_chop_state(calm_only=is_calm)
+        ac = portfolio.get_anti_chop_state(calm_only=is_calm, engine_tag=(engine_tag if (v23_on and engine_tag in v23_meta.ENGINES) else None))
         trend_btc_min = float(getattr(config, "SM_TREND_BTC_MIN_24H", 0.040))
         is_trend_boost = (
             (not is_calm)
+            and (not is_swing1d)
             and bool(getattr(config, "SM_TREND_SLOTS_ENABLED", True))
             and (not ac["active"])
             and np.isfinite(btc_tr)
             and abs(float(btc_tr)) >= trend_btc_min
             and (side_i * float(btc_tr) > 0.0)
         )
-        eff_max_slots = int(getattr(config, "SM_TREND_MAX_SLOTS", 15)) if is_trend_boost else int(config.SM_MAX_SLOTS)
+        eff_max_slots = (
+            int(getattr(config, "SM_V23_1D_MAX_SLOTS", 5))
+            if is_swing1d
+            else (int(getattr(config, "SM_TREND_MAX_SLOTS", 15)) if is_trend_boost else int(config.SM_MAX_SLOTS))
+        )
         eff_max_same = int(getattr(config, "SM_TREND_MAX_SAME_SIDE", 8)) if is_trend_boost else int(getattr(config, "SM_MAX_SAME_SIDE", 3))
         eff_max_bar = int(getattr(config, "SM_TREND_MAX_PER_BAR", 2)) if is_trend_boost else int(getattr(config, "SM_MAX_PER_BAR", 1))
         unshielded_cnt = sum(
             1 for p in portfolio.open_positions.values()
-            if not (p.get("breakeven_set", False) or p.get("lock2_set", False) or p.get("tp1_hit", False))
+            if (not v23_on or _pos_eng(p) == engine_tag)
+            and not (p.get("breakeven_set", False) or p.get("lock2_set", False) or p.get("tp1_hit", False))
         )
         max_unsh = int(getattr(config, "SM_MAX_UNSHIELDED", 2) or 0)
         dead_max_unsh = int(getattr(config, "SM_DEAD_MAX_UNSHIELDED", 1) or 0)
@@ -964,20 +1084,25 @@ class SmartMoneyLive:
             eff_max_unsh = min(max_unsh, dead_max_unsh) if max_unsh > 0 else dead_max_unsh
         else:
             eff_max_unsh = max_unsh
+        _bar_opened_map = (
+            self.swing1d_bar_opened if is_swing1d
+            else (self.ema200_bar_opened if is_ema200 else self.bar_opened)
+        )
+        _eng_open_cnt = sum(1 for p in portfolio.open_positions.values() if _pos_eng(p) == engine_tag) if v23_on else len(portfolio.open_positions)
         if sym in portfolio.open_positions:
             skip = "уже открыта"
-        elif (bar - self.last_signal_bar.get(sym, 0) < cd_bars * BAR) or (last_close_ts > 0 and (time.time() - last_close_ts) < cd_bars * BAR):
+        elif (not is_swing1d) and ((bar - self.last_signal_bar.get(sym, 0) < cd_bars * BAR) or (last_close_ts > 0 and (time.time() - last_close_ts) < cd_bars * BAR)):
             skip = f"кулдаун {max(1, (cd_bars * BAR) // 3600)}ч"
             portfolio.funnel_stats["cooldown_blocked"] = portfolio.funnel_stats.get("cooldown_blocked", 0) + 1
-        elif len(portfolio.open_positions) >= eff_max_slots:
+        elif _eng_open_cnt >= eff_max_slots:
             skip = "слоты заняты"
-        elif same_side_cnt >= eff_max_same:
+        elif (not is_swing1d) and (not is_calm) and same_side_cnt >= eff_max_same:
             skip = "лимит стороны"
-        elif (not is_calm) and eff_max_unsh > 0 and unshielded_cnt >= eff_max_unsh:
+        elif (not is_swing1d) and (not is_calm) and eff_max_unsh > 0 and unshielded_cnt >= eff_max_unsh:
             skip = f"щит риска: {unshielded_cnt}/{eff_max_unsh} без БУ (ждём безубыток)"
-        elif (not is_calm) and is_dead and dead_don_cap >= 0 and don_open_cnt >= dead_don_cap:
+        elif (not is_swing1d) and (not is_calm) and is_dead and dead_don_cap >= 0 and don_open_cnt >= dead_don_cap:
             skip = f"лимит Don24 в тихий день ({dead_don_cap})"
-        elif (not is_calm) and is_dead and dead_max_rv > 0 and float(c.get("rvol", 0.0)) > dead_max_rv:
+        elif (not is_swing1d) and (not is_calm) and is_dead and dead_max_rv > 0 and float(c.get("rvol", 0.0)) > dead_max_rv:
             skip = f"climax RVOL>{dead_max_rv:.0f}x в тихий день"
         elif is_calm and calm_open_cnt >= int(getattr(config, "SM_CALM_MAX_SLOTS", 5)):
             skip = "лимит calm-слотов"
@@ -985,7 +1110,7 @@ class SmartMoneyLive:
             skip = "лимит calm-стороны"
         elif is_calm and self.calm_bar_opened.get((bar, side_i), 0) >= int(getattr(config, "SM_CALM_MAX_PER_BAR", 2)):
             skip = "лимит calm на свечу"
-        elif (not is_calm) and self.bar_opened.get((bar, side_i), 0) >= eff_max_bar:
+        elif (not is_swing1d) and (not is_calm) and _bar_opened_map.get((bar, side_i), 0) >= eff_max_bar:
             skip = "лимит на свечу"
         elif c.get("ai_status") == "reject":
             skip = f"ИИ отказ p={c['ai_p']:.2f}: {c.get('ai_why', '')}"
@@ -996,7 +1121,7 @@ class SmartMoneyLive:
             fund_max = float(getattr(config, "SM_FUNDING_GUARD_MAX", 0.00015) or 0.0)
             spread_max = float(getattr(config, "SM_MAX_SPREAD_PCT", 0.0020) or 0.0)
             cand_rv = float(c.get("rvol", 0.0) or 0.0)
-            if (not is_calm) and don_max_rv > 0 and cand_rv > don_max_rv:
+            if (not is_swing1d) and (not is_calm) and don_max_rv > 0 and cand_rv > don_max_rv:
                 skip = f"climax RVOL {cand_rv:.1f}x > {don_max_rv:.0f}x"
             elif fund_max > 0 and funding_rate is not None and (side_i * funding_rate) > fund_max:
                 skip = f"перегрет фандинг {side_i * funding_rate * 100:+.3f}%/8ч > {fund_max * 100:.3f}%"
@@ -1004,7 +1129,7 @@ class SmartMoneyLive:
                 skip = f"широкий спред {spread_pct * 100:.2f}% > {spread_max * 100:.2f}%"
 
         oi4_chg: Optional[float] = None
-        if not skip and (not is_calm) and bool(getattr(config, "SM_OI_GUARD_ENABLED", True)):
+        if not skip and (not is_calm) and (not is_swing1d) and bool(getattr(config, "SM_OI_GUARD_ENABLED", True)):
             oi4_chg = await self._fetch_oi4_change(sym, bar, t_info)
             oi_min = float(getattr(config, "SM_OI_4H_MIN_CHG", -0.020))
             if oi4_chg is not None and math.isfinite(oi4_chg) and oi4_chg < oi_min:
@@ -1028,14 +1153,19 @@ class SmartMoneyLive:
             if not price or abs(price / c["close"] - 1) > config.SM_MAX_DRIFT:
                 skip = "цена ушла от сигнала"
         if not skip:
-            sl_atr_eff = float(c.get("sl_atr", config.SM_SL_ATR)) if is_calm else config.SM_SL_ATR
-            sl_min_eff = float(c.get("sl_min", config.SM_SL_MIN)) if is_calm else config.SM_SL_MIN
-            sl_max_eff = float(c.get("sl_max", config.SM_SL_MAX)) if is_calm else config.SM_SL_MAX
-            sl_pct = sl_pct_for(c["atr"], sl_atr_eff, sl_min_eff, sl_max_eff)
-            r_final = float(c.get("tp1_r", config.SM_TP1_R)) if is_calm else float(config.SM_TP1_R)
-            p_share = 0.0 if is_calm else float(getattr(config, "SM_PARTIAL_TP_SHARE", 0.0) or 0.0)
-            p_r = float(getattr(config, "SM_PARTIAL_TP_R", 2.0) or 2.0)
-            use_hybrid = (not is_calm) and (0.01 <= p_share <= 0.95) and (0.1 < p_r < r_final)
+            if is_swing1d:
+                sl_pct = float(c["sl_pct"])
+                r_final = float(getattr(config, "SM_V23_1D_TP_R", 5.0))
+                use_hybrid = False
+            else:
+                sl_atr_eff = float(c.get("sl_atr", config.SM_SL_ATR)) if is_calm else config.SM_SL_ATR
+                sl_min_eff = float(c.get("sl_min", config.SM_SL_MIN)) if is_calm else config.SM_SL_MIN
+                sl_max_eff = float(c.get("sl_max", config.SM_SL_MAX)) if is_calm else config.SM_SL_MAX
+                sl_pct = sl_pct_for(c["atr"], sl_atr_eff, sl_min_eff, sl_max_eff)
+                r_final = float(c.get("tp1_r", config.SM_TP1_R)) if is_calm else float(config.SM_TP1_R)
+                p_share = 0.0 if is_calm else float(getattr(config, "SM_PARTIAL_TP_SHARE", 0.0) or 0.0)
+                p_r = float(getattr(config, "SM_PARTIAL_TP_R", 2.0) or 2.0)
+                use_hybrid = (not is_calm) and (0.01 <= p_share <= 0.95) and (0.1 < p_r < r_final)
             if use_hybrid:
                 r1 = p_r
                 r2 = r_final
@@ -1052,29 +1182,37 @@ class SmartMoneyLive:
                 tp2_share = 0.0
                 tp1_lock_r = 0.0
                 tp_tag = f"{r1:.1f}R"
-            ml_rk = compute_smart_ml_risk(None if is_calm else c.get("ml_p"), ac)
-            risk_pct_eff = float(ml_rk["risk_pct"]) * (float(c.get("risk_mult", 1.0)) if is_calm else 1.0)
             deep_brake_active = False
             deep_brake_tag = ""
-            if not is_calm:
-                _dd_pct = float(ac.get("dd_pct", 0.0) or 0.0)
-                _db_dd2 = float(getattr(config, "SM_DEEP_BRAKE_DD2", 0.45) or 0.0)
-                _db_m2 = float(getattr(config, "SM_DEEP_BRAKE_MULT2", 0.30) or 0.30)
-                _db_dd1 = float(getattr(config, "SM_DEEP_BRAKE_DD1", 0.30) or 0.0)
-                _db_m1 = float(getattr(config, "SM_DEEP_BRAKE_MULT1", 0.60) or 0.60)
-                _base_rk = float(ml_rk.get("tier_base_risk", config.SM_RISK_PCT))
-                if _db_dd2 > 0.0 and _dd_pct >= _db_dd2:
-                    risk_pct_eff = round(max(0.01, _base_rk * _db_m2), 6)
+            if is_swing1d:
+                ml_rk = {"risk_pct": float(getattr(config, "SM_V23_1D_RISK_PCT", 0.060)), "tier_base_risk": float(getattr(config, "SM_V23_1D_RISK_PCT", 0.060)), "tier_tag": ""}
+                risk_pct_eff = float(ml_rk["risk_pct"])
+                if float(ac.get("dd_pct", 0.0) or 0.0) >= 0.30:
+                    risk_pct_eff = round(risk_pct_eff * 0.50, 6)
                     deep_brake_active = True
-                    deep_brake_tag = f" 🪂DeepBrake(DD {_dd_pct * 100:.0f}%→x{_db_m2:.2f})"
-                elif _db_dd1 > 0.0 and _dd_pct >= _db_dd1:
-                    risk_pct_eff = round(max(0.01, _base_rk * _db_m1), 6)
-                    deep_brake_active = True
-                    deep_brake_tag = f" 🪂DeepBrake(DD {_dd_pct * 100:.0f}%→x{_db_m1:.2f})"
+                    deep_brake_tag = f" 🪂DeepBrake(DD {float(ac.get('dd_pct', 0.0))*100:.0f}%→x0.50)"
+            else:
+                ml_rk = compute_smart_ml_risk(None if (is_calm or is_ema200) else c.get("ml_p"), ac)
+                risk_pct_eff = float(ml_rk["risk_pct"]) * (float(c.get("risk_mult", 1.0)) if is_calm else 1.0)
+                if not is_calm:
+                    _dd_pct = float(ac.get("dd_pct", 0.0) or 0.0)
+                    _db_dd2 = float(getattr(config, "SM_DEEP_BRAKE_DD2", 0.45) or 0.0)
+                    _db_m2 = float(getattr(config, "SM_DEEP_BRAKE_MULT2", 0.30) or 0.30)
+                    _db_dd1 = float(getattr(config, "SM_DEEP_BRAKE_DD1", 0.30) or 0.0)
+                    _db_m1 = float(getattr(config, "SM_DEEP_BRAKE_MULT1", 0.60) or 0.60)
+                    _base_rk = float(ml_rk.get("tier_base_risk", config.SM_RISK_PCT))
+                    if _db_dd2 > 0.0 and _dd_pct >= _db_dd2:
+                        risk_pct_eff = round(max(0.01, _base_rk * _db_m2), 6)
+                        deep_brake_active = True
+                        deep_brake_tag = f" 🪂DeepBrake(DD {_dd_pct * 100:.0f}%→x{_db_m2:.2f})"
+                    elif _db_dd1 > 0.0 and _dd_pct >= _db_dd1:
+                        risk_pct_eff = round(max(0.01, _base_rk * _db_m1), 6)
+                        deep_brake_active = True
+                        deep_brake_tag = f" 🪂DeepBrake(DD {_dd_pct * 100:.0f}%→x{_db_m1:.2f})"
             a24_boost_tag = ""
             _ab_pct = float(getattr(config, "SM_ALPHA_BOOST_PCT", 0.0) or 0.0)
             _c_a24 = c.get("alpha24")
-            if (not is_calm) and (not deep_brake_active) and _ab_pct > 0.0 and _c_a24 is not None:
+            if (not is_calm) and (not is_ema200) and (not is_swing1d) and (not deep_brake_active) and _ab_pct > 0.0 and _c_a24 is not None:
                 try:
                     _a24_v = float(_c_a24)
                     if math.isfinite(_a24_v):
@@ -1093,7 +1231,7 @@ class SmartMoneyLive:
             _c_corr = c.get("corr_btc")
             _corr_max = float(getattr(config, "SM_BTC_CORR_MAX", 0.65))
             _corr_mult = float(getattr(config, "SM_BTC_CORR_RISK_MULT", 0.60))
-            if (not is_calm) and _c_corr is not None and 0.1 <= _corr_mult < 1.0:
+            if (not is_calm) and (not is_swing1d) and _c_corr is not None and 0.1 <= _corr_mult < 1.0:
                 try:
                     _corr_v = float(_c_corr)
                     if math.isfinite(_corr_v) and _corr_v > _corr_max:
@@ -1124,29 +1262,48 @@ class SmartMoneyLive:
             unr_pnl_sum = sum(float(p.get("unrealized_pnl", 0.0) or 0.0) for p in portfolio.open_positions.values())
             unr_loss = sum(min(0.0, float(p.get("unrealized_pnl", 0.0) or 0.0)) for p in portfolio.open_positions.values())
             use_paper_bitget = (not is_live) and self._is_realistic_paper_bitget()
-            ref_eq = max(2.0, portfolio.cash + open_margins + (unr_pnl_sum if use_paper_bitget else 0.0))
+            total_ref_eq = max(2.0, portfolio.cash + open_margins + (unr_pnl_sum if use_paper_bitget else 0.0))
             if is_live and live_executor.available_balance > 0:
-                ref_eq = max(2.0, min(ref_eq, live_executor.available_balance + open_margins))
+                total_ref_eq = max(2.0, min(total_ref_eq, live_executor.available_balance + open_margins))
+            ref_eq = total_ref_eq
+            if v23_on and engine_tag in v23_meta.ENGINES:
+                _v23_st = v23_meta.ensure_v23_state(getattr(portfolio, "v23_meta", None), total_ref_eq)
+                _sl_eq = float(_v23_st["sleeve_equity"].get(engine_tag, total_ref_eq) or 0.0)
+                if math.isfinite(_sl_eq) and _sl_eq > 0.0:
+                    ref_eq = min(total_ref_eq, max(0.50, _sl_eq))
             if config.SM_NOTIONAL_USDT > 0:
                 notional = config.SM_NOTIONAL_USDT * (ref_eq / max(config.INITIAL_BALANCE, 1.0) if config.SM_REINVEST else 1.0)
             else:
                 notional = (ref_eq * risk_pct_eff) / max(sl_pct, 1e-6)
-            notional = min(notional, ref_eq * config.SM_MAX_NOTIONAL_PCT)   # жёсткий потолок размера позиции
+            _notl_cap = 2.5 if is_swing1d else float(config.SM_MAX_NOTIONAL_PCT)
+            notional = min(notional, ref_eq * _notl_cap)   # жёсткий потолок размера позиции
             lev_cap = min(config.SM_LEVERAGE, live_executor.get_max_leverage(sym, default=config.SM_LEVERAGE)) if is_live else config.SM_LEVERAGE
             live_avail_cap = (live_executor.available_balance * 0.95) if (is_live and live_executor.available_balance > 0) else (portfolio.cash * 0.5)
             margin = round(min(notional / max(lev_cap, 1), portfolio.cash * 0.5, live_avail_cap), 4)
             if is_live:
                 notional = min(notional, margin * max(lev_cap, 1))
             if margin < config.SM_MIN_MARGIN_USDT:
-                skip = "маржа слишком мала"
+                skip = "пульс-карман < мин. лота (учтено в Shadow)" if (v23_on and ref_eq < total_ref_eq * 0.20) else "маржа слишком мала"
             else:
-                be_trig = float(c.get("be_trigger_r", getattr(config, "SM_BE_TRIGGER_R", 99.0))) if is_calm else float(getattr(config, "SM_BE_TRIGGER_R", 99.0))
-                safe_r = be_trig if 0 < be_trig < 90.0 else 99.0
-                l2_trig = float(c.get("lock2_trigger_r", getattr(config, "SM_LOCK2_TRIGGER_R", 2.0))) if is_calm else float(getattr(config, "SM_LOCK2_TRIGGER_R", 2.0))
-                l3_trig = 99.0 if is_calm else float(getattr(config, "SM_LOCK3_TRIGGER_R", 3.0))
-                pt_trig = 99.0 if is_calm else float(getattr(config, "SM_PROFIT_TRAIL_TRIGGER_R", 2.5))
-                pt_dist = float(getattr(config, "SM_PROFIT_TRAIL_DIST_R", 0.8))
-                use_exit_ml = bool(c.get("use_exit_ml", True)) if is_calm else True
+                if is_swing1d:
+                    safe_r = float(getattr(config, "SM_V23_1D_BE_R", 1.5))
+                    safe_lock_eff = float(getattr(config, "SM_V23_1D_SAFE_LOCK_R", 0.30))
+                    l2_trig = 99.0
+                    l3_trig = 99.0
+                    pt_trig = float(getattr(config, "SM_V23_1D_TRAIL_TRIGGER_R", 2.5))
+                    pt_dist = float(getattr(config, "SM_V23_1D_TRAIL_DIST_R", 1.0))
+                    use_exit_ml = False
+                    ff_on = False
+                else:
+                    be_trig = float(c.get("be_trigger_r", getattr(config, "SM_BE_TRIGGER_R", 99.0))) if is_calm else float(getattr(config, "SM_BE_TRIGGER_R", 99.0))
+                    safe_r = be_trig if 0 < be_trig < 90.0 else 99.0
+                    safe_lock_eff = float(c.get("safe_lock_r", getattr(config, "SM_SAFE_LOCK_R", 0.25))) if is_calm else float(getattr(config, "SM_SAFE_LOCK_R", 0.25))
+                    l2_trig = float(c.get("lock2_trigger_r", getattr(config, "SM_LOCK2_TRIGGER_R", 2.0))) if is_calm else float(getattr(config, "SM_LOCK2_TRIGGER_R", 2.0))
+                    l3_trig = 99.0 if is_calm else float(getattr(config, "SM_LOCK3_TRIGGER_R", 3.0))
+                    pt_trig = 99.0 if is_calm else float(getattr(config, "SM_PROFIT_TRAIL_TRIGGER_R", 2.5))
+                    pt_dist = float(getattr(config, "SM_PROFIT_TRAIL_DIST_R", 0.8))
+                    use_exit_ml = bool(c.get("use_exit_ml", True)) if is_calm else True
+                    ff_on = not is_calm
                 don_n = int(getattr(config, "SM_DON_N", 48))
                 setup_tag = c.get("setup", f"1H_DON{don_n}")
                 plan = {
@@ -1155,7 +1312,7 @@ class SmartMoneyLive:
                     "tp2_r": r2, "tp2_share": tp2_share, "tp2_lock_r": tp1_lock_r,
                     "tp3_r": r3, "tp3_share": 0.0, "tp3_lock_r": 0.0,
                     "trail_r": 99.0, "early_be_r": safe_r,
-                    "safe_lock_r": float(c.get("safe_lock_r", getattr(config, "SM_SAFE_LOCK_R", 0.25))) if is_calm else float(getattr(config, "SM_SAFE_LOCK_R", 0.25)),
+                    "safe_lock_r": safe_lock_eff,
                     "safe_buf_pct": float(getattr(config, "SM_SAFE_BUFFER_PCT", 0.0020)),
                     "lock2_trigger_r": l2_trig,
                     "lock2_lock_r": float(getattr(config, "SM_LOCK2_LOCK_R", 1.0)),
@@ -1163,6 +1320,7 @@ class SmartMoneyLive:
                     "lock3_lock_r": float(getattr(config, "SM_LOCK3_LOCK_R", 2.2)),
                     "profit_trail_trigger_r": pt_trig,
                     "profit_trail_dist_r": pt_dist,
+                    "fast_fail_enabled": ff_on,
                     "exit_ml_enabled": use_exit_ml,
                     "ttl_hours": ttl_h,
                     "stag_min": config.SM_STAG_MINUTES, "stag_mfe_r": config.SM_STAG_MFE_R,
@@ -1177,7 +1335,9 @@ class SmartMoneyLive:
                 be_tag = f" | БУ @{safe_r:.1f}R" if safe_r < 90.0 else ""
                 lev_used = config.SM_LEVERAGE
                 sim_note = ""
-                live_meta: Optional[Dict[str, Any]] = {"is_calm": True} if is_calm else None
+                live_meta: Dict[str, Any] = {"engine_tag": engine_tag}
+                if is_calm:
+                    live_meta["is_calm"] = True
                 ok_exec = True
                 if is_live:
                     ok_ex, err_ex, ex_info = await live_executor.open_market_with_sl_tp(sym, side, notional, config.SM_LEVERAGE, sl, tp_exchange)
@@ -1204,6 +1364,7 @@ class SmartMoneyLive:
                             "sl_algo_id": ex_info.get("sl_algo_id"),
                             "tp_algo_id": ex_info.get("tp_algo_id"),
                             "is_calm": is_calm,
+                            "engine_tag": engine_tag,
                         }
                 elif use_paper_bitget:
                     await bitget_executor.ensure_specs_loaded(use_live_specs=True)
@@ -1213,7 +1374,7 @@ class SmartMoneyLive:
                     )
                     if not ok_sim:
                         ok_exec = False
-                        skip = f"Bitget-Sim: {err_sim[:180]}"
+                        skip = "пульс-карман < мин. лота (учтено в Shadow)" if (v23_on and ref_eq < total_ref_eq * 0.20) else f"Bitget-Sim: {err_sim[:180]}"
                     else:
                         price = float(sim_info["fill_price"])
                         lev_used = int(sim_info["leverage"])
@@ -1233,11 +1394,13 @@ class SmartMoneyLive:
                             "notional_value": float(sim_info["notional_usdt"]),
                             "max_leverage": int(sim_info["max_leverage"]),
                             "is_calm": is_calm,
+                            "engine_tag": engine_tag,
                         }
                 ok = False
                 if ok_exec:
-                    hdr_tag = f"🌤️ {setup_tag}" if is_calm else f"1H DON{don_n}"
-                    a24_tag = f" | α24 {float(c['alpha24'])*100:+.1f}%" if (not is_calm and c.get("alpha24") is not None) else ""
+                    _eng_badge = "[1D-SWING] " if is_swing1d else ("[EMA200] " if is_ema200 else ("[V22] " if (v23_on and not is_calm) else ""))
+                    hdr_tag = f"🌤️ {setup_tag}" if is_calm else (f"{_eng_badge}{setup_tag}" if is_swing1d else f"{_eng_badge}1H DON{don_n}")
+                    a24_tag = f" | α24 {float(c['alpha24'])*100:+.1f}%" if (not is_calm and not is_swing1d and c.get("alpha24") is not None) else ""
                     trend_tag = f" | 🔥TREND-{eff_max_slots}" if is_trend_boost else ""
                     ok = portfolio.open_position(
                         symbol=sym, side=side, entry_price=price, size_usdt=margin, wick_sl=sl, tp1=tp1, tp2=tp2, tp3=tp3,
@@ -1246,11 +1409,12 @@ class SmartMoneyLive:
                         leverage=lev_used, atr_pct=c["atr"],
                         risk_usd=round(margin * lev_used * sl_pct, 3), exit_plan=plan, live_meta=live_meta)
                 if ok:
-                    self.last_signal_bar[sym] = bar
+                    if not is_swing1d:
+                        self.last_signal_bar[sym] = bar
                     if is_calm:
                         self.calm_bar_opened[(bar, side_i)] = self.calm_bar_opened.get((bar, side_i), 0) + 1
                     else:
-                        self.bar_opened[(bar, side_i)] = self.bar_opened.get((bar, side_i), 0) + 1
+                        _bar_opened_map[(bar, side_i)] = _bar_opened_map.get((bar, side_i), 0) + 1
                     self.stats["opened"] += 1
                     row.update(entry=price, sl_pct=round(sl_pct, 5), tp1=tp1)
                     open_prefix = "🌤️ [CALM OPEN]" if is_calm else "🟢 [SM OPEN]"
@@ -1398,9 +1562,16 @@ class SmartMoneyLive:
         now = time.time()
         cut_n = 0
         for sym, pos in list(portfolio.open_positions.items()):
-            if pos.get("is_calm") or pos.get("breakeven_set") or pos.get("lock2_set") or pos.get("tp1_hit"):
-                continue
             ep = pos.get("exit_plan") or {}
+            if (
+                pos.get("is_calm")
+                or pos.get("engine_tag") == "swing1d"
+                or ep.get("fast_fail_enabled") is False
+                or pos.get("breakeven_set")
+                or pos.get("lock2_set")
+                or pos.get("tp1_hit")
+            ):
+                continue
             if not str(ep.get("profile", "")).startswith("SMART_MONEY_TG"):
                 continue
             age_h = (now - float(pos.get("opened_at", now))) / 3600.0

@@ -430,6 +430,7 @@ SM_ANTI_CHOP_LOSS_STREAK = int(os.getenv("SM_ANTI_CHOP_LOSS_STREAK_V8", "2"))   
 SM_ANTI_CHOP_DD_PCT = float(os.getenv("SM_ANTI_CHOP_DD_PCT_V8", "0.15"))              # просадка >= 15% от пика -> Anti-Chop
 SM_ANTI_CHOP_RECOVER_WINS = int(os.getenv("SM_ANTI_CHOP_RECOVER_WINS_V18", "1"))      # V18: 1 плюс возвращает полный риск 8.0% даже при DD >= 15%
 SM_ANTI_CHOP_MIN_RISK = float(os.getenv("SM_ANTI_CHOP_MIN_RISK_V20", "0.060"))        # V20 Boost: пол 6.0% в Anti-Chop
+SM_ANTI_CHOP_WIN_MIN_R = float(os.getenv("SM_ANTI_CHOP_WIN_MIN_R_V23", "0.50"))      # V23: мин. R-профит, чтобы считать сделку победой (копеечный БУ+ не сбрасывает Anti-Chop!)
 SM_DEEP_BRAKE_DD1 = float(os.getenv("SM_DEEP_BRAKE_DD1_V22", "0.30"))                # V22-Turbo: DD >= 30% от пика -> 0.60x риска (4.8%) + выкл α24-Boost
 SM_DEEP_BRAKE_MULT1 = float(os.getenv("SM_DEEP_BRAKE_MULT1_V22", "0.60"))
 SM_DEEP_BRAKE_DD2 = float(os.getenv("SM_DEEP_BRAKE_DD2_V22", "0.45"))                # V22-Turbo: аварийный парашют при DD >= 45% -> 0.30x риска (2.4%)
@@ -534,6 +535,23 @@ SM_FAST_FAIL_ENABLED = os.getenv("SM_FAST_FAIL_ENABLED_V22", "true").lower() == 
 SM_FAST_FAIL_MAX_HOURS = float(os.getenv("SM_FAST_FAIL_MAX_HOURS_V22", "3.2"))          # первые 3 закрытых 1H свечи (3.2ч с запасом на лаг скана)
 SM_FAST_FAIL_MAX_MFE_R = float(os.getenv("SM_FAST_FAIL_MAX_MFE_R_V22", "0.25"))         # сделка не доходила до +0.25R
 SM_FAST_FAIL_CUT_R = float(os.getenv("SM_FAST_FAIL_CUT_R_V22", "-0.50"))                # закрытие 1H <= -0.50R -> закрываем на полстопа
+
+# V23 Shadow No-Skim Multi-Engine (LB 30d, 90/5/5): 3 движка (V22-Turbo / BTC-EMA200 Safe / 1D Don14 Swing)
+SM_V23_SHADOW_ENABLED = os.getenv("SM_V23_SHADOW_ENABLED_V23", "true").lower() == "true"
+SM_V23_REBALANCE_DAYS = int(os.getenv("SM_V23_REBALANCE_DAYS_V23", "7"))
+SM_V23_LOOKBACK_DAYS = int(os.getenv("SM_V23_LOOKBACK_DAYS_V23", "30"))
+SM_V23_LEADER_WEIGHT = float(os.getenv("SM_V23_LEADER_WEIGHT_V23", "0.90"))
+SM_V23_PULSE_WEIGHT = float(os.getenv("SM_V23_PULSE_WEIGHT_V23", "0.05"))
+SM_V23_EMA200_RISK_PCT = float(os.getenv("SM_V23_EMA200_RISK_PCT_V23", "0.050"))
+SM_V23_1D_DON_N = int(os.getenv("SM_V23_1D_DON_N_V23", "14"))
+SM_V23_1D_RISK_PCT = float(os.getenv("SM_V23_1D_RISK_PCT_V23", "0.060"))
+SM_V23_1D_MIN_QV = float(os.getenv("SM_V23_1D_MIN_QV_V23", "5000000"))
+SM_V23_1D_MAX_SLOTS = int(os.getenv("SM_V23_1D_MAX_SLOTS_V23", "5"))
+SM_V23_1D_TP_R = float(os.getenv("SM_V23_1D_TP_R_V23", "5.0"))
+SM_V23_1D_BE_R = float(os.getenv("SM_V23_1D_BE_R_V23", "1.5"))
+SM_V23_1D_SAFE_LOCK_R = float(os.getenv("SM_V23_1D_SAFE_LOCK_R_V23", "0.30"))
+SM_V23_1D_TRAIL_TRIGGER_R = float(os.getenv("SM_V23_1D_TRAIL_TRIGGER_R_V23", "2.5"))
+SM_V23_1D_TRAIL_DIST_R = float(os.getenv("SM_V23_1D_TRAIL_DIST_R_V23", "1.0"))
 SM_SAFE_BUFFER_PCT = float(os.getenv("SM_SAFE_BUFFER_PCT_V6", "0.0020"))
 SM_SAFE_FRAC = float(os.getenv("SM_SAFE_FRAC_V6", "0.0"))                  # отключён
 SM_TTL_HOURS = int(os.getenv("SM_TTL_HOURS_V6", "0"))                      # 0 = TTL отключён (держим до SL или TP 4.0R)

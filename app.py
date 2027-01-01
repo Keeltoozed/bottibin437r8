@@ -23,6 +23,7 @@ import asyncio
 import pandas as pd
 from tracker import portfolio, resolve_pnl_timezone
 import config
+import v23_meta
 from main_bot import run_in_background, format_uptime
 from binance_client import binance_client
 from live_executor import live_executor
@@ -513,6 +514,7 @@ with st.sidebar:
         portfolio.daily_loss_day = time.strftime('%Y-%m-%d', time.gmtime())
         portfolio.pause_until = 0.0
         portfolio.current_leverage = getattr(config, "LEVERAGE", 25)
+        portfolio.reset_v23_meta(_reset_cap)
         portfolio.save()
         st.success(f"Баланс сброшен до ${_reset_cap:.2f}!")
         st.rerun()
@@ -640,6 +642,37 @@ with c5:
         <div class="metric-val">{summary['win_rate']}% ({summary['wins']}/{summary['total_trades']})</div>
     </div>
     """, unsafe_allow_html=True)
+
+if getattr(config, "SM_V23_SHADOW_ENABLED", True):
+    _v23 = v23_meta.ensure_v23_state(getattr(portfolio, "v23_meta", None), summary.get("realized_equity", summary["equity"]))
+    _leader = str(_v23.get("leader") or "v22")
+    _sl_eq = _v23.get("sleeve_equity") or {}
+    _tot_sl = max(sum(float(_sl_eq.get(e, 0.0) or 0.0) for e in v23_meta.ENGINES), 1e-6)
+    _lb_d = int(getattr(config, "SM_V23_LOOKBACK_DAYS", 30))
+    _reb_d = int(getattr(config, "SM_V23_REBALANCE_DAYS", 7))
+    _last_ev = float(_v23.get("last_eval_ts", 0.0) or 0.0)
+    if _last_ev > 0.0:
+        _rem_s = max(0.0, _reb_d * 86400 - (time.time() - _last_ev))
+        _rem_str = f"до след. оценки: {int(_rem_s // 86400)}д {int((_rem_s % 86400) // 3600)}ч"
+    else:
+        _rem_str = "ожидание 1-го закрытого 1H бара"
+    _vc = st.columns(3)
+    for _col, _eng in zip(_vc, v23_meta.ENGINES):
+        _eq_v = float(_sl_eq.get(_eng, 0.0) or 0.0)
+        _pct_w = _eq_v / _tot_sl * 100.0
+        _sh_ret = v23_meta.get_shadow_return(_v23, _eng, lookback_days=_lb_d) * 100.0
+        _badge = "🏆 " if _eng == _leader else ""
+        _rc = "#3fb950" if _sh_ret >= 0 else "#f85149"
+        with _col:
+            st.markdown(
+                f"<div style='background:#161b22;border:1px solid {'#3fb950' if _eng == _leader else '#30363d'};"
+                f"border-radius:8px;padding:8px 12px;margin-top:6px;margin-bottom:4px;font-size:13px;'>"
+                f"<b>{_badge}{v23_meta.ENGINE_LABELS[_eng]}</b> — <b>${_eq_v:.2f}</b> ({_pct_w:.0f}%)"
+                f" &nbsp;|&nbsp; Shadow {_lb_d}д: <span style='color:{_rc};'><b>{_sh_ret:+.1f}%</b></span>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+    st.caption(f"👻 **V23 Shadow No-Skim ({int(round(float(getattr(config, 'SM_V23_LEADER_WEIGHT', 0.90))*100))}/5/5):** лидер **{v23_meta.ENGINE_LABELS[_leader]}** | {_rem_str} | {html.escape(str(_v23.get('last_switch_reason', '')))}")
 
 # ==============================================================================
 # ВКЛАДКИ
