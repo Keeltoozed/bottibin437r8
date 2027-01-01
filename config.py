@@ -422,19 +422,19 @@ SM_TIMEFRAME = os.getenv("SM_TIMEFRAME_V6", "1h").strip().lower()          # о�
 SM_TRADE_24H = os.getenv("SM_TRADE_24H_V6", "true").lower() == "true"      # true: торговля 24/7 без ночного пропуска
 SM_MARGIN_PCT = float(os.getenv("SM_MARGIN_PCT", "0.04"))                  # совместимость
 SM_LEVERAGE = int(os.getenv("SM_LEVERAGE_V6", "50"))                       # 50x Cross Margin
-# V20 Boost: разгон 8.0% <-> 6.0% (Anti-Chop 0.75x), 8 слотов (4/сторона, 2/бар), без БУ 4/3, Quiet<=4, 240 монет ($150K+).
-SM_RISK_PCT = float(os.getenv("SM_RISK_PCT_V20", "0.080"))                  # V20 Boost: базовый риск 8.0% депозита на 1 полный SL
+# V24-Apex 3TF: разгон 10.0% <-> 7.5% (Anti-Chop 0.75x) + Soft-DD (22%->0.60x, 35%->0.35x) + 1H Dual-EMA(50|150) + 4H Don20 (1.5%) + 1D Don14 (3.0%).
+SM_RISK_PCT = float(os.getenv("SM_RISK_PCT_V24", "0.100"))                  # V24-Apex: базовый риск 10.0% единого депозита на 1 полный SL
 SM_ANTI_CHOP_ENABLED = os.getenv("SM_ANTI_CHOP_ENABLED_V8", "true").lower() == "true"
-SM_ANTI_CHOP_RISK_MULT = float(os.getenv("SM_ANTI_CHOP_RISK_MULT_V20", "0.75"))     # V20 Boost: мягкий Anti-Chop 8.0% -> 6.0%
+SM_ANTI_CHOP_RISK_MULT = float(os.getenv("SM_ANTI_CHOP_RISK_MULT_V20", "0.75"))     # V24-Apex: мягкий Anti-Chop 10.0% -> 7.5%
 SM_ANTI_CHOP_LOSS_STREAK = int(os.getenv("SM_ANTI_CHOP_LOSS_STREAK_V8", "2"))         # >= 2 убыточных сделок подряд -> Anti-Chop
 SM_ANTI_CHOP_DD_PCT = float(os.getenv("SM_ANTI_CHOP_DD_PCT_V8", "0.15"))              # просадка >= 15% от пика -> Anti-Chop
-SM_ANTI_CHOP_RECOVER_WINS = int(os.getenv("SM_ANTI_CHOP_RECOVER_WINS_V18", "1"))      # V18: 1 плюс возвращает полный риск 8.0% даже при DD >= 15%
-SM_ANTI_CHOP_MIN_RISK = float(os.getenv("SM_ANTI_CHOP_MIN_RISK_V20", "0.060"))        # V20 Boost: пол 6.0% в Anti-Chop
+SM_ANTI_CHOP_RECOVER_WINS = int(os.getenv("SM_ANTI_CHOP_RECOVER_WINS_V18", "1"))      # V18: 1 плюс (>=0.50R) возвращает полный риск
+SM_ANTI_CHOP_MIN_RISK = float(os.getenv("SM_ANTI_CHOP_MIN_RISK_V24", "0.075"))        # V24-Apex: пол 7.5% в Anti-Chop
 SM_ANTI_CHOP_WIN_MIN_R = float(os.getenv("SM_ANTI_CHOP_WIN_MIN_R_V23", "0.50"))      # V23: мин. R-профит, чтобы считать сделку победой (копеечный БУ+ не сбрасывает Anti-Chop!)
-SM_DEEP_BRAKE_DD1 = float(os.getenv("SM_DEEP_BRAKE_DD1_V22", "0.30"))                # V22-Turbo: DD >= 30% от пика -> 0.60x риска (4.8%) + выкл α24-Boost
-SM_DEEP_BRAKE_MULT1 = float(os.getenv("SM_DEEP_BRAKE_MULT1_V22", "0.60"))
-SM_DEEP_BRAKE_DD2 = float(os.getenv("SM_DEEP_BRAKE_DD2_V22", "0.45"))                # V22-Turbo: аварийный парашют при DD >= 45% -> 0.30x риска (2.4%)
-SM_DEEP_BRAKE_MULT2 = float(os.getenv("SM_DEEP_BRAKE_MULT2_V22", "0.30"))
+SM_DEEP_BRAKE_DD1 = float(os.getenv("SM_DEEP_BRAKE_DD1_V24", "0.22"))                # V24-Apex Soft-DD: DD >= 22% от пика -> 0.60x риска (6.0%) + выкл α24-Boost
+SM_DEEP_BRAKE_MULT1 = float(os.getenv("SM_DEEP_BRAKE_MULT1_V24", "0.60"))
+SM_DEEP_BRAKE_DD2 = float(os.getenv("SM_DEEP_BRAKE_DD2_V24", "0.35"))                # V24-Apex Soft-DD: DD >= 35% -> 0.35x риска (3.5%)
+SM_DEEP_BRAKE_MULT2 = float(os.getenv("SM_DEEP_BRAKE_MULT2_V24", "0.35"))
 SM_ML_TIERED_RISK_ENABLED = os.getenv("SM_ML_TIERED_RISK_ENABLED_V12", "false").lower() == "true"  # выкл: ровный риск 7.0% без 4-кратного перекоса
 SM_ML_TIER_LOW_MAX = float(os.getenv("SM_ML_TIER_LOW_MAX_V9", "0.25"))                 # ML 22..25% -> 4.0% (не пропускаем ракеты вроде BLESS, но страхуемся)
 SM_ML_TIER_LOW_RISK = float(os.getenv("SM_ML_TIER_LOW_RISK_V9", "0.040"))
@@ -477,7 +477,7 @@ SM_BTC_EMA_MAX_EXT = float(os.getenv("SM_BTC_EMA_MAX_EXT_V19", "0.002"))        
 SM_ALPHA_BOOST_PCT = float(os.getenv("SM_ALPHA_BOOST_PCT_V21", "0.25"))             # V21: +25% к риску на сильных лидерах (α24 >= +8%), -12.5% на слабых (< +2.5%); 0 = выкл
 SM_ALPHA_BOOST_HIGH = float(os.getenv("SM_ALPHA_BOOST_HIGH_V21", "0.08"))
 SM_ALPHA_BOOST_LOW = float(os.getenv("SM_ALPHA_BOOST_LOW_V21", "0.025"))
-SM_ALPHA_BOOST_MAX_RISK = float(os.getenv("SM_ALPHA_BOOST_MAX_RISK_V21", "0.130"))
+SM_ALPHA_BOOST_MAX_RISK = float(os.getenv("SM_ALPHA_BOOST_MAX_RISK_V24", "0.150"))
 SM_BTC_MAX_1H_MOVE = float(os.getenv("SM_BTC_MAX_1H_MOVE_V22", "0.012"))            # V22-Turbo: блок 1H Don24, если |BTC 1H| > 1.2% (новостные шпильки; >=9.0 выкл)
 SM_BTC_CORR_MAX = float(os.getenv("SM_BTC_CORR_MAX_V22", "0.65"))                  # V22-Turbo: при 24h корреляции монеты с BTC > 0.65 снижаем риск на 40%
 SM_BTC_CORR_RISK_MULT = float(os.getenv("SM_BTC_CORR_RISK_MULT_V22", "0.60"))      # 0.60 = -40% риска на BTC-клонах (1.0 = выкл)
@@ -536,8 +536,34 @@ SM_FAST_FAIL_MAX_HOURS = float(os.getenv("SM_FAST_FAIL_MAX_HOURS_V22", "3.2"))  
 SM_FAST_FAIL_MAX_MFE_R = float(os.getenv("SM_FAST_FAIL_MAX_MFE_R_V22", "0.25"))         # сделка не доходила до +0.25R
 SM_FAST_FAIL_CUT_R = float(os.getenv("SM_FAST_FAIL_CUT_R_V22", "-0.50"))                # закрытие 1H <= -0.50R -> закрываем на полстопа
 
-# V23 Shadow No-Skim Multi-Engine (LB 30d, 90/5/5): 3 движка (V22-Turbo / BTC-EMA200 Safe / 1D Don14 Swing)
-SM_V23_SHADOW_ENABLED = os.getenv("SM_V23_SHADOW_ENABLED_V23", "true").lower() == "true"
+# V23 Shadow No-Skim Multi-Engine (отключен по умолчанию в пользу V24-Apex 3TF Unified Pool)
+SM_V23_SHADOW_ENABLED = os.getenv("SM_V23_SHADOW_ENABLED_V24", "false").lower() == "true"
+
+# V24-Apex 3TF Unified Pool (единый баланс без карманов и без простоев):
+#   1) 1H Dual-EMA(50|150) Turbo (10.0%, Soft-DD 22/35%, α24-Boost до 15%)
+#   2) 1D Don14 Swing (3.0%, до 4 слотов, BTC 1D >/< EMA20, >= $5M)
+#   3) 4H Don20 Swing (1.5%, до 3 слотов, BTC 4H >/< EMA50, >= $1M, 0 доп. HTTP-запросов)
+#   Саморегуляция: при общем незащищённом тепле >= 28% свинг-движки 4H/1D уступают 100% капитала 1H ралли.
+SM_V24_UNIFIED_ENABLED = os.getenv("SM_V24_UNIFIED_ENABLED_V24", "true").lower() == "true"
+SM_V24_DUAL_EMA_FAST = int(os.getenv("SM_V24_DUAL_EMA_FAST_V24", "50"))
+SM_V24_DUAL_EMA_SLOW = int(os.getenv("SM_V24_DUAL_EMA_SLOW_V24", "150"))
+SM_V24_SWING_HEAT_CAP = float(os.getenv("SM_V24_SWING_HEAT_CAP_V24", "0.28"))
+SM_V24_1D_ENABLED = os.getenv("SM_V24_1D_ENABLED_V24", "true").lower() == "true"
+SM_V24_1D_RISK_PCT = float(os.getenv("SM_V24_1D_RISK_PCT_V24", "0.030"))
+SM_V24_1D_MAX_SLOTS = int(os.getenv("SM_V24_1D_MAX_SLOTS_V24", "4"))
+SM_V24_1D_MAX_NOTIONAL_PCT = float(os.getenv("SM_V24_1D_MAX_NOTIONAL_PCT_V24", "2.0"))
+SM_V24_4H_ENABLED = os.getenv("SM_V24_4H_ENABLED_V24", "true").lower() == "true"
+SM_V24_4H_DON_N = int(os.getenv("SM_V24_4H_DON_N_V24", "20"))
+SM_V24_4H_RISK_PCT = float(os.getenv("SM_V24_4H_RISK_PCT_V24", "0.015"))
+SM_V24_4H_MAX_SLOTS = int(os.getenv("SM_V24_4H_MAX_SLOTS_V24", "3"))
+SM_V24_4H_MIN_QV24 = float(os.getenv("SM_V24_4H_MIN_QV24_V24", "1000000"))
+SM_V24_4H_MIN_RVOL = float(os.getenv("SM_V24_4H_MIN_RVOL_V24", "1.3"))
+SM_V24_4H_MAX_NOTIONAL_PCT = float(os.getenv("SM_V24_4H_MAX_NOTIONAL_PCT_V24", "2.0"))
+SM_V24_4H_TP_R = float(os.getenv("SM_V24_4H_TP_R_V24", "5.0"))
+SM_V24_4H_BE_R = float(os.getenv("SM_V24_4H_BE_R_V24", "1.2"))
+SM_V24_4H_SAFE_LOCK_R = float(os.getenv("SM_V24_4H_SAFE_LOCK_R_V24", "0.30"))
+SM_V24_4H_TRAIL_TRIGGER_R = float(os.getenv("SM_V24_4H_TRAIL_TRIGGER_R_V24", "2.5"))
+SM_V24_4H_TRAIL_DIST_R = float(os.getenv("SM_V24_4H_TRAIL_DIST_R_V24", "0.9"))
 SM_V23_REBALANCE_DAYS = int(os.getenv("SM_V23_REBALANCE_DAYS_V23", "7"))
 SM_V23_LOOKBACK_DAYS = int(os.getenv("SM_V23_LOOKBACK_DAYS_V23", "30"))
 SM_V23_LEADER_WEIGHT = float(os.getenv("SM_V23_LEADER_WEIGHT_V23", "0.90"))

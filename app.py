@@ -568,13 +568,30 @@ if getattr(config, "SM_ENGINE_ENABLED", False) and sm_ml_v7 is not None and sm_e
         _risk_badge = f" | 🛡️ **Anti-Chop: {_ac['risk_pct']*100:.1f}%** ({_ac['reason']})"
     else:
         _risk_badge = f" | ⚡ **Риск: {_ac['risk_pct']*100:.1f}%**"
+    _v24_ui_on = (not bool(getattr(config, "SM_V23_SHADOW_ENABLED", False))) and bool(getattr(config, "SM_V24_UNIFIED_ENABLED", True))
     _unsh_now = sum(
         1 for _p in portfolio.open_positions.values()
-        if not (_p.get("breakeven_set", False) or _p.get("lock2_set", False) or _p.get("tp1_hit", False))
+        if (not _v24_ui_on or str(_p.get("engine_tag") or ("calm" if _p.get("is_calm") else "v22")) == "v22")
+        and not (_p.get("breakeven_set", False) or _p.get("lock2_set", False) or _p.get("tp1_hit", False))
     )
     _max_u = int(getattr(config, "SM_MAX_UNSHIELDED", 2) or 0)
     if _max_u > 0:
         _risk_badge += f" | 🛡️ Без БУ: **{_unsh_now}/{_max_u}**"
+    if _v24_ui_on:
+        _eq_h_den = max(float(summary.get("realized_equity", summary["equity"]) or summary["equity"]), 1.0)
+        _tot_heat_u = 0.0
+        for _p in portfolio.open_positions.values():
+            if _p.get("breakeven_set", False) or _p.get("lock2_set", False) or _p.get("tp1_hit", False):
+                continue
+            _ru = float(_p.get("risk_usd", 0.0) or 0.0)
+            if _ru <= 0.0:
+                _en_u = float(_p.get("entry_price", 0.0) or 0.0)
+                _sl_u = float(_p.get("original_sl", _p.get("wick_sl", _en_u)) or _en_u)
+                _ru = float(_p.get("margin_usdt", 0.0) or 0.0) * float(_p.get("leverage", 1.0) or 1.0) * ((abs(_en_u - _sl_u) / _en_u) if _en_u > 0 else 0.0)
+            _tot_heat_u += max(0.0, _ru)
+        _heat_pct_ui = _tot_heat_u / _eq_h_den * 100.0
+        _hc_ui = float(getattr(config, "SM_V24_SWING_HEAT_CAP", 0.28)) * 100.0
+        _risk_badge += f" | 🔥 Тепло: **{_heat_pct_ui:.1f}%/{_hc_ui:.0f}%**"
 st.caption(f"🌍 **Макро-щит (Защита от пролива/выноса BTC):** {btc_regime_info} | 🌐 Биржа: **{active_mirror_info}**{_ai_badges}{_risk_badge} | ⏱️ Аптайм сервера: **{format_uptime()}**")
 if live_executor.is_live_mode():
     _ex_env = live_executor.exchange_name()
@@ -673,6 +690,60 @@ if getattr(config, "SM_V23_SHADOW_ENABLED", True):
                 unsafe_allow_html=True,
             )
     st.caption(f"👻 **V23 Shadow No-Skim ({int(round(float(getattr(config, 'SM_V23_LEADER_WEIGHT', 0.90))*100))}/5/5):** лидер **{v23_meta.ENGINE_LABELS[_leader]}** | {_rem_str} | {html.escape(str(_v23.get('last_switch_reason', '')))}")
+elif getattr(config, "SM_V24_UNIFIED_ENABLED", True):
+    _v24_meta = v23_meta.ensure_v23_state(getattr(portfolio, "v23_meta", None), summary.get("realized_equity", summary["equity"]))
+    _de = _v24_meta.get("v24_btc_dual_ema") or {"mode": "BOTH"}
+    _de_mode = str(_de.get("mode") or "BOTH")
+    _de_lbl = "🟢 LONG only" if _de_mode == "LONG" else ("🔴 SHORT only" if _de_mode == "SHORT" else "🟡 BOTH")
+    _cnt_1h = sum(1 for _p in portfolio.open_positions.values() if str(_p.get("engine_tag") or ("calm" if _p.get("is_calm") else "v22")) == "v22")
+    _cnt_4h = sum(1 for _p in portfolio.open_positions.values() if str(_p.get("engine_tag") or "") == "swing4h")
+    _cnt_1d = sum(1 for _p in portfolio.open_positions.values() if str(_p.get("engine_tag") or "") == "swing1d")
+    _eq_d = max(float(summary.get("realized_equity", summary["equity"]) or summary["equity"]), 1.0)
+    _h_usd = 0.0
+    for _p in portfolio.open_positions.values():
+        if _p.get("breakeven_set", False) or _p.get("lock2_set", False) or _p.get("tp1_hit", False):
+            continue
+        _ru = float(_p.get("risk_usd", 0.0) or 0.0)
+        if _ru <= 0.0:
+            _en_u = float(_p.get("entry_price", 0.0) or 0.0)
+            _sl_u = float(_p.get("original_sl", _p.get("wick_sl", _en_u)) or _en_u)
+            _ru = float(_p.get("margin_usdt", 0.0) or 0.0) * float(_p.get("leverage", 1.0) or 1.0) * ((abs(_en_u - _sl_u) / _en_u) if _en_u > 0 else 0.0)
+        _h_usd += max(0.0, _ru)
+    _h_pct = _h_usd / _eq_d * 100.0
+    _h_cap = float(getattr(config, "SM_V24_SWING_HEAT_CAP", 0.28)) * 100.0
+    _sw_paused = _h_pct >= _h_cap
+    _sw_status = "<span style='color:#f0883e;'><b>Пауза (1H ралли)</b></span>" if _sw_paused else "<span style='color:#3fb950;'><b>Активен</b></span>"
+    _ac_1h = portfolio.get_anti_chop_state(engine_tag="v22")
+    _r_1h_now = float(_ac_1h.get("risk_pct", getattr(config, "SM_RISK_PCT", 0.100))) * 100.0
+    _dd_1h = float(_ac_1h.get("dd_pct", 0.0) or 0.0) * 100.0
+    _fast_sp = int(getattr(config, "SM_V24_DUAL_EMA_FAST", 50))
+    _slow_sp = int(getattr(config, "SM_V24_DUAL_EMA_SLOW", 150))
+    _vc = st.columns(3)
+    with _vc[0]:
+        st.markdown(
+            f"<div style='background:#161b22;border:1px solid #3fb950;border-radius:8px;padding:8px 12px;margin-top:6px;margin-bottom:4px;font-size:13px;'>"
+            f"<b>⚡ 1H Dual-EMA({_fast_sp}|{_slow_sp})</b> — <b>{_cnt_1h}/{int(getattr(config, 'SM_MAX_SLOTS', 8))}</b> слотов"
+            f" &nbsp;|&nbsp; {_de_lbl} &nbsp;|&nbsp; риск <b>{_r_1h_now:.1f}%</b> (DD {_dd_1h:.1f}%)"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+    with _vc[1]:
+        st.markdown(
+            f"<div style='background:#161b22;border:1px solid {'#f0883e' if _sw_paused else '#30363d'};border-radius:8px;padding:8px 12px;margin-top:6px;margin-bottom:4px;font-size:13px;'>"
+            f"<b>🌊 4H Don{int(getattr(config, 'SM_V24_4H_DON_N', 20))} Swing</b> — <b>{_cnt_4h}/{int(getattr(config, 'SM_V24_4H_MAX_SLOTS', 3))}</b> слотов"
+            f" &nbsp;|&nbsp; риск <b>{float(getattr(config, 'SM_V24_4H_RISK_PCT', 0.015))*100:.1f}%</b> &nbsp;|&nbsp; {_sw_status}"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+    with _vc[2]:
+        st.markdown(
+            f"<div style='background:#161b22;border:1px solid {'#f0883e' if _sw_paused else '#30363d'};border-radius:8px;padding:8px 12px;margin-top:6px;margin-bottom:4px;font-size:13px;'>"
+            f"<b>📅 1D Don{int(getattr(config, 'SM_V23_1D_DON_N', 14))} Swing</b> — <b>{_cnt_1d}/{int(getattr(config, 'SM_V24_1D_MAX_SLOTS', 4))}</b> слотов"
+            f" &nbsp;|&nbsp; риск <b>{float(getattr(config, 'SM_V24_1D_RISK_PCT', 0.030))*100:.1f}%</b> &nbsp;|&nbsp; Тепло: <b>{_h_pct:.1f}%/{_h_cap:.0f}%</b>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+    st.caption(f"⚡ **V24-Apex 3TF Единый пул:** 1H Dual-EMA({_fast_sp}|{_slow_sp}) Turbo (`{float(getattr(config, 'SM_RISK_PCT', 0.100))*100:.1f}%`, Soft-DD `{int(round(float(getattr(config, 'SM_DEEP_BRAKE_DD1', 0.22))*100))}/{int(round(float(getattr(config, 'SM_DEEP_BRAKE_DD2', 0.35))*100))}%`) + 4H/1D свинги (авто-пауза при тепле ≥ `{_h_cap:.0f}%`)")
 
 # ==============================================================================
 # ВКЛАДКИ

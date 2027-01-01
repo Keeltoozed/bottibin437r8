@@ -35,8 +35,38 @@ services:
         value: "true"
       - key: INITIAL_BALANCE_V22
         value: "160.0"
-      - key: SM_V23_SHADOW_ENABLED_V23
+      - key: SM_V23_SHADOW_ENABLED_V24
+        value: "false"
+      - key: SM_V24_UNIFIED_ENABLED_V24
         value: "true"
+      - key: SM_RISK_PCT_V24
+        value: "0.100"
+      - key: SM_ANTI_CHOP_MIN_RISK_V24
+        value: "0.075"
+      - key: SM_DEEP_BRAKE_DD1_V24
+        value: "0.22"
+      - key: SM_DEEP_BRAKE_MULT1_V24
+        value: "0.60"
+      - key: SM_DEEP_BRAKE_DD2_V24
+        value: "0.35"
+      - key: SM_DEEP_BRAKE_MULT2_V24
+        value: "0.35"
+      - key: SM_ALPHA_BOOST_MAX_RISK_V24
+        value: "0.150"
+      - key: SM_V24_DUAL_EMA_FAST_V24
+        value: "50"
+      - key: SM_V24_DUAL_EMA_SLOW_V24
+        value: "150"
+      - key: SM_V24_SWING_HEAT_CAP_V24
+        value: "0.28"
+      - key: SM_V24_1D_RISK_PCT_V24
+        value: "0.030"
+      - key: SM_V24_1D_MAX_SLOTS_V24
+        value: "4"
+      - key: SM_V24_4H_RISK_PCT_V24
+        value: "0.015"
+      - key: SM_V24_4H_MAX_SLOTS_V24
+        value: "3"
       - key: SM_ANTI_CHOP_WIN_MIN_R_V23
         value: "0.50"
       - key: PAPER_REALISTIC_EXCHANGE

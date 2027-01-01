@@ -808,7 +808,12 @@ class PortfolioTracker:
         }
         self.trade_history.append(trade_record)
         del self.open_positions[symbol]
-        if hasattr(self, "v23_meta") and isinstance(self.v23_meta, dict) and trade_record["engine_tag"] in v23_meta.ENGINES:
+        if (
+            bool(getattr(config, "SM_V23_SHADOW_ENABLED", False))
+            and hasattr(self, "v23_meta")
+            and isinstance(self.v23_meta, dict)
+            and trade_record["engine_tag"] in v23_meta.ENGINES
+        ):
             v23_meta.credit_sleeve_pnl(self.v23_meta, trade_record["engine_tag"], total_realized)
 
         # Умная защита от тильта и серийных убытков:
@@ -1012,9 +1017,11 @@ class PortfolioTracker:
         realized_eq = float(summary.get("realized_equity", eq))
         peak = max(float(getattr(self, "peak_equity", realized_eq) or realized_eq), realized_eq)
         base_override: Optional[float] = None
+        v23_on = bool(getattr(config, "SM_V23_SHADOW_ENABLED", False))
+        v24_on = (not v23_on) and bool(getattr(config, "SM_V24_UNIFIED_ENABLED", True))
         if calm_only:
             hist = [t for t in self.trade_history if isinstance(t, dict) and t.get("is_calm")]
-        elif engine_tag and bool(getattr(config, "SM_V23_SHADOW_ENABLED", True)) and engine_tag in v23_meta.ENGINES:
+        elif v23_on and engine_tag and engine_tag in v23_meta.ENGINES:
             hist = [
                 t for t in self.trade_history
                 if isinstance(t, dict) and str(t.get("engine_tag") or ("calm" if t.get("is_calm") else "v22")) == engine_tag
@@ -1026,6 +1033,22 @@ class PortfolioTracker:
                 base_override = float(getattr(config, "SM_V23_EMA200_RISK_PCT", 0.050))
             elif engine_tag == "swing1d":
                 base_override = float(getattr(config, "SM_V23_1D_RISK_PCT", 0.060))
+        elif v24_on and engine_tag in ("v22", "swing1d", "swing4h"):
+            eq = realized_eq
+            peak = max(float(getattr(self, "peak_equity", realized_eq) or realized_eq), realized_eq)
+            if engine_tag == "v22":
+                hist = [
+                    t for t in self.trade_history
+                    if isinstance(t, dict)
+                    and not t.get("is_calm")
+                    and str(t.get("engine_tag") or "v22") == "v22"
+                ]
+            elif engine_tag == "swing1d":
+                hist = [t for t in self.trade_history if isinstance(t, dict) and str(t.get("engine_tag") or "") == "swing1d"]
+                base_override = float(getattr(config, "SM_V24_1D_RISK_PCT", 0.030))
+            else:
+                hist = [t for t in self.trade_history if isinstance(t, dict) and str(t.get("engine_tag") or "") == "swing4h"]
+                base_override = float(getattr(config, "SM_V24_4H_RISK_PCT", 0.015))
         else:
             hist = self.trade_history
         return compute_anti_chop_state(hist, eq, peak, base_risk_override=base_override)

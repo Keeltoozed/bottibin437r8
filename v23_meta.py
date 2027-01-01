@@ -59,7 +59,9 @@ def default_v23_state(initial_balance: float) -> Dict[str, Any]:
         "last_switch_ts": 0.0,
         "last_switch_reason": "Старт 50/25/25 (до 1-й недельной оценки)",
         "last_1d_bar_ts": 0,
+        "last_4h_bar_ts": 0,
         "last_shadow_bar_ts": 0,
+        "v24_btc_dual_ema": {"fast": True, "slow": True, "mode": "BOTH"},
         "shadow": {eng: _default_shadow_engine() for eng in ENGINES},
     }
 
@@ -78,7 +80,17 @@ def ensure_v23_state(state: Optional[Dict[str, Any]], total_equity: float) -> Di
     out["last_switch_ts"] = float(out.get("last_switch_ts", 0.0) or 0.0)
     out["last_switch_reason"] = str(out.get("last_switch_reason") or base["last_switch_reason"])
     out["last_1d_bar_ts"] = int(out.get("last_1d_bar_ts", 0) or 0)
+    out["last_4h_bar_ts"] = int(out.get("last_4h_bar_ts", 0) or 0)
     out["last_shadow_bar_ts"] = int(out.get("last_shadow_bar_ts", 0) or 0)
+    raw_de = out.get("v24_btc_dual_ema")
+    if isinstance(raw_de, dict):
+        out["v24_btc_dual_ema"] = {
+            "fast": bool(raw_de.get("fast", True)),
+            "slow": bool(raw_de.get("slow", True)),
+            "mode": str(raw_de.get("mode") or "BOTH"),
+        }
+    else:
+        out["v24_btc_dual_ema"] = {"fast": True, "slow": True, "mode": "BOTH"}
 
     raw_eq = out.get("sleeve_equity") if isinstance(out.get("sleeve_equity"), dict) else {}
     raw_pk = out.get("sleeve_peak") if isinstance(out.get("sleeve_peak"), dict) else {}
@@ -611,4 +623,130 @@ def compute_1d_don14_signals(
             continue
 
     out.sort(key=lambda x: float(x.get("quote_vol", 0.0) or 0.0), reverse=True)
+    return out
+
+
+def resample_1h_to_4h(df_1h: Optional[pd.DataFrame], max_closed_4h_bucket: int) -> Optional[pd.DataFrame]:
+    """Пересчитывает закрытые 1H свечи в строго закрытые 4H бары (<= max_closed_4h_bucket)."""
+    if df_1h is None or len(df_1h) < 4:
+        return None
+    try:
+        ts = df_1h["time_s"].values.astype(np.int64)
+        buckets = (ts // 14400) * 14400
+        d = pd.DataFrame({
+            "b": buckets,
+            "open": df_1h["open"].values.astype(np.float64),
+            "high": df_1h["high"].values.astype(np.float64),
+            "low": df_1h["low"].values.astype(np.float64),
+            "close": df_1h["close"].values.astype(np.float64),
+            "volume": df_1h["volume"].values.astype(np.float64) if "volume" in df_1h.columns else 0.0,
+            "quote_vol": df_1h["quote_vol"].values.astype(np.float64),
+        })
+        d = d[d["b"] <= int(max_closed_4h_bucket)]
+        if len(d) < 4:
+            return None
+        g = d.groupby("b", sort=True)
+        out = pd.DataFrame({
+            "time_s": g["b"].first().values.astype(np.int64),
+            "open": g["open"].first().values,
+            "high": g["high"].max().values,
+            "low": g["low"].min().values,
+            "close": g["close"].last().values,
+            "volume": g["volume"].sum().values,
+            "quote_vol": g["quote_vol"].sum().values,
+            "cnt": g["b"].count().values,
+        })
+        # Исключаем неполный последний бар (например, при дырах в истории или не закрывшемся часе)
+        if int(out["cnt"].iloc[-1]) < 4:
+            out = out.iloc[:-1]
+        if len(out) == 0:
+            return None
+        return out.drop(columns=["cnt"]).reset_index(drop=True)
+    except Exception:
+        return None
+
+
+def compute_4h_don20_signals(
+    dfs_1h_map: Dict[str, Optional[pd.DataFrame]],
+    btc_1h: Optional[pd.DataFrame],
+    closed_4h_bucket: int,
+) -> List[Dict[str, Any]]:
+    """Генерирует 4H Donchian(20) + EMA20>EMA50 сигналы по тренду BTC 4H EMA50 (0 доп. HTTP-запросов)."""
+    btc_4h = resample_1h_to_4h(btc_1h, closed_4h_bucket)
+    if btc_4h is None or len(btc_4h) < 52 or int(btc_4h["time_s"].iloc[-1]) != int(closed_4h_bucket):
+        return []
+    bc = pd.Series(btc_4h["close"].values.astype(np.float64))
+    btc_e50 = float(bc.ewm(span=50, adjust=False).mean().iloc[-1])
+    btc_last = float(bc.iloc[-1])
+    if not (math.isfinite(btc_e50) and math.isfinite(btc_last) and btc_e50 > 0):
+        return []
+    btc_bull_4h = btc_last > btc_e50
+
+    don_n = int(getattr(config, "SM_V24_4H_DON_N", 20))
+    min_qv24 = float(getattr(config, "SM_V24_4H_MIN_QV24", 1_000_000))
+    min_rvol = float(getattr(config, "SM_V24_4H_MIN_RVOL", 1.3))
+    out: List[Dict[str, Any]] = []
+
+    for sym, df_1h in (dfs_1h_map or {}).items():
+        if sym == "BTCUSDT" or df_1h is None:
+            continue
+        df_4h = resample_1h_to_4h(df_1h, closed_4h_bucket)
+        if df_4h is None or len(df_4h) < 52 or int(df_4h["time_s"].iloc[-1]) != int(closed_4h_bucket):
+            continue
+        try:
+            h = df_4h["high"].values.astype(np.float64)
+            l = df_4h["low"].values.astype(np.float64)
+            c = df_4h["close"].values.astype(np.float64)
+            qv = df_4h["quote_vol"].values.astype(np.float64)
+            c_last = float(c[-1])
+            qv24 = float(np.sum(qv[-6:]))
+            avg_qv20 = float(np.mean(qv[-21:-1]))
+            if not (math.isfinite(c_last) and c_last > 0 and math.isfinite(qv24) and qv24 >= min_qv24):
+                continue
+            if not (math.isfinite(avg_qv20) and avg_qv20 > 0):
+                continue
+            rvol = float(qv[-1]) / avg_qv20
+            if not (math.isfinite(rvol) and rvol >= min_rvol):
+                continue
+            don_hi = float(np.max(h[-(don_n + 1):-1]))
+            don_lo = float(np.min(l[-(don_n + 1):-1]))
+            cs = pd.Series(c)
+            e20 = float(cs.ewm(span=20, adjust=False).mean().iloc[-1])
+            e50 = float(cs.ewm(span=50, adjust=False).mean().iloc[-1])
+            prev_c = c[-15:-1]
+            tr14 = np.maximum(
+                h[-14:] - l[-14:],
+                np.maximum(np.abs(h[-14:] - prev_c), np.abs(l[-14:] - prev_c)),
+            )
+            atr14 = float(np.mean(tr14)) / c_last
+            if not (math.isfinite(don_hi) and math.isfinite(don_lo) and math.isfinite(e20) and math.isfinite(e50) and math.isfinite(atr14) and atr14 > 0):
+                continue
+            side = 0
+            if c_last > don_hi and c_last > e20 > e50 and btc_bull_4h:
+                side = 1
+            elif c_last < don_lo and c_last < e20 < e50 and (not btc_bull_4h):
+                side = -1
+            if side == 0:
+                continue
+            sl_pct = min(max(2.0 * atr14, 0.035), 0.12)
+            rank_ret = side * (c_last / max(float(c[-7]), 1e-12) - 1.0)
+            out.append({
+                "sym": sym,
+                "side": side,
+                "close": c_last,
+                "atr": atr14,
+                "sl_pct": sl_pct,
+                "quote_vol": qv24,
+                "score": 7,
+                "rvol": rvol,
+                "clv": 0.5,
+                "rank": rank_ret,
+                "setup": f"4H_DON{don_n}",
+                "engine_tag": "swing4h",
+                "bar_ts": int(closed_4h_bucket),
+            })
+        except Exception:
+            continue
+
+    out.sort(key=lambda x: float(x.get("rank", -999.0) or -999.0), reverse=True)
     return out
